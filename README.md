@@ -30,6 +30,10 @@ tell it to switch apps. it opens a chrome tab, then calculator, and presses 7, 8
 
 https://github.com/user-attachments/assets/65cf0de7-9e23-48e2-8612-95cf951802ec
 
+## download
+
+[Airglide-Mac.dmg](https://github.com/castor639/airglide/releases/latest/download/Airglide-Mac.dmg) for apple silicon macs on macos 14 or later. the build is ad hoc signed, so macos asks you to approve it the first time: system settings, privacy & security, open anyway.
+
 ## build
 
 you need macos 14 or later and xcode 16 or newer. the package has no third-party dependencies.

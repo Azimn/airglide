@@ -1,0 +1,1218 @@
+import SwiftUI
+import Combine
+
+@MainActor
+final class VoiceMeter: ObservableObject {
+    @Published var level = 0.0
+}
+
+@MainActor
+final class Session: ObservableObject {
+    private var team = WorkerCoordinator()
+    private var standby: Worker { team.standby }
+    var current: Worker { team.current }
+    var assistants: [Worker] { team.assistants }
+    var draft: String {
+        get { current.draft }
+        set { current.draft = newValue }
+    }
+    var reply: Reply? { selected?.result }
+    @Published var status = ""
+    var workers: [Worker] { team.workers }
+    var selected: Worker? { team.selected }
+    @Published private(set) var pendingWorker: Worker?
+    @Published private(set) var previewing = false
+    private let inputLane = WorkLane()
+    let annotations = AnnotationStore()
+    private let narration = SpeechOutput()
+    private var outputChanges: AnyCancellable?
+    var running: Bool { previewing || workers.contains(where: \.running) }
+    @Published var listening = false
+    @Published private(set) var compact = true
+    let meter = VoiceMeter()
+    @Published var pending: Action?
+    var output: VoiceSettings { narration.settings }
+    var speaking: Bool { narration.speaking }
+    var synthesizing: Bool { narration.synthesizing }
+    var openVoice: () -> Void = {}
+    @Published private(set) var models = ModelLibrary.load()
+    @Published var launchSettings: Settings?
+    var settings: Settings { launchSettings ?? models.active?.settings ?? Settings() }
+    var modelTitle: String { launchSettings?.model ?? models.active?.title ?? Provider.demo.rawValue }
+    @Published var demoVoice = false
+    var openSettings: () -> Void = {}
+    var focusBar: () -> Void = {}
+    var releaseBar: () -> Void = {}
+    var setBarVisible: (Bool) -> Void = { _ in }
+    var updatePanels: () -> Void = {}
+    var desktop: Desktop
+    private let speech: any Dictation
+    private let sounds = SoundMonitor()
+    private var audioTriggers: [UUID: EventTriggerEngine] = [:]
+    let ruleStore: RuleStore
+    private let takeover = HumanTakeoverMonitor()
+    @Published private(set) var rules: [Rule]
+    var openRules: () -> Void = {}
+    private var nextAppTrigger = ContinuousClock.now
+    private let localSpeech = LocalSpeech()
+    private var lastSound = ContinuousClock.now
+    private var voiceTask: Task<Void, Never>?
+    private var voiceTurn = UUID()
+    private var silence: Task<Void, Never>?
+    private var partial = ""
+    private var job: Task<Void, Never>?
+    private let reviewGate = ReviewGate()
+
+    init(desktop: Desktop, speech: (any Dictation)? = nil, ruleDefaults: UserDefaults = .standard) {
+        self.desktop = desktop
+        self.speech = speech ?? Speech(sounds: sounds)
+        ruleStore = RuleStore(defaults: ruleDefaults)
+        rules = ruleStore.rules
+        outputChanges = narration.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        narration.onError = { [weak self] in self?.status = "Voice · " + $0 }
+        narration.onLevel = { [weak self] in self?.meter.level = $0 }
+        narration.onListeningGateChange = { [weak self] in self?.gateMicrophone($0) }
+    }
+
+    func saveRule(_ rule: Rule) {
+        let saved = ruleStore.save(rule)
+        refreshRules("Saved · " + saved.summary)
+    }
+
+    func removeRule(_ rule: Rule) {
+        ruleStore.remove(id: rule.id)
+        refreshRules("Removed · " + rule.summary)
+    }
+
+    private func refreshRules(_ message: String) {
+        rules = ruleStore.rules
+        audioTriggers = audioTriggers.filter { id, _ in rules.contains { $0.id == id && $0.enabled } }
+        for worker in workers where worker.running {
+            if let source = worker.sourceRule, !rules.contains(source) { cancelTask(worker) }
+        }
+        status = message
+        listenForSounds()
+    }
+
+    private func changeRule(_ directive: RuleDirective) {
+        switch ruleStore.apply(directive) {
+        case .saved(let rule), .replaced(let rule): refreshRules("Saved · " + rule.summary)
+        case .savedSpeechMarker: refreshRules("Speech marker saved")
+        case .repositionedMarker: refreshRules("Speech marker moved")
+        case .paused(let items): refreshRules("Paused · " + items.map(\.summary).joined(separator: ", "))
+        case .resumed(let items): refreshRules("Resumed · " + items.map(\.summary).joined(separator: ", "))
+        case .deleted(let items): refreshRules("Removed · " + items.map(\.summary).joined(separator: ", "))
+        case .stoppedMarkers: refreshRules("Speech markers stopped")
+        case .clearedSessionRules: refreshRules("Session rules cleared")
+        case .memoryUpdated(let message): status = message
+        case .openRules, .notFound: openRules()
+        }
+    }
+
+    private func listenForSounds() {
+        let watched = Set(rules.compactMap { rule -> AudioCueKind? in
+            guard rule.enabled, case .sound(let cue) = rule.trigger else { return nil }
+            return AudioCueKind(cue)
+        })
+        guard listening, !speaking, !watched.isEmpty else { sounds.stop(); return }
+        sounds.start(watching: watched) { [weak self] event in self?.heardEvent(event) } onFailure: { [weak self] in
+            self?.status = "Sound recognition unavailable. Restart listening to retry."
+        }
+    }
+
+    func heardSound(_ cue: SoundCue) {
+        heardEvent(AudioTriggerEvent(cue: AudioCueKind(cue), confidence: 1, certainty: .high,
+                                     timestamp: ProcessInfo.processInfo.systemUptime))
+    }
+
+    func heardEvent(_ event: AudioTriggerEvent) {
+        guard listening, !speaking, !synthesizing, pending == nil, let cue = event.cue.soundCue else { return }
+        let app = NSWorkspace.shared.frontmostApplication?.localizedName
+        ruleStore.fireSimultaneousTriggers(for: .sound(cue), activeApp: app) { rule in
+            let engine = audioTriggers[rule.id] ?? EventTriggerEngine()
+            audioTriggers[rule.id] = engine
+            engine.sync(rules: [rule])
+            let now = ProcessInfo.processInfo.systemUptime
+            guard case .fire(_, _, let needsReview, _) = engine.evaluate(.audio(event), now: now) else { return }
+            if needsReview {
+                // Never treat a noise as authorization to start a consequential workflow.
+                engine.denyPending(signalID: event.id, at: now)
+                if draft.isEmpty { draft = rule.task }
+                status = "Review the sound shortcut and submit it to continue."
+            } else if let action = NativeRuleAction(rule.task) {
+                performRuleAction(action)
+            } else {
+                runRequest(rule.task, spoken: true, sourceRule: rule)
+            }
+        }
+    }
+
+    func activatedApp(_ name: String, bundle: String?) {
+        // An app launched by an automation shouldn't start a chain of switches.
+        guard compact, !previewing, !running, pending == nil,
+              ContinuousClock.now >= nextAppTrigger else { return }
+        if trigger(.application(name), spoken: true) { return }
+        if let bundle { trigger(.application(bundle), spoken: true) }
+    }
+
+    @discardableResult
+    private func trigger(_ event: RuleTrigger, spoken: Bool) -> Bool {
+        let activeApp = NSWorkspace.shared.frontmostApplication?.localizedName
+        let matches = ruleStore.fireSimultaneousTriggers(for: event, activeApp: activeApp) { rule in
+            if case .application = event { nextAppTrigger = .now + .seconds(1) }
+            if let action = NativeRuleAction(rule.task) {
+                performRuleAction(action)
+            } else {
+                runRequest(rule.task, spoken: spoken, sourceRule: rule)
+            }
+        }
+        return !matches.isEmpty
+    }
+
+    private func performRuleAction(_ action: NativeRuleAction) {
+        switch action {
+        case .stop: stopVoice()
+        case .dismiss: dismissReply(current)
+        case .enter, .exit:
+            guard !inputLane.occupied, !takeover.explicitHumanControl else { status = "Desktop busy · try again"; return }
+            do {
+                if try NativeControl.setFullScreen(action == .enter) {
+                    inputLane.didChangeDesktop()
+                    status = ""
+                } else {
+                    status = action == .enter ? "Already in full screen" : "Already windowed"
+                }
+            } catch { status = error.localizedDescription }
+        }
+    }
+
+    func switchModel(_ profile: ModelProfile?) {
+        var updated = models
+        updated.use(profile)
+        do {
+            try updated.save()
+            applyModels(updated)
+        } catch {
+            status = error.localizedDescription
+        }
+    }
+
+    func applyModels(_ updated: ModelLibrary) {
+        let input = draft
+        resetContext()
+        draft = input
+        launchSettings = nil
+        models = updated
+    }
+
+    var active: Bool { running || listening || speaking || synthesizing }
+    var voice: Bool { listening || demoVoice }
+
+    func expand() {
+        compact = false
+        focusBar()
+    }
+
+    func fold() {
+        compact = true
+        releaseBar()
+    }
+
+    func stop() {
+        stopVoice()
+        endPreview()
+        silenceReply()
+        annotations.dismissAll()
+        for worker in workers { worker.editor.close() }
+        team.stopAll(inputLane: inputLane)
+        team = WorkerCoordinator()
+        updatePanels()
+        resolveApproval(false)
+        draft = ""
+        status = ""
+        fold()
+    }
+
+    private func endPreview() {
+        job?.cancel()
+        job = nil
+        standby.clearCursor()
+        previewing = false
+        demoVoice = false
+        meter.level = 0
+    }
+
+    func approve() { resolveApproval(true) }
+
+    func denyReview() {
+        if let worker = pendingWorker { cancelTask(worker) }
+    }
+
+    // All requests hold inputLane until the decision and target recheck.
+    private func confirm(_ step: Action, worker: Worker, control: NativeControl? = nil, required: Bool = false) async throws {
+        try Task.checkCancellation()
+        guard !takeover.explicitHumanControl else {
+            throw UserIssue("You have control. Say “go ahead and take control” to resume.")
+        }
+        let automatic = !required && UserDefaults.standard.bool(forKey: AccessSetup.automaticKey)
+        let state = Workspace(desktop)
+        func fingerprint(_ state: Workspace) -> TargetFingerprint {
+            TargetFingerprint(pid: state.front, appBundle: state.frontBundle,
+                              windowID: state.windows.first { $0.pid == state.front }?.id,
+                              controlName: control?.name, controlFrame: control?.frame)
+        }
+        let request: ReviewRequest
+        if step.needsInput {
+            let context = ReviewContext(prompt: worker.title, provider: settings.provider,
+                                        appName: state.frontName, bundleIdentifier: state.frontBundle,
+                                        windowTitle: state.windows.first { $0.pid == state.front }?.title,
+                                        targetFingerprint: fingerprint(state),
+                                        automaticActionsEnabled: automatic, draftOnly: worker.plan.draftOnly,
+                                        hasAccessibility: AXIsProcessTrusted())
+            switch ReviewPolicy.evaluate(action: step, controlName: control?.name, context: context) {
+            case .allow: return
+            case .missingConsent(_, let message), .block(_, let message, _, _): throw UserIssue(message)
+            case .requireReview(let review): request = review
+            }
+        } else {
+            guard !automatic else { return }
+            request = ReviewRequest(category: .systemOrExportEffect, title: "Review action",
+                                    summary: step.label, actionLabel: step.label,
+                                    targetFingerprint: fingerprint(state),
+                                    dataBoundary: .actionableReview(provider: settings.provider))
+        }
+        worker.setStatus(.waitingForApproval, progress: "Needs approval")
+        pendingWorker = worker
+        pending = Action(action: .done, x: step.x, y: step.y, message: request.actionLabel)
+        defer {
+            pendingWorker = nil
+            pending = nil
+        }
+        let resolution = await reviewGate.requestApproval(request, workerID: worker.id)
+        try Task.checkCancellation()
+        guard case .approved(let ticket) = resolution else { throw UserIssue("Review dismissed.") }
+        try reviewGate.consume(ticket, currentTarget: fingerprint(Workspace(desktop)))
+        worker.setStatus(.running, progress: "Approved once")
+        takeover.resumeAssistantControl()
+    }
+
+    private func resolveApproval(_ accepted: Bool) {
+        if let request = reviewGate.activeRequest {
+            reviewGate.resolve(requestID: request.id, input: accepted ? .explicitApprove(source: .buttonClick) : .cancel)
+        }
+        pending = nil
+        pendingWorker = nil
+    }
+
+    func toggleMic() {
+        if listening {
+            stopVoice()
+            return
+        }
+        if previewing { endPreview() }
+        silenceReply()
+        status = ""
+        listening = true
+        listenForSounds()
+        fold()
+        if let model = CommandLine.value("--whisper") {
+            status = "Preparing speech"
+            voiceTask = Task {
+                do {
+                    // Resolve model access and first-launch checks before starting the audio clock.
+                    _ = try await LocalSpeech.transcribe([Float](repeating: 0, count: 16000), rate: 16000, model: model)
+                    try Task.checkCancellation()
+                    status = ""
+                    try await localSpeech.start(model: model, file: CommandLine.value("--voice-file"), sounds: sounds,
+                        onText: { [weak self] in self?.voiceCommand($0) },
+                        onLevel: { [weak self] in self?.updateLevel($0) },
+                        onError: { [weak self] in self?.voiceError($0) },
+                        onEnd: { [weak self] in self?.stopVoice() })
+                } catch {
+                    if !Task.isCancelled { voiceError(error.localizedDescription) }
+                }
+            }
+            return
+        }
+        startDictation()
+    }
+
+    private func startDictation(afterIdle: Bool = false) {
+        voiceTask?.cancel()
+        let turn = UUID()
+        voiceTurn = turn
+        voiceTask = Task {
+            do {
+                if afterIdle { try await Task.sleep(for: .milliseconds(150)) }
+                try Task.checkCancellation()
+                guard listening && !speaking else { return }
+                try await speech.start(onText: { [weak self] words, final in
+                    guard self?.voiceTurn == turn else { return }
+                    self?.heard(words, final: final)
+                }, onLevel: { [weak self] level in
+                    guard self?.voiceTurn == turn else { return }
+                    self?.updateLevel(level)
+                }, onError: { [weak self] message in
+                    guard self?.voiceTurn == turn else { return }
+                    self?.voiceError(message)
+                })
+                // Renew an idle recognition task without disturbing a live utterance.
+                try await Task.sleep(for: .seconds(45))
+                while !partial.isEmpty || ContinuousClock.now < lastSound + .seconds(1) {
+                    try await Task.sleep(for: .seconds(1))
+                }
+                if listening && !speaking && !Task.isCancelled { startDictation() }
+            } catch {
+                if !Task.isCancelled { voiceError(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func updateLevel(_ input: Double) {
+        if input > 0.08 { lastSound = .now }
+        let level = meter.level
+        let next = level + (input - level) * (input > level ? 0.48 : 0.16)
+        if abs(next - level) > 0.002 { meter.level = next }
+    }
+
+    private func heard(_ words: String, final: Bool) {
+        guard listening, !speaking else { return }
+        if words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if final && partial.isEmpty { startDictation(afterIdle: true) }
+            return
+        }
+        if !final && words == partial { return }
+        partial = words
+        if !running && reply == nil { status = words }
+        silence?.cancel()
+        silence = Task {
+            if !final {
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                    while ContinuousClock.now < lastSound + .milliseconds(360) {
+                        try await Task.sleep(until: lastSound + .milliseconds(360), clock: .continuous)
+                    }
+                } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            partial = ""
+            voiceCommand(words)
+            if listening { startDictation() }
+        }
+    }
+
+    private func voiceCommand(_ words: String) {
+        guard !narration.shouldIgnoreHeardInput(words) else { return }
+        let normalized = words.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if ["stop listening", "停止监听", "停止聆听"].contains(normalized) {
+            stopVoice()
+            return
+        }
+        if ["stop", "disconnect", "停止", "取消"].contains(normalized) {
+            stop()
+            return
+        }
+        submit(words, spoken: true)
+    }
+
+    private func voiceError(_ message: String) {
+        stopVoice()
+        status = message
+    }
+
+    private func stopVoice() {
+        voiceTurn = UUID()
+        sounds.stop()
+        partial = ""
+        voiceTask?.cancel()
+        silence?.cancel()
+        speech.stop()
+        localSpeech.stop()
+        if listening { status = "" }
+        listening = false
+        meter.level = 0
+    }
+
+    func submit(_ input: String, spoken: Bool = false) {
+        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if previewing { endPreview() }
+        if !spoken {
+            if listening {
+                speech.notifyTypedInput(input)
+                localSpeech.notifyTypedInput(input)
+            }
+            // A typed correction supersedes a recognition hypothesis still
+            // waiting for silence. Its late final must never execute too.
+            if listening && !partial.isEmpty {
+                silence?.cancel()
+                partial = ""
+                startDictation()
+            }
+            draft = ""
+            fold()
+        }
+        status = ""
+        if handleSessionCommand(input) { return }
+        if let command = RuleDirective.parse(input) {
+            changeRule(command)
+            return
+        }
+        if spoken, !ruleStore.markers.rules.isEmpty {
+            let hits = ruleStore.markers.evaluate(SpeechUtterance(text: input, speaker: "me", isFinal: true))
+            if !hits.isEmpty {
+                status = hits.map(\.badgeText).joined(separator: " · ")
+                return
+            }
+        }
+        if !rules.isEmpty && trigger(.phrase(input), spoken: spoken) { return }
+        runRequest(input, spoken: spoken)
+    }
+
+    private func handleSessionCommand(_ input: String) -> Bool {
+        let text = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if ["read that aloud", "read it aloud", "read last reply"].contains(text) {
+            guard let reply else { status = "Choose a reply first."; return true }
+            if !narration.speakSelected(reply.text) { openVoice() }
+            return true
+        }
+        if let query = TaskListQuery.parse(input), FocusedEdit(input) == nil {
+            let snapshot = team.snapshot()
+            if query == .fullHistory && !snapshot.historical.isEmpty {
+                runRequest("In parallel, task history", spoken: false, history: snapshot)
+                return true
+            }
+            let report = team.spawnWorker(select: false)
+            report.title = "Tasks"
+            report.localOnlyReply = true
+            report.result = Reply(text: snapshot.formattedReport(includeHistory: query == .fullHistory))
+            updatePanels()
+            select(report)
+            return true
+        }
+        if ["stop", "disconnect", "emergency stop"].contains(text) { stop(); return true }
+        if ["listen in mandarin", "listen in english", "用英语听", "用中文听"].contains(text) {
+            let chinese = text.contains("mandarin") || text.contains("中文")
+            let locale = Locale(identifier: chinese ? "zh-CN" : "en-US")
+            speech.setLocale(locale)
+            localSpeech.setLocale(locale)
+            status = chinese ? "普通话" : "English"
+            return true
+        }
+        if text == "go ahead and take control" {
+            takeover.resumeAssistantControl()
+            status = "Ready for your next request"
+            return true
+        }
+        if let index = ["first", "second", "third", "fourth"].firstIndex(where: {
+            ["stop the " + $0, "stop the " + $0 + " task", "cancel the " + $0 + " task"].contains(text)
+        }) {
+            guard workers.indices.contains(index) else { status = "No such task."; return true }
+            cancelTask(workers[index])
+            return true
+        }
+        guard let interruption = Interruption.parse(input) else { return false }
+        switch interruption {
+        case .endVoice:
+            stopVoice()
+            silenceReply()
+        case .emergencyStop: stop()
+        case .pause, .handBack, .stopAll:
+            if interruption == .handBack { takeover.markHumanControl() }
+            silenceReply()
+            for worker in workers where worker.running { cancelTask(worker) }
+            status = "Stopped desktop work. Send a new request to continue."
+        case .stopTask(let target):
+            if let target {
+                let matches = workers.filter { $0.running && $0.title.localizedCaseInsensitiveContains(target) }
+                guard matches.count == 1, let match = matches.first else {
+                    status = "Select the task you want to stop."
+                    return true
+                }
+                cancelTask(match)
+            } else if let selected {
+                cancelTask(selected)
+            }
+        case .contextCheck:
+            if let question = current.previous.dropLast().last { status = "Last request · " + question }
+            else { status = "I don’t have a prior turn here. Please restate the task." }
+        }
+        return true
+    }
+
+    private func cancelTask(_ worker: Worker) {
+        annotations.dismiss(workerID: worker.id)
+        if pendingWorker === worker { resolveApproval(false) }
+        if selected === worker { silenceReply() }
+        team.cancelWorker(worker.id, reason: "Stopped by user", inputLane: inputLane)
+        worker.progress = "Stopped"
+        objectWillChange.send()
+    }
+
+    private func runRequest(_ input: String, spoken: Bool, sourceRule: Rule? = nil,
+                            history: TaskOverviewSnapshot? = nil) {
+        let request = Assignment(input)
+        var goal = request.prompt
+        if !request.parallel, let selected, selected.running,
+           let prefix = goal.range(of: #"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*"#,
+                                   options: .regularExpression) {
+            let previousGoal = selected.title
+            cancelTask(selected)
+            selected.previous.append("Interrupted request: " + String(previousGoal.prefix(800)))
+            goal.removeSubrange(prefix)
+        }
+        let placement = DisplayRequest(goal)
+        let prompt = placement.prompt
+        guard !prompt.isEmpty else {
+            if placement.secondary { status = "What should I open on the other screen?" }
+            return
+        }
+        if !running { silenceReply() }
+        status = ""
+        if prompt.lowercased() == "/demo" { demo(); return }
+        if !request.parallel, let editor = selected, editor.running,
+           MovieEdit.parse(prompt, last: editor.editor.studio.state.last) == .cancelExport {
+            status = editor.editor.studio.cancelExport() ?? "No export in progress."
+            return
+        }
+
+        if !placement.secondary, !request.parallel, let last = reply, let edit = last.edit(prompt) {
+            _ = annotations.applyLocalEdit(prompt, workerID: current.id)
+            if edit.dismiss == true { dismissReply(current) }
+            else {
+                current.clearCursor()
+                current.result = last.styled(edit.style ?? ReplyStyle())
+            }
+            return
+        }
+        let check = prompt.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        let hearingCheck = ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
+            || (request.parallel && check == "hear me")
+        let sideDisplay: Desktop?
+        do {
+            sideDisplay = placement.secondary
+                ? try DisplayRequest.resolveSecondary(than: desktop, preference: placement.preference).display : nil
+        } catch {
+            status = error.localizedDescription
+            return
+        }
+        let direct = MacCommand.direct(prompt)
+        let local = settings.provider == .tools || settings.provider == .demo
+        let nativeActions = local || (settings.usesScreen && settings.allowActions)
+        let edit = placement.secondary ? nil : FocusedEdit(prompt)
+        // A named local press can use Accessibility alone. A guide-only
+        // profile must still review the exact control before any input.
+        let click = placement.secondary ? nil : NamedClick(prompt)
+        let controlQuery = placement.secondary ? nil : TargetQuery(prompt)
+        let locate = controlQuery?.intent == .locate && AXIsProcessTrusted()
+        let conversation = request.parallel ? standby : current
+        var tool = placement.secondary || click != nil || edit != nil || hearingCheck ? nil
+            : ConversationTool(prompt, current: conversation, spoken: spoken)
+        if let history { tool = .history(history) }
+        if case .editing = tool, conversation.editor.activeDomain == nil,
+           MovieEdit.parseSequence(prompt, last: conversation.editor.studio.state.last).count == 1,
+           MovieEdit.parse(prompt, last: conversation.editor.studio.state.last) != nil,
+           !prompt.contains("/") { tool = nil }
+        // An explicit app name is a local Launch Services request. It needs neither
+        // a screenshot nor a model's permission to synthesize keyboard input.
+        let target: AppTarget?
+        do {
+            target = !placement.secondary && tool == nil && direct == nil && click == nil && edit == nil
+                ? try AppTarget.resolveOrFail(prompt) : nil
+        } catch {
+            status = error.localizedDescription
+            return
+        }
+        let movieMode = local && tool == nil && !placement.secondary && !hearingCheck &&
+            target == nil && direct == nil &&
+            (CommandLine.value("--movie") != nil || MovieEdit.parse(prompt, last: .zoom) != nil)
+        guard settings.provider != .demo || hearingCheck || placement.secondary || movieMode || tool != nil ||
+                locate || direct != nil || target != nil || click != nil || edit != nil else {
+            status = "Choose a model in Settings to continue."
+            if !spoken {
+                draft = prompt
+                openSettings()
+            }
+            return
+        }
+
+        if movieMode && !request.parallel, let editor = selected, editor.editing && editor.running {
+            editor.followUps.append(prompt)
+            return
+        }
+
+        let worker: Worker
+        if !request.parallel, let selected, !selected.running {
+            worker = selected
+        } else {
+            worker = team.spawnWorker(forking: request.parallel ? nil : selected, select: false)
+            updatePanels()
+        }
+        let last = worker.localOnlyReply ? nil : worker.result ?? (placement.secondary && !current.localOnlyReply ? reply : nil)
+        worker.localOnlyReply = false
+        if let sideDisplay {
+            if worker.side?.display.id != sideDisplay.id {
+                worker.side?.close()
+                worker.side = SideDesk(sideDisplay)
+                worker.side?.observeDisplayChanges(host: desktop) { [weak self, weak worker] event in
+                    switch event {
+                    case .unchanged, .repositioned: return
+                    default:
+                        worker?.cancel()
+                        self?.status = "The other display changed. Reconnect and retry."
+                    }
+                }
+            }
+            if !compact { fold() }
+        }
+        if !compact && worker !== selected { fold() }
+        team.select(worker)
+        annotations.dismiss(workerID: worker.id)
+        worker.clearCursor()
+        let generation = worker.beginTask(prompt: prompt)
+        worker.sourceRule = sourceRule
+        worker.editing = movieMode
+        if hearingCheck && !placement.secondary {
+            let message = spoken ? "Yes, I can hear you" : "I can read your message"
+            finish(worker, step: Action(action: .done, message: message), last: nil)
+            return
+        }
+
+        let config = settings
+        let display = desktop
+        worker.task = Task(priority: .userInitiated) {
+            do {
+                let step: Action
+                if placement.secondary, let side = worker.side {
+                    worker.progress = "Working on other screen"
+                    let message: String
+                    if DisplayRequest.isTransferCommand(check) {
+                        message = try worker.tools.showLast(on: side, fallback: last)
+                    } else {
+                        let command: MacCommand
+                        if let direct = try DisplayRequest.note(prompt, previous: worker.tools.lastOutput) ?? MacCommand.direct(prompt) {
+                            command = direct
+                        } else if config.provider == .tools {
+                            let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
+                            command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
+                        } else {
+                            throw UserIssue("Try “write a note saying Hello on the other screen” or select Mac tools.")
+                        }
+                        try Task.checkCancellation()
+                        message = try await worker.tools.perform(command, display: side.display, side: side, point: { _ in })
+                    }
+                    step = Action(action: .done, message: message)
+                } else if let tool {
+                    switch tool {
+                    case .translation:
+                        step = try await tool.perform(prompt, worker: worker, display: display, config: config)
+                    default:
+                        step = try await performTool(tool, worker: worker, display: display, config: config)
+                    }
+                } else if let edit {
+                    step = try await insertText(edit, worker: worker, display: display)
+                } else if let click {
+                    step = try await clickControl(click, worker: worker, display: display, review: !nativeActions)
+                } else if let target {
+                    step = try await openApp(target, worker: worker, display: display)
+                } else if locate, let guidance = try await locateControl(worker, display: display) {
+                    step = guidance
+                } else if locate && config.provider == .demo {
+                    throw UserIssue("Couldn’t identify a unique visible control. Try the exact label.")
+                } else if !local, direct?.action == .calculate, let expression = direct?.text {
+                    step = Action(action: .done, message: try Calculator.evaluate(expression))
+                } else if local {
+                    step = try await runTool(worker, config: config, display: display)
+                } else if let direct, nativeActions {
+                    let message = try await execute(direct, worker: worker, display: display, confirmNative: true)
+                    step = Action(action: .done, message: message)
+                } else {
+                    step = try await runVision(worker, config: config, display: display, last: last)
+                }
+                try Task.checkCancellation()
+                guard worker.isCurrent(generation: generation) else { return }
+                switch tool {
+                case .history, .recap:
+                    // Keep private history out of model context and synthesized speech.
+                    worker.localOnlyReply = true
+                    worker.complete(result: Reply(text: step.message ?? "").styled(step.style ?? ReplyStyle()),
+                                    confirmedChange: "", generation: generation)
+                    if step.dismiss == true { worker.result = nil }
+                    objectWillChange.send()
+                default:
+                    finish(worker, step: step, last: last)
+                }
+            } catch {
+                guard !Task.isCancelled, worker.fail(message: error.localizedDescription, generation: generation) else { return }
+                if selected === worker {
+                    status = error.localizedDescription
+                    if worker.draft.isEmpty { worker.draft = prompt }
+                }
+                objectWillChange.send()
+            }
+        }
+    }
+
+    private func performTool(_ tool: ConversationTool, worker: Worker, display: Desktop, config: Settings) async throws -> Action {
+        try await inputLane.run(workerID: worker.id) {
+            guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
+            let targetPID = Workspace(display).front
+            let selection = tool.readsSelection ? try FocusedEdit.Selection(pid: targetPID) : nil
+            if let review = tool.review {
+                try await confirm(Action(action: .done, message: review + " · " + worker.title),
+                                  worker: worker, required: true)
+            }
+            guard CGDisplayBounds(display.id) == display.bounds else { throw UserIssue("Display changed. Try again.") }
+            defer { inputLane.didChangeDesktop(by: worker.id) }
+            var text = ""
+            if let selection {
+                try selection.verify(pid: targetPID)
+                guard (1...200_000).contains(selection.range.length) else {
+                    throw UserIssue("Select between 1 and 200,000 characters in an editable document.")
+                }
+                text = (selection.value as NSString).substring(with: selection.range)
+            }
+            return try await tool.perform(worker.title, worker: worker, display: display, config: config, selection: text)
+        }
+    }
+
+    private func locateControl(_ worker: Worker, display: Desktop) async throws -> Action? {
+        let state = Workspace(display)
+        let target = await NativeControl.resolve(worker.title, display: display, pid: state.front)
+        try Task.checkCancellation()
+        guard let control = target.control else { return nil }
+        let click = control.click(in: display.bounds)
+        guard state.matches(Workspace(display), step: click, display: display),
+              let x = click.x, let y = click.y else { throw UserIssue("Target moved. Try again.") }
+        let anchor = ControlAnchor(point: CGPoint(x: x, y: y), controlName: control.name,
+                                   controlRole: control.role, appBundleID: state.frontBundle)
+        annotations.showCoaching(text: control.name, title: state.frontName, anchor: anchor, workerID: worker.id)
+        let point = Action(action: .point, x: x, y: y, message: "Located \(control.name)")
+        worker.fly(point, in: display.bounds.size, duration: 5)
+        return point
+    }
+
+    func select(_ worker: Worker) {
+        guard workers.contains(where: { $0 === worker }), selected !== worker else { return }
+        if !compact { fold() }
+        team.select(worker)
+        status = worker.error ?? ""
+    }
+
+    func remove(_ worker: Worker) {
+        annotations.dismiss(workerID: worker.id)
+        worker.editor.close()
+        if selected === worker {
+            fold()
+            silenceReply()
+            status = ""
+        }
+        if pendingWorker === worker {
+            resolveApproval(false)
+        }
+        team.removeWorker(worker.id, inputLane: inputLane)
+        updatePanels()
+        objectWillChange.send()
+    }
+
+    private func finish(_ worker: Worker, step: Action, last: Reply?) {
+        let text = step.message ?? step.label
+        if step.dismiss == true {
+            worker.result = nil
+        } else if step.restyle == true, let last {
+            worker.result = last.styled(step.style ?? ReplyStyle())
+        } else {
+            let answer = Reply(text: text.isEmpty ? "Done" : text)
+            worker.result = answer.styled(step.style ?? ReplyStyle())
+            if selected === worker && !step.needsInput {
+                if CommentReadAloudRequest.parse(worker.title)?.speakAloud == true {
+                    if !narration.speakSelected(answer.text, source: .commentSummary) { openVoice() }
+                } else {
+                    narration.speakReply(answer.text)
+                }
+            }
+        }
+        worker.complete(result: worker.result, confirmedChange: "", generation: worker.generation)
+        let answer = worker.result?.text ?? ""
+        worker.previous = Array((worker.previous + [String(worker.title.prefix(800)), String(answer.prefix(800))]).suffix(6))
+        if selected === worker { status = "" }
+        objectWillChange.send()
+    }
+
+    private func openApp(_ target: AppTarget, worker: Worker, display: Desktop) async throws -> Action {
+        try await inputLane.run(workerID: worker.id) {
+            guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
+            @MainActor func visible(_ pid: pid_t) -> Bool {
+                let state = Workspace(display)
+                return state.front == pid && state.frontBundle == target.bundle &&
+                    state.windows.contains { $0.pid == pid && !$0.bounds.intersection(display.bounds).isEmpty }
+            }
+            releaseBar()
+            if let front = NSWorkspace.shared.frontmostApplication, visible(front.processIdentifier) {
+                return Action(action: .done, message: "\(target.name) is already in front")
+            }
+            worker.progress = "Opening \(target.name)"
+            try Task.checkCancellation()
+            defer { inputLane.didChangeDesktop() }
+            let app = try await target.open(display: display)
+            for _ in 0..<60 {
+                try Task.checkCancellation()
+                guard CGDisplayBounds(display.id) == display.bounds else {
+                    throw UserIssue("The display changed. Try again on the current screen.")
+                }
+                if app.isActive && visible(app.processIdentifier) {
+                    return Action(action: .done, message: "\(target.name) is in front")
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw UserIssue("Couldn’t verify a \(target.name) window on this display.")
+        }
+    }
+
+    private func insertText(_ edit: FocusedEdit, worker: Worker, display: Desktop) async throws -> Action {
+        let state = Workspace(display)
+        let selection = try FocusedEdit.Selection(pid: state.front)
+        let action = try Action(action: .type, text: edit.text).validated()
+        return try await inputLane.run(workerID: worker.id) {
+            let verb = selection.range.length == 0 ? "Insert" : "Replace selection with"
+            let review = Action(action: .done, message: "\(verb) “\(edit.text)” in \(state.frontName)")
+            try await confirm(review, worker: worker, required: true)
+            guard CGDisplayBounds(display.id) == display.bounds, state.matches(Workspace(display), step: action, display: display)
+            else { throw UserIssue("The target window changed. Try again.") }
+            defer { inputLane.didChangeDesktop() }
+            try await selection.insert(edit.text, pid: state.front)
+            return Action(action: .done, message: "Edited \(state.frontName)")
+        }
+    }
+
+    private func clickControl(_ request: NamedClick, worker: Worker, display: Desktop, review: Bool) async throws -> Action {
+        guard AXIsProcessTrusted() else { throw UserIssue("Enable Accessibility in Airglide → Permissions.") }
+        let state = Workspace(display)
+        if let app = request.app {
+            guard let target = AppTarget.resolve("open " + app), state.frontBundle == target.bundle else {
+                throw UserIssue("Bring \(app) to the front, then try again.")
+            }
+        }
+        worker.progress = "Finding \(request.label)"
+        let matches = await NativeControl.scan(pid: state.front, display: display.bounds, label: request.label)
+        try Task.checkCancellation()
+        guard matches.count == 1, let control = matches.first else {
+            throw UserIssue("Couldn’t identify one visible “\(request.label)” control in \(state.frontName).")
+        }
+        let click = control.click(in: display.bounds)
+        return try await inputLane.run(workerID: worker.id) {
+            guard state.matches(Workspace(display), step: click, display: display) else {
+                throw UserIssue("The target window changed. Try again.")
+            }
+            worker.fly(click, in: display.bounds.size)
+            try await confirm(click, worker: worker, control: control, required: review)
+            try await ActionPace.current.beforeInput()
+            guard CGDisplayBounds(display.id) == display.bounds, state.matches(Workspace(display), step: click, display: display) else {
+                throw UserIssue("The target window changed. Try again.")
+            }
+            let before = ControlObservation(control, workspace: state)
+            defer { inputLane.didChangeDesktop() }
+            try control.press(pid: state.front)
+            worker.expireCursor(after: 1.2)
+            worker.progress = "Checking \(control.name)"
+            for _ in 0..<6 {
+                try await Task.sleep(for: .milliseconds(110))
+                let after = ControlObservation(control, workspace: Workspace(display))
+                if before != after {
+                    return Action(action: .done, message: "Pressed \(control.name) · \(state.frontName) changed")
+                }
+            }
+            return Action(action: .done, message: "Pressed \(control.name) once. Check \(state.frontName) for the result.")
+        }
+    }
+
+    private func client(for worker: Worker, config: Settings) async throws -> Client {
+        let generation = worker.generation
+        var client = try await Client.load(config)
+        client.onUsage = { [weak self, weak worker] metadata in
+            guard let self, let worker, worker.isCurrent(generation: generation) else { throw CancellationError() }
+            try await self.handleUsage(metadata, worker: worker)
+        }
+        return client
+    }
+
+    func handleUsage(_ metadata: ProviderLimitMetadata, worker: Worker) async throws {
+        try Task.checkCancellation()
+        let tracker = worker.allowance
+        if let usage = metadata.highestReportedUsage, usage.percent < 50,
+           let previous = tracker.snapshots[usage.bucket], previous.usagePercent >= 50 {
+            tracker.recordReset(for: usage.bucket)
+        }
+        // Failed requests surface the provider's retry or billing instructions through Client.
+        guard (200...299).contains(metadata.statusCode) else {
+            if metadata.statusCode == 402 || metadata.isQuotaExhaustedCode { stopVoice() }
+            return
+        }
+        let result = tracker.ingest(metadata: metadata, currentDraft: worker.draft, isListening: listening)
+        guard result?.kind == .thresholdPaused, let pause = tracker.activePause else {
+            if let notice = tracker.activeNotice {
+                worker.progress = notice.message
+                tracker.clearNotice()
+            }
+            return
+        }
+        stopVoice()
+        let generation = worker.generation
+        let (stream, resume) = AsyncStream<UsageRecoveryAction>.makeStream()
+        worker.usageResume = resume
+        worker.setStatus(.paused, progress: "\(pause.bucket.rawValue) at \(pause.usagePercent)% · Paused")
+        defer {
+            resume.finish()
+            if worker.isCurrent(generation: generation) {
+                worker.usageResume = nil
+                _ = tracker.recover(via: .continueWork)
+            }
+        }
+        // Suspend before interpreting the response. Continuing must never replay a request.
+        var iterator = stream.makeAsyncIterator()
+        guard let action = await iterator.next(), worker.isCurrent(generation: generation),
+              case .resumed(let draft, let voice) = tracker.recover(via: action) else { throw CancellationError() }
+        try Task.checkCancellation()
+        if worker.draft.isEmpty { worker.draft = draft }
+        worker.setStatus(.running, progress: "Working")
+        if voice && !listening { toggleMic() }
+    }
+
+    private func runVision(_ worker: Worker, config: Settings, display: Desktop, last: Reply?) async throws -> Action {
+        let capabilities = PlannerCapabilities.from(settings: config, screenPermissionGranted: CGPreflightScreenCaptureAccess(),
+                                                     accessibilityGranted: AXIsProcessTrusted())
+        let decision = IntentPlanner.plan(worker.title, context: &worker.plan, capabilities: capabilities,
+                                          lastReply: last?.text)
+        var prompt = worker.title
+        switch decision {
+        case .clarify(let clarification): return Action(action: .done, message: clarification.question)
+        case .guide: prompt = "Explain or point only. " + prompt
+        case .recoverMishearing(let recovery): prompt = recovery.acknowledgement + " " + recovery.query
+        case .holdForReview(let reason, _, _): prompt += "\nKeep as an unsent draft. " + reason
+        case .revise(let revision): prompt = revision.plan.prompt
+        case .redirectAroundWait(let redirect): prompt = redirect.alternateGoal
+        case .deferCancellation: throw UserIssue("Stopped.")
+        case .execute, .denyAccess: break
+        }
+        var request = ruleStore.modelRequest(prompt, activeApp: NSWorkspace.shared.frontmostApplication?.localizedName,
+                                             taskID: worker.id.uuidString)
+        guard config.usesScreen && CGPreflightScreenCaptureAccess() else {
+            let client = try await client(for: worker, config: config)
+            let answer = try await client.next(prompt: request, jpeg: Data(), previous: worker.previous,
+                                               history: [], reply: last)
+            guard answer.action == .done else {
+                throw UserIssue("Enable screen context in Manage Models and Screen Recording in Permissions.")
+            }
+            return answer
+        }
+        var effective = config
+        effective.allowActions = config.allowActions && AXIsProcessTrusted()
+        let client = try await client(for: worker, config: effective)
+        var history: [Action] = []
+        var guardrail = PlanLoopGuard()
+        let allowInput = effective.allowActions
+        for _ in 0..<10 {
+            try Task.checkCancellation()
+            let revision = inputLane.revision
+            let state = Workspace(display)
+            async let scan = allowInput ? NativeControl.scan(pid: state.front, display: display.bounds) : []
+            let image = try await display.screenshot()
+            let controls = await scan
+            try Task.checkCancellation()
+            guard revision == inputLane.revision else { continue }
+            let context = state.summary + NativeControl.context(controls, display: display.bounds)
+            let proposed = try await client.next(prompt: request, jpeg: image.jpeg, previous: worker.previous,
+                                                 history: history, reply: last, workspace: context)
+            try Task.checkCancellation()
+            guard revision == inputLane.revision else { continue }
+            let control = try NativeControl.target(for: proposed, in: controls, display: display.bounds)
+            let snapshot = WorkspaceSnapshot(frontPID: state.front, frontApp: state.frontName,
+                                             frontBundle: state.frontBundle, pixels: image.pixels)
+            let step: Action
+            switch guardrail.evaluate(control?.click(in: display.bounds) ?? proposed, snapshot: snapshot,
+                                      context: worker.plan, capabilities: capabilities) {
+            case .allow(let action), .downgradeToGuidance(let action, _): step = action
+            case .retry(_, let hint):
+                request += "\n" + hint
+                continue
+            case .blockUnrelatedEdit(let reason), .pause(let reason): throw UserIssue(reason)
+            }
+            guard step.needsInput else {
+                if step.action == .point || step.action == .highlight {
+                    worker.fly(step, in: display.bounds.size, duration: 5)
+                }
+                return step
+            }
+            guard effective.allowActions && AXIsProcessTrusted() else {
+                if step.x != nil { worker.fly(step, in: display.bounds.size, duration: 5) }
+                var guidance = step
+                guidance.message = "Guide only · \(step.label)"
+                return guidance
+            }
+            worker.progress = "Waiting for desktop"
+            try await inputLane.run(workerID: worker.id) {
+                // Another worker changed the display after capture. Re-plan on a fresh image.
+                guard inputLane.revision == revision else {
+                    worker.progress = "Reading updated screen"
+                    return
+                }
+                guard state.matches(Workspace(display), step: step, display: display) else {
+                    throw UserIssue("Couldn’t verify the target in \(state.frontName). Bring the intended window forward.")
+                }
+                if step.x != nil { worker.fly(step, in: display.bounds.size) }
+                try await confirm(step, worker: worker, control: control, required: control == nil && step.action != .scroll)
+                let pace = ActionPace.current
+                try await pace.beforeInput()
+                setBarVisible(false)
+                defer { setBarVisible(true) }
+                await Task.yield()
+                try Task.checkCancellation()
+                guard CGDisplayBounds(display.id) == display.bounds, state.matches(Workspace(display), step: step, display: display) else {
+                    worker.clearCursor()
+                    throw UserIssue("The target window changed. Try again.")
+                }
+                if let control {
+                    try control.press(pid: state.front)
+                } else {
+                    defer { inputLane.didChangeDesktop(by: worker.id) }
+                    let result = try await display.executeAndObserve(step, for: state.front,
+                                                                     baseline: image.pixels, takeover: takeover)
+                    if result.observation.outcome == .humanTakeover { throw UserIssue("You have control.") }
+                    if result.observation.outcome == .stalled {
+                        throw UserIssue("Input attempted once. Check the window before retrying.")
+                    }
+                }
+                if control != nil { inputLane.didChangeDesktop(by: worker.id) }
+                history.append(step)
+                if step.x != nil { worker.expireCursor(after: 0.8) }
+                worker.progress = "Checking result"
+                if control != nil { try await Task.sleep(for: pace.observationDelay(for: step)) }
+            }
+        }
+        throw UserIssue("Paused after ten actions. Send a new request to continue.")
+    }
+
+    func dismissReply(_ worker: Worker) {
+        annotations.dismiss(workerID: worker.id)
+        if worker === selected { silenceReply() }
+        worker.clearCursor()
+        withAnimation(.easeOut(duration: 0.16)) { worker.result = nil }
+    }
+
+    func toggleOutput() {
+        do { _ = try narration.toggleOutput(openVoice: openVoice) }
+        catch { status = error.localizedDescription }
+    }
+
+    func setOutput(_ settings: VoiceSettings) throws {
+        narration.stop()
+        try narration.setSettings(settings)
+    }
+
+    private func silenceReply() { narration.stop() }
+
+    private func gateMicrophone(_ gated: Bool) {
+        guard listening else { return }
+        if gated {
+            sounds.stop()
+            silence?.cancel()
+            partial = ""
+            if CommandLine.value("--whisper") == nil {
+                voiceTurn = UUID()
+                voiceTask?.cancel()
+                speech.stop()
+            } else {
+                localSpeech.muteMicrophone(true)
+            }
+        } else {
+            listenForSounds()
+            if CommandLine.value("--whisper") == nil { startDictation() }
+            else { localSpeech.muteMicrophone(false) }
+        }
+    }
+
+    func resetContext() {
+        stop()
+    }
+
+    private func execute(_ command: MacCommand, worker: Worker, display: Desktop, confirmNative: Bool) async throws -> String {
+        worker.progress = command.action.progress
+        let point: (Action) -> Void = { [weak worker] action in
+            guard !Task.isCancelled else { return }
+            worker?.fly(action, in: display.bounds.size, duration: 3)
+        }
+        if command.action == .answer {
+            return try await worker.tools.perform(command, display: display, point: point)
+        }
+        return try await inputLane.run(workerID: worker.id) {
+            guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
+            if confirmNative {
+                try await confirm(Action(action: .done, message: command.action.progress), worker: worker)
+            }
+            defer { inputLane.didChangeDesktop() }
+            return try await worker.tools.perform(command, display: display, point: point)
+        }
+    }
+
+    private func runTool(_ worker: Worker, config: Settings, display: Desktop) async throws -> Action {
+        let studio = worker.editor.studio
+        while true {
+            try Task.checkCancellation()
+            let prompt = worker.title
+            let message: String
+            if MovieEdit.parse(prompt, last: studio.state.last) != nil || worker.editing {
+                worker.progress = "Editing movie"
+                message = try await inputLane.run(workerID: worker.id) {
+                    guard let edit = MovieEdit.parse(prompt, last: studio.state.last) else {
+                        throw UserIssue("The current edit changed. Try again.")
+                    }
+                    if case .export = edit {
+                        try await confirm(Action(action: .done, message: prompt), worker: worker, required: true)
+                    }
+                    return try await studio.perform(edit, display: display) { [weak worker] action in
+                        guard !Task.isCancelled else { return }
+                        worker?.fly(action, in: display.bounds.size, duration: 3)
+                    }
+                }
+            } else {
+                let command: MacCommand
+                if let native = MacCommand.direct(prompt) {
+                    command = native
+                } else {
+                    let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
+                    command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
+                }
+                try Task.checkCancellation()
+                message = try await execute(command, worker: worker, display: display, confirmNative: false)
+            }
+            try Task.checkCancellation()
+            guard !worker.followUps.isEmpty else { return Action(action: .done, message: message) }
+            worker.title = worker.followUps.removeFirst()
+        }
+    }
+
+    func demo() {
+        stop()
+        previewing = true
+        job = Task {
+            do {
+                try await Task.sleep(for: .seconds(0.85))
+                status = "Finding the Dock"
+                standby.fly(Action(action: .highlight, x: 0.34, y: 0.91, width: 0.32, height: 0.08), in: desktop.bounds.size)
+                try await Task.sleep(for: .seconds(1.7))
+                standby.clearCursor()
+                demoVoice = true
+                status = "Listening"
+                for i in 0..<35 {
+                    meter.level = abs(sin(Double(i) / 4)) * 0.8
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                meter.level = 0
+                status = "Pointing to the menu bar"
+                standby.fly(Action(action: .point, x: 0.15, y: 0.015, message: "The active app’s menus live here."), in: desktop.bounds.size)
+                try await Task.sleep(for: .seconds(1.7))
+                stop()
+                status = "Preview complete"
+            } catch {}
+        }
+    }
+}

@@ -1,0 +1,876 @@
+import AppKit
+import ScreenCaptureKit
+
+enum MouseButton: String, Codable, Equatable, Sendable {
+    case left, right, center
+
+    var cgButton: CGMouseButton {
+        switch self {
+        case .left: return .left
+        case .right: return .right
+        case .center: return .center
+        }
+    }
+
+    var downType: CGEventType {
+        switch self {
+        case .left: return .leftMouseDown
+        case .right: return .rightMouseDown
+        case .center: return .otherMouseDown
+        }
+    }
+
+    var upType: CGEventType {
+        switch self {
+        case .left: return .leftMouseUp
+        case .right: return .rightMouseUp
+        case .center: return .otherMouseUp
+        }
+    }
+
+    var dragType: CGEventType {
+        switch self {
+        case .left: return .leftMouseDragged
+        case .right: return .rightMouseDragged
+        case .center: return .otherMouseDragged
+        }
+    }
+}
+
+struct KeyModifiers: OptionSet, Hashable, Sendable {
+    let rawValue: UInt8
+
+    static let command = KeyModifiers(rawValue: 1 << 0)
+    static let shift = KeyModifiers(rawValue: 1 << 1)
+    static let option = KeyModifiers(rawValue: 1 << 2)
+    static let control = KeyModifiers(rawValue: 1 << 3)
+
+    var cgEventFlags: CGEventFlags {
+        var flags: CGEventFlags = []
+        if contains(.command) { flags.insert(.maskCommand) }
+        if contains(.shift) { flags.insert(.maskShift) }
+        if contains(.option) { flags.insert(.maskAlternate) }
+        if contains(.control) { flags.insert(.maskControl) }
+        return flags
+    }
+}
+
+enum DesktopKeyCode {
+    private static let table: [String: CGKeyCode] = [
+        "return": 36, "enter": 76, "tab": 48, "space": 49,
+        "delete": 51, "backspace": 51, "forwarddelete": 117,
+        "escape": 53, "esc": 53,
+        "left": 123, "right": 124, "down": 125, "up": 126,
+        "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+        "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7,
+        "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15,
+        "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22,
+        "5": 23, "equal": 24, "9": 25, "7": 26, "minus": 27, "8": 28,
+        "0": 29, "rightbracket": 30, "o": 31, "u": 32, "leftbracket": 33,
+        "i": 34, "p": 35, "l": 37, "j": 38, "quote": 39, "k": 40,
+        "semicolon": 41, "backslash": 42, "comma": 43, "slash": 44,
+        "n": 45, "m": 46, "period": 47, "grave": 50
+    ]
+
+    static func code(for name: String) -> CGKeyCode? {
+        table[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
+}
+
+enum DesktopInput: Equatable, Sendable {
+    case move(to: CGPoint, steps: Int = 1)
+    case click(at: CGPoint, button: MouseButton = .left, clicks: Int = 1, modifiers: KeyModifiers = [])
+    case scroll(at: CGPoint, deltaY: Int, deltaX: Int = 0, steps: Int = 1)
+    case drag(path: [CGPoint], button: MouseButton = .left, stepInterval: Duration = .milliseconds(8))
+    case key(name: String, modifiers: KeyModifiers = [], repeatCount: Int = 1)
+    case keyHold(name: String, modifiers: KeyModifiers = [], duration: Duration)
+    case type(text: String)
+
+    init(action step: Action) throws {
+        let valid = try step.validated()
+        guard valid.control == nil else {
+            throw UserIssue("Choose a control from the current window.")
+        }
+        switch valid.action {
+        case .click:
+            guard let x = valid.x, let y = valid.y else {
+                throw UserIssue("Invalid action from model. Try again.")
+            }
+            self = .click(at: CGPoint(x: x, y: y))
+        case .scroll:
+            guard let x = valid.x, let y = valid.y, let pixels = valid.pixels else {
+                throw UserIssue("Invalid action from model. Try again.")
+            }
+            self = .scroll(at: CGPoint(x: x, y: y), deltaY: pixels)
+        case .key:
+            guard let name = valid.text else {
+                throw UserIssue("Invalid action from model. Try again.")
+            }
+            self = .key(name: name)
+        case .type:
+            guard let text = valid.text else {
+                throw UserIssue("Invalid action from model. Try again.")
+            }
+            self = .type(text: text)
+        case .point:
+            guard let x = valid.x, let y = valid.y else {
+                throw UserIssue("Invalid action from model. Try again.")
+            }
+            self = .move(to: CGPoint(x: x, y: y))
+        default:
+            throw UserIssue("Action \(valid.action.rawValue) does not perform desktop input.")
+        }
+    }
+
+    var isConsequential: Bool {
+        if case .move = self { return false }
+        return true
+    }
+
+    var focusPoint: CGPoint? {
+        switch self {
+        case .move(let point, _), .click(let point, _, _, _), .scroll(let point, _, _, _):
+            return point
+        case .drag(let path, _, _):
+            return path.last
+        case .key, .keyHold, .type:
+            return nil
+        }
+    }
+
+    func validated() throws -> DesktopInput {
+        let malformed = UserIssue("Invalid desktop input. Check coordinates and parameters.")
+        func validPoint(_ p: CGPoint) -> Bool {
+            p.x.isFinite && p.y.isFinite && (0...1).contains(p.x) && (0...1).contains(p.y)
+        }
+        switch self {
+        case .move(let point, let steps):
+            guard validPoint(point), (1...64).contains(steps) else { throw malformed }
+        case .click(let point, _, let clicks, _):
+            guard validPoint(point), (1...3).contains(clicks) else { throw malformed }
+        case .scroll(let point, let deltaY, let deltaX, let steps):
+            guard validPoint(point), (1...32).contains(steps),
+                  (-2400...2400).contains(deltaY), (-2400...2400).contains(deltaX),
+                  deltaY != 0 || deltaX != 0 else { throw malformed }
+        case .drag(let path, _, let interval):
+            guard (2...64).contains(path.count), path.allSatisfy(validPoint),
+                  interval >= .zero, interval <= .milliseconds(250) else { throw malformed }
+        case .key(let name, _, let repeatCount):
+            guard DesktopKeyCode.code(for: name) != nil, (1...20).contains(repeatCount) else { throw malformed }
+        case .keyHold(let name, _, let duration):
+            guard DesktopKeyCode.code(for: name) != nil,
+                  duration >= .milliseconds(10), duration <= .seconds(2) else { throw malformed }
+        case .type(let text):
+            guard !text.isEmpty, text.utf16.count <= 240,
+                  text.rangeOfCharacter(from: .controlCharacters) == nil else { throw malformed }
+        }
+        return self
+    }
+}
+
+struct PixelDiff: Equatable, Sendable {
+    let totalPixels: Int
+    let changedPixels: Int
+    let ratio: Double
+    let regionChangedPixels: Int?
+    let regionTotalPixels: Int?
+    let regionRatio: Double?
+
+    static let empty = PixelDiff(
+        totalPixels: 0,
+        changedPixels: 0,
+        ratio: 0,
+        regionChangedPixels: nil,
+        regionTotalPixels: nil,
+        regionRatio: nil
+    )
+
+    static func compute(
+        before: [UInt8],
+        after: [UInt8],
+        width: Int = 128,
+        height: Int = 80,
+        threshold: Int = 12,
+        region: CGRect? = nil
+    ) -> PixelDiff {
+        guard !before.isEmpty, before.count == after.count else { return .empty }
+        var changed = 0
+        for index in 0..<before.count {
+            if abs(Int(before[index]) - Int(after[index])) > threshold {
+                changed += 1
+            }
+        }
+        let ratio = Double(changed) / Double(before.count)
+
+        var regionChanged: Int?
+        var regionTotal: Int?
+        var regionRatio: Double?
+        if let region, width > 0, height > 0, before.count == width * height {
+            let clampedX0 = max(0, min(width - 1, Int(floor(region.minX * Double(width)))))
+            let clampedY0 = max(0, min(height - 1, Int(floor(region.minY * Double(height)))))
+            let clampedX1 = max(clampedX0 + 1, min(width, Int(ceil(region.maxX * Double(width)))))
+            let clampedY1 = max(clampedY0 + 1, min(height, Int(ceil(region.maxY * Double(height)))))
+            var rChanged = 0
+            var rTotal = 0
+            for y in clampedY0..<clampedY1 {
+                let rowOffset = y * width
+                for x in clampedX0..<clampedX1 {
+                    let idx = rowOffset + x
+                    rTotal += 1
+                    if abs(Int(before[idx]) - Int(after[idx])) > threshold {
+                        rChanged += 1
+                    }
+                }
+            }
+            if rTotal > 0 {
+                regionChanged = rChanged
+                regionTotal = rTotal
+                regionRatio = Double(rChanged) / Double(rTotal)
+            }
+        }
+
+        return PixelDiff(
+            totalPixels: before.count,
+            changedPixels: changed,
+            ratio: ratio,
+            regionChangedPixels: regionChanged,
+            regionTotalPixels: regionTotal,
+            regionRatio: regionRatio
+        )
+    }
+}
+
+enum ObservationOutcome: String, Equatable, Sendable {
+    case changed
+    case windowClosed
+    case frontAppChanged
+    case stalled
+    case humanTakeover
+}
+
+struct ObservationPolicy: Equatable, Sendable {
+    var timeout: Duration
+    var pollInterval: Duration
+    var pixelThreshold: Int
+    var minChangedFraction: Double
+    var focusRegion: CGRect?
+    var minRegionChangedFraction: Double
+    var expectWindowDisappearance: Bool
+    var targetWindowID: CGWindowID?
+
+    static let `default` = ObservationPolicy(
+        timeout: .milliseconds(600),
+        pollInterval: .milliseconds(40),
+        pixelThreshold: 12,
+        minChangedFraction: 0.005,
+        focusRegion: nil,
+        minRegionChangedFraction: 0.02,
+        expectWindowDisappearance: false,
+        targetWindowID: nil
+    )
+
+    static let fast = ObservationPolicy(
+        timeout: .milliseconds(250),
+        pollInterval: .milliseconds(25),
+        pixelThreshold: 12,
+        minChangedFraction: 0.004,
+        focusRegion: nil,
+        minRegionChangedFraction: 0.02,
+        expectWindowDisappearance: false,
+        targetWindowID: nil
+    )
+
+    static func windowClose(
+        windowID: CGWindowID? = nil,
+        timeout: Duration = .seconds(2),
+        pollInterval: Duration = .milliseconds(40)
+    ) -> ObservationPolicy {
+        ObservationPolicy(
+            timeout: timeout,
+            pollInterval: pollInterval,
+            pixelThreshold: 12,
+            minChangedFraction: 0.005,
+            focusRegion: nil,
+            minRegionChangedFraction: 0.02,
+            expectWindowDisappearance: true,
+            targetWindowID: windowID
+        )
+    }
+
+    func focused(around normalizedPoint: CGPoint?, radius: Double = 0.08) -> ObservationPolicy {
+        guard focusRegion == nil, let point = normalizedPoint else { return self }
+        var copy = self
+        let minX = max(0, point.x - radius)
+        let minY = max(0, point.y - radius)
+        let maxX = min(1, point.x + radius)
+        let maxY = min(1, point.y + radius)
+        copy.focusRegion = CGRect(x: minX, y: minY, width: max(0.01, maxX - minX), height: max(0.01, maxY - minY))
+        return copy
+    }
+}
+
+struct DesktopObservation: Equatable, Sendable {
+    let outcome: ObservationOutcome
+    let changed: Bool
+    let pixelDiff: PixelDiff
+    let frontPID: pid_t
+    let targetWindowPresent: Bool
+    let elapsed: Duration
+    let samples: Int
+    let pixels: [UInt8]
+    let jpeg: Data?
+    let takeover: HumanTakeoverEvent?
+}
+
+enum HumanTakeoverKind: String, Equatable, Sendable {
+    case explicitUserTakeover
+    case pointerMoved
+    case hardwareInput
+    case frontAppSwitched
+}
+
+struct HumanTakeoverEvent: Equatable, Sendable {
+    let kind: HumanTakeoverKind
+    let detectedAt: ContinuousClock.Instant
+    let detail: String
+}
+
+protocol HumanInputProbe: Sendable {
+    @MainActor func currentPointerLocation() -> CGPoint?
+    @MainActor func secondsSinceLastHardwareInput() -> Double?
+}
+
+struct LiveHumanInputProbe: HumanInputProbe {
+    @MainActor
+    func currentPointerLocation() -> CGPoint? {
+        CGEvent(source: nil)?.location
+    }
+
+    @MainActor
+    func secondsSinceLastHardwareInput() -> Double? {
+        let types: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+        var minimum: Double?
+        for eventType in types {
+            let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: eventType)
+            if seconds.isFinite && seconds >= 0 {
+                minimum = minimum.map { min($0, seconds) } ?? seconds
+            }
+        }
+        return minimum
+    }
+}
+
+@MainActor
+final class HumanTakeoverMonitor {
+    private let probe: any HumanInputProbe
+    private let now: () -> ContinuousClock.Instant
+    let pointerTolerance: CGFloat
+    let syntheticGraceWindow: Duration
+    let yieldCooldown: Duration
+
+    private(set) var explicitHumanControl = false
+    private(set) var lastTakeover: HumanTakeoverEvent?
+    private var expectedPointer: CGPoint?
+    private var lastSyntheticInputAt: ContinuousClock.Instant?
+    private var yieldUntil: ContinuousClock.Instant?
+
+    init(
+        probe: any HumanInputProbe = LiveHumanInputProbe(),
+        pointerTolerance: CGFloat = 16,
+        syntheticGraceWindow: Duration = .milliseconds(45),
+        yieldCooldown: Duration = .milliseconds(800),
+        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
+        self.probe = probe
+        self.pointerTolerance = pointerTolerance
+        self.syntheticGraceWindow = syntheticGraceWindow
+        self.yieldCooldown = yieldCooldown
+        self.now = now
+    }
+
+    var isHumanInControl: Bool {
+        if explicitHumanControl { return true }
+        if let yieldUntil, now() < yieldUntil { return true }
+        return false
+    }
+
+    func markHumanControl(reason: String = "User took control") {
+        explicitHumanControl = true
+        let event = HumanTakeoverEvent(kind: .explicitUserTakeover, detectedAt: now(), detail: reason)
+        lastTakeover = event
+    }
+
+    func resumeAssistantControl() {
+        explicitHumanControl = false
+        yieldUntil = nil
+        lastTakeover = nil
+        expectedPointer = probe.currentPointerLocation()
+    }
+
+    func recordSyntheticPointer(at point: CGPoint) {
+        expectedPointer = point
+        lastSyntheticInputAt = now()
+    }
+
+    func recordSyntheticInput() {
+        lastSyntheticInputAt = now()
+    }
+
+    func checkTakeover(expectedFrontPID: pid_t? = nil, currentFrontPID: pid_t? = nil) -> HumanTakeoverEvent? {
+        let current = now()
+        if explicitHumanControl {
+            let event = lastTakeover ?? HumanTakeoverEvent(
+                kind: .explicitUserTakeover,
+                detectedAt: current,
+                detail: "User has control."
+            )
+            lastTakeover = event
+            return event
+        }
+        if let yieldUntil, current < yieldUntil {
+            return lastTakeover
+        }
+        if let expectedFrontPID, let currentFrontPID, expectedFrontPID != currentFrontPID {
+            let event = HumanTakeoverEvent(
+                kind: .frontAppSwitched,
+                detectedAt: current,
+                detail: "Active application changed from \(expectedFrontPID) to \(currentFrontPID)."
+            )
+            lastTakeover = event
+            yieldUntil = current + yieldCooldown
+            return event
+        }
+        if let expectedPointer, let actual = probe.currentPointerLocation() {
+            let distance = hypot(actual.x - expectedPointer.x, actual.y - expectedPointer.y)
+            if distance > pointerTolerance {
+                let event = HumanTakeoverEvent(
+                    kind: .pointerMoved,
+                    detectedAt: current,
+                    detail: "Pointer moved \(Int(distance.rounded())) pt away from assistant target."
+                )
+                lastTakeover = event
+                yieldUntil = current + yieldCooldown
+                return event
+            }
+        }
+        if let idleSeconds = probe.secondsSinceLastHardwareInput() {
+            let eventAge = Duration.seconds(idleSeconds)
+            let withinSyntheticGrace: Bool
+            if let lastSyntheticInputAt {
+                withinSyntheticGrace = (current - lastSyntheticInputAt) <= syntheticGraceWindow
+            } else {
+                withinSyntheticGrace = false
+            }
+            if !withinSyntheticGrace && eventAge <= .milliseconds(120) {
+                let event = HumanTakeoverEvent(
+                    kind: .hardwareInput,
+                    detectedAt: current,
+                    detail: "Physical keyboard or mouse input detected."
+                )
+                lastTakeover = event
+                yieldUntil = current + yieldCooldown
+                return event
+            }
+        }
+        return nil
+    }
+
+    func ensureAssistantControl(expectedFrontPID: pid_t? = nil, currentFrontPID: pid_t? = nil) throws {
+        if let event = checkTakeover(expectedFrontPID: expectedFrontPID, currentFrontPID: currentFrontPID) {
+            throw UserIssue("Paused because you took control (\(event.detail)). Say “go ahead and take control” to resume.")
+        }
+    }
+}
+
+struct ActionLatencySnapshot: Equatable, Sendable {
+    let requestToFirstFeedback: Duration?
+    let requestToFirstVerifiedAction: Duration?
+    let requestToCompletion: Duration?
+    let firstFeedbackToFirstVerifiedAction: Duration?
+    let dispatchedActionCount: Int
+    let verifiedActionCount: Int
+    let averageVerifiedActionLatency: Duration?
+
+    var summary: String {
+        func ms(_ duration: Duration?) -> String {
+            guard let duration else { return "n/a" }
+            let components = duration.components
+            let milliseconds = Double(components.seconds) * 1000 + Double(components.attoseconds) / 1e15
+            return String(format: "%.1f ms", milliseconds)
+        }
+        return "feedback=\(ms(requestToFirstFeedback)), first_verified=\(ms(requestToFirstVerifiedAction)), total=\(ms(requestToCompletion)), verified=\(verifiedActionCount)/\(dispatchedActionCount)"
+    }
+}
+
+final class ActionLatencyTracker {
+    private let now: () -> ContinuousClock.Instant
+    let requestStart: ContinuousClock.Instant
+    private(set) var firstFeedbackAt: ContinuousClock.Instant?
+    private(set) var firstVerifiedActionAt: ContinuousClock.Instant?
+    private(set) var completedAt: ContinuousClock.Instant?
+    private(set) var dispatchedActionCount = 0
+    private(set) var verifiedActionCount = 0
+    private var activeActionStart: ContinuousClock.Instant?
+    private var verifiedLatencies: [Duration] = []
+
+    init(
+        requestStart: ContinuousClock.Instant? = nil,
+        now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
+    ) {
+        self.now = now
+        self.requestStart = requestStart ?? now()
+    }
+
+    func markFirstFeedback(at instant: ContinuousClock.Instant? = nil) {
+        if firstFeedbackAt == nil {
+            firstFeedbackAt = instant ?? now()
+        }
+    }
+
+    func markActionDispatched(at instant: ContinuousClock.Instant? = nil) {
+        let time = instant ?? now()
+        dispatchedActionCount += 1
+        activeActionStart = time
+    }
+
+    func markVerifiedAction(at instant: ContinuousClock.Instant? = nil) {
+        let time = instant ?? now()
+        verifiedActionCount += 1
+        if firstVerifiedActionAt == nil {
+            firstVerifiedActionAt = time
+        }
+        if let start = activeActionStart {
+            verifiedLatencies.append(time - start)
+            activeActionStart = nil
+        }
+    }
+
+    func markCompleted(at instant: ContinuousClock.Instant? = nil) {
+        completedAt = instant ?? now()
+    }
+
+    func snapshot() -> ActionLatencySnapshot {
+        let average: Duration?
+        if verifiedLatencies.isEmpty {
+            average = nil
+        } else {
+            let totalSeconds = verifiedLatencies.reduce(0.0) { partial, duration in
+                let c = duration.components
+                return partial + Double(c.seconds) + Double(c.attoseconds) / 1e18
+            }
+            average = .seconds(totalSeconds / Double(verifiedLatencies.count))
+        }
+        let feedbackToFirst: Duration?
+        if let fb = firstFeedbackAt, let fv = firstVerifiedActionAt {
+            feedbackToFirst = fv - fb
+        } else {
+            feedbackToFirst = nil
+        }
+        return ActionLatencySnapshot(
+            requestToFirstFeedback: firstFeedbackAt.map { $0 - requestStart },
+            requestToFirstVerifiedAction: firstVerifiedActionAt.map { $0 - requestStart },
+            requestToCompletion: completedAt.map { $0 - requestStart },
+            firstFeedbackToFirstVerifiedAction: feedbackToFirst,
+            dispatchedActionCount: dispatchedActionCount,
+            verifiedActionCount: verifiedActionCount,
+            averageVerifiedActionLatency: average
+        )
+    }
+}
+
+struct TargetLaneMetrics: Equatable, Sendable {
+    let name: String
+    let hits: Int
+    let elapsed: Duration
+    let averageLatencyMs: Double?
+    let hitsPerMinute: Double
+    let maxStallDuration: Duration
+
+    init(name: String, hits: Int, elapsed: Duration, hitLatenciesMs: [Double] = [], maxStallDuration: Duration = .zero) {
+        self.name = name
+        self.hits = hits
+        self.elapsed = elapsed
+        let c = elapsed.components
+        let seconds = max(0.0001, Double(c.seconds) + Double(c.attoseconds) / 1e18)
+        self.hitsPerMinute = Double(hits) / (seconds / 60.0)
+        if !hitLatenciesMs.isEmpty {
+            self.averageLatencyMs = hitLatenciesMs.reduce(0, +) / Double(hitLatenciesMs.count)
+        } else if hits > 0 {
+            self.averageLatencyMs = (seconds * 1000.0) / Double(hits)
+        } else {
+            self.averageLatencyMs = nil
+        }
+        self.maxStallDuration = maxStallDuration
+    }
+
+    var cardSummary: String {
+        let avg = averageLatencyMs.map { String(format: "%.0f ms avg", $0) } ?? "n/a"
+        return "\(name): \(hits) hits (\(String(format: "%.1f", hitsPerMinute))/min, \(avg))"
+    }
+}
+
+struct StallDetector: Equatable, Sendable {
+    let maxConsecutiveStalls: Int
+    private(set) var consecutiveStalls = 0
+    private(set) var lastDistanceToGoal: Double?
+
+    init(maxConsecutiveStalls: Int = 2) {
+        self.maxConsecutiveStalls = max(1, maxConsecutiveStalls)
+    }
+
+    var isStalled: Bool { consecutiveStalls >= maxConsecutiveStalls }
+
+    mutating func record(observation: DesktopObservation) -> Bool {
+        if observation.changed || observation.outcome == .windowClosed {
+            consecutiveStalls = 0
+        } else {
+            consecutiveStalls += 1
+        }
+        return isStalled
+    }
+
+    mutating func recordProgress(current: CGPoint, destination: CGPoint, minImprovement: Double = 1.0) -> Bool {
+        let distance = hypot(destination.x - current.x, destination.y - current.y)
+        if let previous = lastDistanceToGoal, (previous - distance) < minImprovement {
+            consecutiveStalls += 1
+        } else {
+            consecutiveStalls = 0
+        }
+        lastDistanceToGoal = distance
+        return isStalled
+    }
+
+    mutating func reset() {
+        consecutiveStalls = 0
+        lastDistanceToGoal = nil
+    }
+}
+
+struct ExecutionRetryPolicy: Equatable, Sendable {
+    var maxAttempts: Int
+    var allowRetryForConsequential: Bool
+    var retryDelay: Duration
+
+    static let none = ExecutionRetryPolicy(maxAttempts: 1, allowRetryForConsequential: false, retryDelay: .zero)
+
+    static func safe(maxAttempts: Int = 2, retryDelay: Duration = .milliseconds(50)) -> ExecutionRetryPolicy {
+        ExecutionRetryPolicy(maxAttempts: max(1, maxAttempts), allowRetryForConsequential: false, retryDelay: retryDelay)
+    }
+}
+
+struct ActionExecutionResult: Equatable, Sendable {
+    let input: DesktopInput
+    let observation: DesktopObservation
+    let metrics: ActionLatencySnapshot?
+    let attempts: Int
+}
+
+protocol DesktopDriver: Sendable {
+    @MainActor func isAccessibilityTrusted() -> Bool
+    func isScreenCaptureAuthorized() -> Bool
+    @MainActor func displayBounds(for id: CGDirectDisplayID) -> CGRect
+    @MainActor func frontmostPID() -> pid_t?
+    @MainActor func currentPointerLocation() -> CGPoint?
+    @MainActor func hasVisibleWindow(pid: pid_t, windowID: CGWindowID?, in bounds: CGRect) -> Bool
+    @MainActor func verifyHit(_ point: CGPoint, pid: pid_t) throws
+    func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8])
+    @MainActor func postMouseMove(to point: CGPoint) throws
+    @MainActor func postMouseClick(at point: CGPoint, button: MouseButton, clicks: Int, modifiers: KeyModifiers) throws
+    @MainActor func postMouseDown(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws
+    @MainActor func postMouseDrag(to point: CGPoint, button: MouseButton) throws
+    @MainActor func postMouseUp(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws
+    @MainActor func postScroll(at point: CGPoint, deltaY: Int, deltaX: Int) throws
+    @MainActor func postKeyDown(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws
+    @MainActor func postKeyUp(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws
+    @MainActor func insertAXText(_ text: String, into pid: pid_t) throws -> Bool
+}
+
+struct LiveDesktopDriver: DesktopDriver {
+    @MainActor func isAccessibilityTrusted() -> Bool {
+        AXIsProcessTrusted()
+    }
+
+    func isScreenCaptureAuthorized() -> Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    @MainActor func displayBounds(for id: CGDirectDisplayID) -> CGRect {
+        CGDisplayBounds(id)
+    }
+
+    @MainActor func frontmostPID() -> pid_t? {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    @MainActor func currentPointerLocation() -> CGPoint? {
+        CGEvent(source: nil)?.location
+    }
+
+    @MainActor func hasVisibleWindow(pid: pid_t, windowID: CGWindowID?, in bounds: CGRect) -> Bool {
+        let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { entry in
+            guard entry[kCGWindowLayer as String] as? Int == 0,
+                  let owner = entry[kCGWindowOwnerPID as String] as? pid_t, owner == pid,
+                  let number = entry[kCGWindowNumber as String] as? CGWindowID,
+                  let dict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: dict),
+                  frame.intersects(bounds) else { return false }
+            if let windowID, number != windowID { return false }
+            return true
+        }
+    }
+
+    @MainActor func verifyHit(_ point: CGPoint, pid: pid_t) throws {
+        try NativeControl.verifyHit(point, pid: pid)
+    }
+
+    func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8]) {
+        guard CGPreflightScreenCaptureAccess() else {
+            throw UserIssue("Allow Screen Recording in System Settings, then reopen Airglide.")
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.displayID == displayID }),
+              CGDisplayBounds(displayID) == expectedBounds else {
+            throw UserIssue("Display changed. Reopen Airglide.")
+        }
+        guard let app = content.applications.first(where: { $0.processID == getpid() }) else {
+            throw UserIssue("Could not exclude Airglide from capture. Reopen the overlay.")
+        }
+        let filter = SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: [])
+        let config = SCStreamConfiguration()
+        let scale = min(1, 1600 / max(expectedBounds.width, expectedBounds.height))
+        config.width = Int((expectedBounds.width * scale).rounded())
+        config.height = Int((expectedBounds.height * scale).rounded())
+        config.showsCursor = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        guard let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.82]) else {
+            throw UserIssue("Unable to encode screen.")
+        }
+        var pixels = [UInt8](repeating: 0, count: 128 * 80)
+        pixels.withUnsafeMutableBytes { buffer in
+            let context = CGContext(
+                data: buffer.baseAddress,
+                width: 128,
+                height: 80,
+                bitsPerComponent: 8,
+                bytesPerRow: 128,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: 0
+            )
+            context?.interpolationQuality = .medium
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: 128, height: 80))
+        }
+        return (data, pixels)
+    }
+
+    @MainActor func postMouseMove(to point: CGPoint) throws {
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else {
+            throw UserIssue("macOS could not create the input event.")
+        }
+        event.flags = []
+        event.post(tap: .cghidEventTap)
+    }
+
+    @MainActor func postMouseClick(at point: CGPoint, button: MouseButton, clicks: Int, modifiers: KeyModifiers) throws {
+        let flags = modifiers.cgEventFlags
+        for clickIndex in 1...clicks {
+            guard let down = CGEvent(mouseEventSource: nil, mouseType: button.downType, mouseCursorPosition: point, mouseButton: button.cgButton),
+                  let up = CGEvent(mouseEventSource: nil, mouseType: button.upType, mouseCursorPosition: point, mouseButton: button.cgButton) else {
+                throw UserIssue("macOS could not create the input event.")
+            }
+            for event in [down, up] {
+                event.flags = flags
+                event.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
+                event.post(tap: .cghidEventTap)
+            }
+        }
+    }
+
+    @MainActor func postMouseDown(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws {
+        guard let down = CGEvent(mouseEventSource: nil, mouseType: button.downType, mouseCursorPosition: point, mouseButton: button.cgButton) else {
+            throw UserIssue("macOS could not create the input event.")
+        }
+        down.flags = modifiers.cgEventFlags
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        down.post(tap: .cghidEventTap)
+    }
+
+    @MainActor func postMouseDrag(to point: CGPoint, button: MouseButton) throws {
+        guard let drag = CGEvent(mouseEventSource: nil, mouseType: button.dragType, mouseCursorPosition: point, mouseButton: button.cgButton) else {
+            throw UserIssue("macOS could not create the input event.")
+        }
+        drag.flags = []
+        drag.post(tap: .cghidEventTap)
+    }
+
+    @MainActor func postMouseUp(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws {
+        guard let up = CGEvent(mouseEventSource: nil, mouseType: button.upType, mouseCursorPosition: point, mouseButton: button.cgButton) else {
+            throw UserIssue("macOS could not create the input event.")
+        }
+        up.flags = modifiers.cgEventFlags
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.post(tap: .cghidEventTap)
+    }
+
+    @MainActor func postScroll(at point: CGPoint, deltaY: Int, deltaX: Int) throws {
+        guard let event = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .pixel,
+            wheelCount: deltaX == 0 ? 1 : 2,
+            wheel1: Int32(deltaY),
+            wheel2: Int32(deltaX),
+            wheel3: 0
+        ) else {
+            throw UserIssue("macOS could not create the input event.")
+        }
+        event.location = point
+        event.post(tap: .cghidEventTap)
+    }
+
+    @MainActor func postKeyDown(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else {
+            throw UserIssue("Unable to create key event.")
+        }
+        down.flags = modifiers.cgEventFlags
+        if !units.isEmpty {
+            units.withUnsafeBufferPointer {
+                down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
+            }
+        }
+        down.post(tap: .cghidEventTap)
+    }
+
+    @MainActor func postKeyUp(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws {
+        guard let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else {
+            throw UserIssue("Unable to create key event.")
+        }
+        up.flags = modifiers.cgEventFlags
+        if !units.isEmpty {
+            units.withUnsafeBufferPointer {
+                up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
+            }
+        }
+        up.post(tap: .cghidEventTap)
+    }
+
+    @MainActor func insertAXText(_ text: String, into pid: pid_t) throws -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        var focused: CFTypeRef?
+        let selection = kAXSelectedTextAttribute as CFString
+        var writable = DarwinBoolean(false)
+        if AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+           let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            let field = focused as! AXUIElement
+            if AXUIElementIsAttributeSettable(field, selection, &writable) == .success, writable.boolValue {
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                      AXUIElementSetAttributeValue(field, selection, text as CFString) == .success else {
+                    throw UserIssue("Couldn’t confirm insertion. Check the document before retrying.")
+                }
+                return true
+            }
+        }
+        return false
+    }
+}

@@ -1,0 +1,95 @@
+import Foundation
+
+enum ActionPace: String, CaseIterable {
+    case responsive = "Responsive"
+    case normal = "Standard"
+    case guided = "Slow · follow pointer"
+
+    static var current: Self {
+        get { Self(rawValue: UserDefaults.standard.string(forKey: "actionPace") ?? "") ?? .normal }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "actionPace") }
+    }
+
+    func beforeInput() async throws {
+        if self == .guided { try await Task.sleep(for: .milliseconds(750)) }
+        try Task.checkCancellation()
+    }
+
+    func observationDelay(for step: Action) -> Duration {
+        switch self {
+        case .responsive: return .milliseconds(step.action == .type ? 100 : 200)
+        case .normal: return .milliseconds(step.action == .type ? 160 : 440)
+        case .guided: return .milliseconds(800)
+        }
+    }
+}
+
+struct UserIssue: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+struct Action: Codable, Equatable {
+    enum Kind: String, Codable {
+        case point, highlight, click, scroll, type, key, done
+    }
+
+    let action: Kind
+    var x: Double?
+    var y: Double?
+    var width: Double?
+    var height: Double?
+    var text: String?
+    var pixels: Int?
+    var message: String?
+    var style: ReplyStyle?
+    var restyle: Bool?
+    var dismiss: Bool?
+    var control: Int?
+
+    static let keys = ["return", "tab", "escape", "left", "right", "up", "down", "delete"]
+    var needsInput: Bool { [.click, .scroll, .type, .key].contains(action) }
+
+    var label: String {
+        switch action {
+        case .click: return "Click at the pointer"
+        case .scroll: return "Scroll \(pixels ?? 0) px"
+        case .type: return "Type “\(text ?? "")”"
+        case .key: return "Press \(text ?? "")"
+        case .done: return message ?? "Done"
+        default: return message ?? "Here"
+        }
+    }
+
+    func validated() throws -> Action {
+        let malformed = UserIssue("Invalid action from model. Try again.")
+        if let message, message.count > 2048 { throw malformed }
+        if let control {
+            guard action == .click, (1...48).contains(control), x == nil, y == nil else { throw malformed }
+            return self
+        }
+        switch action {
+        case .point, .highlight, .click, .scroll:
+            guard let x, let y, (0...1).contains(x), (0...1).contains(y) else { throw malformed }
+            if action == .highlight {
+                guard let width, let height, width > 0, height > 0,
+                      x + width <= 1, y + height <= 1 else { throw malformed }
+            }
+            if action == .scroll {
+                guard let pixels, pixels != 0, (-1200...1200).contains(pixels) else { throw malformed }
+            }
+        case .key:
+            guard let text, Self.keys.contains(text) else { throw malformed }
+        case .type:
+            guard let text, !text.isEmpty, text.utf16.count <= 240,
+                  text.rangeOfCharacter(from: .controlCharacters) == nil else { throw malformed }
+        case .done: break
+        }
+        return self
+    }
+
+    func position(in size: CGSize) -> CGPoint {
+        CGPoint(x: min(size.width - 1, (x ?? 0) * size.width),
+                y: min(size.height - 1, (y ?? 0) * size.height))
+    }
+}

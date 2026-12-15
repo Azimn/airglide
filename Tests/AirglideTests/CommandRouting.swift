@@ -1,0 +1,273 @@
+import AppKit
+import XCTest
+@testable import Airglide
+
+final class CommandRouting: XCTestCase {
+    @MainActor
+    func testHistoryRequiresReviewBeforeDisplayingEarlierPrompts() async throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        defer { session.stop() }
+        session.launchSettings = Settings()
+        session.submit("Can you hear me?")
+        session.submit("Show my task history")
+        for _ in 0..<100 where session.pending == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let review = try XCTUnwrap(session.pending)
+        XCTAssertFalse(review.label.contains("hear me"))
+        XCTAssertNil(session.reply)
+        session.approve()
+        await session.current.task?.value
+        XCTAssertTrue(session.reply?.text.contains("Can you hear me?") == true)
+        XCTAssertTrue(session.current.previous.isEmpty)
+        XCTAssertTrue(session.current.localOnlyReply)
+    }
+
+    @MainActor
+    func testSelectedRowsImportedAtomicallyIntoOneWorker() async throws {
+        let worker = Worker()
+        let display = Desktop(screen: try XCTUnwrap(NSScreen.main))
+        _ = try await SelectionImport.calendar.load("Review\tMonday\t09:30\t60", worker: worker, display: display)
+        do {
+            _ = try await SelectionImport.calendar.load("Trip\tWed\t06:00\t30\nBad\tFri\t25:22\t10",
+                                                        worker: worker, display: display)
+            XCTFail("Malformed calendar accepted")
+        } catch is UserIssue {}
+        XCTAssertEqual(worker.productivity.calendarEvents.map(\.title), ["Review"])
+        XCTAssertEqual(worker.productivity.calendarEvents.first?.startMinute, 570)
+        _ = try await SelectionImport.inbox.load("Alex\talex@example.invalid\tPlan\thttps://example.invalid\t90",
+                                                 worker: worker, display: display)
+        XCTAssertEqual(worker.productivity.inboxMessages.first?.links, ["https://example.invalid"])
+        _ = try await SelectionImport.analytics.load("2026-01-01\tReport\t15\thttps://example.invalid",
+                                                     worker: worker, display: display)
+        XCTAssertEqual(worker.productivity.analyticsRows.first?.impressions, 15)
+        _ = try await SelectionImport.contacts.load("Alex\talex@example.invalid", worker: worker, display: display)
+        XCTAssertEqual(worker.productivity.contacts.first?.name, "Alex")
+        XCTAssertTrue(Worker().productivity.calendarEvents.isEmpty)
+    }
+
+    @MainActor
+    func testProviderUsagePausesOnlyAffectedWorkerAndPreservesNewDraft() async throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        let worker = session.current
+        worker.draft = "Original"
+        let response = try XCTUnwrap(HTTPURLResponse(url: URL(string: "https://example.invalid")!,
+            statusCode: 200, httpVersion: nil, headerFields: [
+                "x-ratelimit-limit-requests": "100", "x-ratelimit-remaining-requests": "40"
+            ]))
+        let metadata = ProviderLimitParser.extractMetadata(response: response, data: Data(), provider: .chat)
+        let paused = Task { try await session.handleUsage(metadata, worker: worker) }
+        defer { paused.cancel() }
+        for _ in 0..<40 where worker.usageResume == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let resume = try XCTUnwrap(worker.usageResume)
+        XCTAssertEqual(worker.status, .paused)
+        XCTAssertEqual(worker.allowance.activePause?.usagePercent, 60)
+        worker.draft = "Revised"
+        resume.yield(.continueWork)
+        try await paused.value
+        XCTAssertEqual(worker.draft, "Revised")
+        XCTAssertNil(worker.usageResume)
+        XCTAssertNil(worker.allowance.activePause)
+        XCTAssertEqual(worker.status, .running)
+        let second = Worker()
+        let stopped = Task { try await session.handleUsage(metadata, worker: second) }
+        defer { stopped.cancel() }
+        for _ in 0..<40 where second.usageResume == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(second.status, .paused)
+        second.cancel()
+        do {
+            try await stopped.value
+            XCTFail("Stopped work resumed")
+        } catch is CancellationError {}
+        XCTAssertNil(second.usageResume)
+        XCTAssertEqual(worker.status, .running)
+    }
+
+    @MainActor
+    func testCorrectionSupersedesReviewAndLateApproval() async throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        session.launchSettings = Settings()
+        session.submit("record a 3-second video of the animation for Kate")
+        let first = session.current
+        let oldTask = first.task
+        for _ in 0..<100 where session.pending == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(session.pending)
+        session.submit("Actually, can you hear me?", spoken: true)
+        session.approve()
+        await oldTask?.value
+        XCTAssertTrue(first === session.current)
+        XCTAssertEqual(first.history.first?.status, .cancelled)
+        XCTAssertNil(session.pending)
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        session.submit("Write that in red")
+        XCTAssertEqual(session.reply?.style.color, "red")
+        session.submit("Make it way bigger")
+        XCTAssertGreaterThan(session.reply?.style.size ?? 0, 1)
+        session.submit("Get rid of that")
+        XCTAssertNil(session.reply)
+    }
+
+    @MainActor
+    func testConversationToolsRespectWorkerAndReviewBoundaries() async throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        session.launchSettings = Settings()
+        session.submit("draw what we talk about in a graphical way, live")
+        await session.current.task?.value
+        XCTAssertNil(session.current.error)
+        let first = session.current
+        session.submit("add to diagram: Network under Speed", spoken: true)
+        await first.task?.value
+        XCTAssertTrue(session.reply?.text.contains("Updated live diagram") == true, session.status)
+        session.submit("Meanwhile, can you hear me?")
+        XCTAssertFalse(session.current === first)
+        XCTAssertTrue(session.current.visual.diagram.nodes.isEmpty)
+        session.submit("record a 3-second video of the animation for Kate")
+        let recording = session.current.task
+        for _ in 0..<100 where session.pending == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(session.pending)
+        session.denyReview()
+        await recording?.value
+        XCTAssertNil(session.pending)
+        XCTAssertFalse(first.visual.diagram.nodes.isEmpty)
+        XCTAssertNil(session.current.result)
+        session.stop()
+    }
+
+    @MainActor
+    func testIndependentRequestsDoNotInheritConversation() throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        session.launchSettings = Settings()
+        session.submit("Can you hear me?")
+        session.current.previous.append("Private context")
+        session.submit("Meanwhile, can you hear me?")
+        XCTAssertFalse(session.current.previous.contains("Private context"))
+        XCTAssertEqual(session.workers.count, 2)
+        let alpha = session.workers[0]
+        let beta = session.current
+        alpha.beginTask(prompt: "Alpha")
+        beta.beginTask(prompt: "Beta")
+        session.submit("Stop the first task")
+        XCTAssertTrue(session.current === beta)
+        XCTAssertEqual(beta.status, .running)
+        XCTAssertTrue(session.status.isEmpty)
+        let notice = StatusPresentation.resolve(
+            workerTitle: alpha.title, workerProgress: alpha.progress, workerRunning: alpha.running,
+            workerCancelled: alpha.status == .cancelled, workerError: alpha.error,
+            sessionStatus: session.status, selected: false, team: true, folded: true, pending: nil,
+            listening: false, speaking: false, synthesizing: false, previewing: false
+        )
+        XCTAssertTrue(notice.showBadge)
+        XCTAssertTrue(notice.showDismiss)
+        XCTAssertEqual(notice.caption, "Stopped · Alpha")
+    }
+
+    @MainActor
+    func testTextOnlyProfileOpensAndReusesAppLocally() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AIRGLIDE_HOST_TESTS"] == "1",
+                          "This test activates Calculator on the current desktop.")
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        session.launchSettings = Settings(provider: .chat, endpoint: "invalid", model: "text")
+        var firstPID: pid_t?
+        for (index, spoken) in [false, true, false].enumerated() {
+            if index == 2, let firstPID {
+                let app = try XCTUnwrap(NSRunningApplication(processIdentifier: firstPID))
+                _ = app.hide()
+                for _ in 0..<40 where !app.isHidden { try await Task.sleep(for: .milliseconds(50)) }
+                XCTAssertTrue(app.isHidden)
+            }
+            session.submit("Open Calculator", spoken: spoken)
+            await session.current.task?.value
+            XCTAssertNil(session.current.error)
+            XCTAssertTrue(session.reply?.text.contains("in front") == true)
+            let state = Workspace(session.desktop)
+            XCTAssertEqual(state.frontBundle, "com.apple.calculator")
+            XCTAssertTrue(state.windows.contains { $0.pid == state.front })
+            if let firstPID { XCTAssertEqual(firstPID, state.front) }
+            firstPID = state.front
+        }
+        if AXIsProcessTrusted() {
+            defer { session.stop() }
+            session.submit("Click 7 in Calculator")
+            for _ in 0..<100 where session.pending == nil && session.running {
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            let review = try XCTUnwrap(session.pending, session.current.error ?? "Expected button review")
+            XCTAssertTrue(review.label.contains("Calculator"))
+            session.approve()
+            await session.current.task?.value
+            XCTAssertNil(session.current.error)
+            XCTAssertTrue(session.reply?.text.contains("Pressed") == true)
+        }
+    }
+
+    @MainActor
+    func testReviewedEditRejectsChangedSelectionInTextEdit() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["AIRGLIDE_HOST_TESTS"] == "1" && AXIsProcessTrusted())
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        session.launchSettings = Settings()
+        let original = UUID().uuidString
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(original + ".txt")
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        defer {
+            session.stop()
+            try? FileManager.default.removeItem(at: file)
+        }
+        let workspace = NSWorkspace.shared
+        let url = try XCTUnwrap(workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit"))
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.arguments = ["-ApplePersistenceIgnoreState", "YES"]
+        let priorInstances = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit")
+        let app = try await workspace.open([file], withApplicationAt: url, configuration: configuration)
+        defer {
+            if !priorInstances.contains(app) { _ = app.terminate() }
+        }
+        let pid = app.processIdentifier
+        for _ in 0..<80 {
+            if app.isActive, (try? FocusedEdit.Selection(pid: pid).value) == original { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let initial = try FocusedEdit.Selection(pid: pid)
+        guard app.isActive, initial.value == original else { return XCTFail("Scratch document was not focused") }
+        func review(_ text: String) async throws {
+            session.submit("type " + text)
+            for _ in 0..<40 where session.pending == nil { try await Task.sleep(for: .milliseconds(50)) }
+            _ = try XCTUnwrap(session.pending)
+        }
+        try await review("stale")
+        var range = CFRange(location: 0, length: initial.range.length == 1 ? 2 : 1)
+        let value = try XCTUnwrap(AXValueCreate(.cfRange, &range))
+        XCTAssertEqual(AXUIElementSetAttributeValue(initial.field, kAXSelectedTextRangeAttribute as CFString, value), .success)
+        session.approve()
+        await session.current.task?.value
+        XCTAssertNotNil(session.current.error)
+        XCTAssertTrue(try FocusedEdit.Selection(pid: pid).value == original)
+        try await review("Hello 世界")
+        session.approve()
+        await session.current.task?.value
+        XCTAssertNil(session.current.error)
+        XCTAssertTrue(try FocusedEdit.Selection(pid: pid).value == "Hello 世界" + original.dropFirst(range.length))
+
+        let table = "North\t12\nSouth\t18"
+        let field = initial.field
+        XCTAssertEqual(AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, table as CFString), .success)
+        var all = CFRange(location: 0, length: table.utf16.count)
+        let allValue = try XCTUnwrap(AXValueCreate(.cfRange, &all))
+        XCTAssertEqual(AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, allValue), .success)
+        for command in ["chart selected table", "draft chart for alex@example.invalid"] {
+            session.submit(command)
+            for _ in 0..<100 where session.pending == nil && session.running {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            _ = try XCTUnwrap(session.pending, session.current.error ?? command)
+            session.approve()
+            await session.current.task?.value
+            XCTAssertNil(session.current.error)
+        }
+        XCTAssertTrue(session.reply?.text.contains("unsent chart draft") == true)
+        let draft = try XCTUnwrap(session.current.tools.lastChartDraft)
+        let payload = try String(contentsOf: draft.draftURL, encoding: .utf8)
+        XCTAssertTrue(payload.contains("X-Unsent: 1"))
+        XCTAssertTrue(payload.contains("To: alex@example.invalid"))
+        XCTAssertEqual(draft.attachmentSHA256, VisualGeometry.sha256Hex(try Data(contentsOf: draft.attachmentURL)))
+        XCTAssertFalse(draft.isSent)
+    }
+}

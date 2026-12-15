@@ -1,0 +1,228 @@
+import AppKit
+import SwiftUI
+
+extension FileManager {
+    func airglideOutputFolder() throws -> URL {
+        let directory = homeDirectoryForCurrentUser.appendingPathComponent("Airglide", isDirectory: true)
+        try createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+}
+
+struct MacCommand: Codable {
+    enum Kind: String, Codable {
+        case bar, donut, document, reveal, calculate, answer
+
+        var progress: String {
+            switch self {
+            case .bar, .donut: return "Drawing chart in Preview"
+            case .document: return "Writing in TextEdit"
+            case .reveal: return "Opening files in Finder"
+            case .calculate: return "Entering calculation"
+            case .answer: return "Answering"
+            }
+        }
+    }
+
+    let action: Kind
+    var title: String?
+    var labels: [String]?
+    var values: [Double]?
+    var text: String?
+
+    static func direct(_ words: String) -> MacCommand? {
+        if let prefix = words.range(of: #"(?i)^(?:please )?write a note (?:saying|that says) +"#, options: .regularExpression) {
+            return MacCommand(action: .document, title: "Notes", text: String(words[prefix.upperBound...]))
+        }
+        let request = words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!? "))
+        switch request {
+        case "show my files", "show the files", "show in finder", "show my files in finder":
+            return MacCommand(action: .reveal)
+        case "make it a donut chart", "change it to a donut chart", "make it a pie chart":
+            return MacCommand(action: .donut)
+        case "make it a bar chart", "change it to a bar chart":
+            return MacCommand(action: .bar)
+        default:
+            let expression = request.hasPrefix("calculate ") ? String(request.dropFirst(10)) : request
+            guard let value = try? MacTools.expression(expression) else { return nil }
+            return MacCommand(action: .calculate, text: value)
+        }
+    }
+
+    static let instructions = """
+    You operate Mac apps. Choose ONE action based on the latest user request.
+    Output only one JSON object matching one of the examples. Replace example content with user data.
+    Bar chart: {"action":"bar","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]}
+    Donut or pie chart: {"action":"donut","title":"Visits","labels":["North","South"],"values":[80,20]}
+    For a chart revision preserve the title, labels and values unless the user changes them.
+    Write or summarize in TextEdit: {"action":"document","title":"Title","text":"Actual complete prose for the requested document."}
+    Use previous data for follow-ups. Include only supplied facts. Omit invented dates, signatures, placeholders and markdown.
+    Show files or folder in Finder: {"action":"reveal"}
+    Use Calculator: {"action":"calculate","text":"45*9"} (digits and + - * / only, no equals).
+    Other: {"action":"answer","text":"Short reply"}
+    """
+}
+
+@MainActor
+final class MacTools {
+    private(set) var context = ""
+    private var folder: URL?
+    private var lastChart: ChartData?
+    private var chartFile: (url: URL, hash: String)?
+    private(set) var lastChartDraft: DraftTransfer?
+    private(set) var lastOutput: MacCommand?
+    private var lastImage: NSImage?
+
+    func fork() -> MacTools {
+        let copy = MacTools()
+        copy.context = context
+        copy.folder = folder
+        copy.lastChart = lastChart
+        copy.chartFile = chartFile
+        copy.lastOutput = lastOutput
+        copy.lastImage = lastImage
+        return copy
+    }
+
+    func draftChart(to recipient: String) throws -> DraftTransfer {
+        guard let chartFile, let lastChart, let folder,
+              let data = try? Data(contentsOf: chartFile.url),
+              VisualGeometry.sha256Hex(data) == chartFile.hash else {
+            throw UserIssue("Create a chart first, or render it again if the file changed.")
+        }
+        let draft = try MailDraftBuilder.writeUnsentDraft(
+            recipient: recipient, subject: lastChart.title, body: "Here is the chart for review.",
+            attachmentURL: chartFile.url, contentType: "image/png", inlineImage: true,
+            quotedAttachmentHashes: [], draftDirectory: folder)
+        guard draft.attachmentSHA256 == chartFile.hash else {
+            try? FileManager.default.removeItem(at: draft.draftURL)
+            throw UserIssue("Chart changed. Render it again.")
+        }
+        lastChartDraft = draft
+        return draft
+    }
+
+    func showLast(on side: SideDesk, fallback: Reply?) throws -> String {
+        if let lastOutput {
+            try side.show(lastOutput, image: lastImage)
+        } else if let fallback {
+            try side.show(MacCommand(action: .answer, text: fallback.text))
+        } else {
+            throw UserIssue("Select a reply, document or chart to open on the other screen.")
+        }
+        return "Opened on the other screen"
+    }
+
+    func perform(_ command: MacCommand, display: Desktop, side: SideDesk? = nil, point: (Action) -> Void) async throws -> String {
+        switch command.action {
+        case .bar, .donut:
+            let chart = try ChartData(command, previous: lastChart)
+            let renderer = ImageRenderer(content: ChartArt(data: chart))
+            renderer.scale = 1.5
+            guard let bitmap = renderer.cgImage,
+                  let bytes = NSBitmapImageRep(cgImage: bitmap).representation(using: .png, properties: [:])
+            else { throw UserIssue("Could not render chart.") }
+            let url = try save(bytes, name: command.action == .bar ? "Bar chart" : "Donut chart", ext: "png")
+            lastChart = chart
+            chartFile = (url, VisualGeometry.sha256Hex(bytes))
+            lastChartDraft = nil
+            lastImage = NSImage(cgImage: bitmap, size: .zero)
+            lastOutput = command
+            context = String(decoding: try JSONEncoder().encode(chart), as: UTF8.self)
+            if let side { return try showLast(on: side, fallback: nil) }
+            let app = try await open(url, in: "com.apple.Preview")
+            markWindow(app, on: display, point: point)
+            return "Opened \(chart.title) in Preview"
+        case .document:
+            guard let text = command.text, !text.isEmpty else { throw UserIssue("No document text received.") }
+            let title = String((command.title ?? "Notes").prefix(80))
+            let contents = NSMutableAttributedString(string: title + "\n\n", attributes: [
+                .font: NSFont.boldSystemFont(ofSize: 28),
+                .foregroundColor: NSColor.systemBlue
+            ])
+            contents.append(NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 19)]))
+            let bytes = try contents.data(from: NSRange(location: 0, length: contents.length),
+                                          documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+            let url = try save(bytes, name: "Notes", ext: "rtf")
+            lastOutput = command
+            lastImage = nil
+            context = String((title + "\n" + text).prefix(1800))
+            if let side { return try showLast(on: side, fallback: nil) }
+            let app = try await open(url, in: "com.apple.TextEdit")
+            markWindow(app, on: display, point: point)
+            return "Opened \(title) in TextEdit"
+        case .reveal:
+            guard side == nil else { throw UserIssue("Finder requires foreground mode.") }
+            guard let folder else { throw UserIssue("Create a chart or document first.") }
+            let app = try await open(folder, in: "com.apple.finder")
+            markWindow(app, on: display, point: point)
+            return "Here are your files"
+        case .calculate:
+            guard side == nil else { throw UserIssue("Calculator requires foreground mode.") }
+            let expression = try Self.expression(command.text ?? "")
+            let result = try Calculator.evaluate(expression)
+            context = expression
+            lastOutput = nil
+            lastImage = nil
+            guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else { return result }
+            try await Calculator.enter(expression, display: display, point: point)
+            return "Calculated \(expression)"
+        case .answer:
+            lastOutput = command
+            lastImage = nil
+            try side?.show(command)
+            return command.text ?? "Try a chart, a document or a calculation."
+        }
+    }
+
+    nonisolated static func expression(_ text: String) throws -> String {
+        let expression = text.replacingOccurrences(of: " ", with: "")
+        guard expression.count <= 32,
+              expression.range(of: "^[0-9]+([+*/-][0-9]+)+$", options: .regularExpression) != nil
+        else { throw UserIssue("Use whole numbers and +, −, × or ÷.") }
+        return expression
+    }
+
+    private func save(_ bytes: Data, name: String, ext: String) throws -> URL {
+        let manager = FileManager.default
+        if folder == nil {
+            let directory = try manager.airglideOutputFolder()
+                .appendingPathComponent("Airglide \(UUID().uuidString.prefix(6))", isDirectory: true)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+            folder = directory
+        }
+        guard let folder else { throw UserIssue("Could not create export directory.") }
+        let url = folder.appendingPathComponent("\(name) \(UUID().uuidString.prefix(4)).\(ext)")
+        try bytes.write(to: url, options: .withoutOverwriting)
+        return url
+    }
+
+    private func open(_ url: URL, in bundle: String) async throws -> NSRunningApplication {
+        let workspace = NSWorkspace.shared
+        guard let appURL = workspace.urlForApplication(withBundleIdentifier: bundle)
+        else { throw UserIssue("Missing \(bundle).") }
+        let app = try await workspace.open([url], withApplicationAt: appURL, configuration: .init())
+        for _ in 0..<30 {
+            if app.isActive && app.isFinishedLaunching { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        return app
+    }
+
+    private func markWindow(_ app: NSRunningApplication, on display: Desktop, point: (Action) -> Void) {
+        guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+              let window = list.first(where: {
+                  $0[kCGWindowOwnerPID as String] as? pid_t == app.processIdentifier &&
+                  $0[kCGWindowLayer as String] as? Int == 0
+              }),
+              let dictionary = window[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: dictionary) else { return }
+        let area = bounds.intersection(display.bounds)
+        guard area.width > 60, area.height > 60 else { return }
+        let box = area.insetBy(dx: 4, dy: 4)
+        point(Action(action: .highlight,
+                     x: (box.minX - display.bounds.minX) / display.bounds.width,
+                     y: (box.minY - display.bounds.minY) / display.bounds.height,
+                     width: box.width / display.bounds.width, height: box.height / display.bounds.height))
+    }
+}

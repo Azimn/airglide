@@ -732,6 +732,146 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
     }
 }
 
+enum MediaKey { PlayPause, Stop, NextTrack, PreviousTrack }
+
+/// Another app's player, driven with the system media keys and verified by listening to its audio session.
+/// It cannot read a track's position, so it never claims that playback is advancing.
+sealed partial class SystemMediaPlayer : MediaPlayerBridge
+{
+    readonly Func<AudioAttributionReading?> meters;
+    readonly Action<MediaKey> press;
+    readonly int ownProcessId;
+    readonly Func<int, string?>? title;
+    readonly Action<int, bool>? mute;
+    AudioSessionSample? last;
+    PlaybackTransportState resting = PlaybackTransportState.Stopped;
+
+    /// How long a player gets to react to a key before the result is called a failure.
+    public int SettleMilliseconds { get; set; } = 1500;
+    public int PollMilliseconds { get; set; } = 100;
+    public Func<int, CancellationToken, Task> Sleep { get; set; } = (milliseconds, token) => Task.Delay(milliseconds, token);
+
+    public SystemMediaPlayer(
+        Func<AudioAttributionReading?> meters,
+        Action<MediaKey> press,
+        int ownProcessId,
+        Func<int, string?>? title = null,
+        Action<int, bool>? mute = null)
+    {
+        (this.meters, this.press, this.ownProcessId, this.title, this.mute) = (meters, press, ownProcessId, title, mute);
+    }
+
+    public string CurrentTargetID => "system-media";
+
+    public Task<PlaybackTrackState> CurrentState(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(Observe());
+    }
+
+    public Task<PlaybackTrackState> StartPlaylist(string name, CancellationToken token = default) =>
+        throw new UserIssue($"Playlist '{name}' was not found in selected local media or connected player.");
+
+    public Task<PlaybackTrackState> OpenMedia(Uri url, CancellationToken token = default) =>
+        throw new UserIssue("The system player cannot open local media. Select the file for the local media player instead.");
+
+    public async Task<PlaybackTrackState> Pause(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var before = Observe();
+        if (before.Transport != PlaybackTransportState.Playing) throw new UserIssue("No audible player to pause.");
+        press(MediaKey.PlayPause);
+        if (!await Settles(false, token))
+            throw new UserIssue($"{before.PlayerName} kept playing and did not respond to the media key. Pause it in the player.");
+        resting = PlaybackTransportState.Paused;
+        return Observe();
+    }
+
+    public async Task<PlaybackTrackState> Resume(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var before = Observe();
+        if (before.Transport == PlaybackTransportState.Playing) return before;
+        press(MediaKey.PlayPause);
+        if (!await Settles(true, token))
+            throw new UserIssue("Nothing started playing, so no player responded to the media key.");
+        return Observe();
+    }
+
+    public async Task<PlaybackTrackState> Stop(CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var before = Observe();
+        if (before.Transport == PlaybackTransportState.Playing)
+        {
+            press(MediaKey.Stop);
+            if (!await Settles(false, token))
+                throw new UserIssue($"{before.PlayerName} kept playing and did not respond to the media key. Stop it in the player.");
+        }
+        resting = PlaybackTransportState.Stopped;
+        return Observe();
+    }
+
+    public Task<PlaybackTrackState> SetMuted(bool muted, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        Observe();
+        if (mute == null || last is not { } target) throw new UserIssue("No active media player session to mute or unmute.");
+        mute(target.ProcessId, muted);
+        last = target with { IsMuted = muted };
+        return Task.FromResult(Observe());
+    }
+
+    public Task<PlaybackTrackState> Seek(double to, bool pause, CancellationToken token = default) =>
+        throw new UserIssue("The system media keys cannot seek. Open a local media file before seeking.");
+
+    /// The loudest session that belongs to another app's player, if any is sounding.
+    AudioSessionSample? Sounding(AudioAttributionReading reading) => reading.Sessions
+        .Where(sample => sample.ProcessId != ownProcessId && !sample.IsSystemSounds && sample.Peak > AudioAttribution.AudibleThreshold)
+        .OrderByDescending(sample => sample.Peak).Cast<AudioSessionSample?>().FirstOrDefault();
+
+    PlaybackTrackState Observe()
+    {
+        var reading = meters() ?? throw new UserIssue("No audio output is available to observe playback.");
+        var sounding = Sounding(reading);
+        if (sounding is { } current) last = current;
+        else if (last is { } known)
+        {
+            // Keep following the same player while it is silent, with its current mute state.
+            var same = reading.Sessions.Where(sample => sample.ProcessId == known.ProcessId).ToList();
+            if (same.Count > 0) last = known with { IsMuted = same.All(sample => sample.IsMuted), Peak = 0 };
+        }
+        string? heading = last is { } player ? title?.Invoke(player.ProcessId) : null;
+        return new PlaybackTrackState(
+            last?.ProcessName ?? "System media",
+            null,
+            string.IsNullOrWhiteSpace(heading) ? "Unknown" : heading!,
+            null,
+            sounding != null ? PlaybackTransportState.Playing : resting,
+            0,
+            0,
+            reading.OutputMuted || (last?.IsMuted ?? false),
+            true,
+            DateTimeOffset.Now);
+    }
+
+    /// Waits for the followed player to start or stop sounding.
+    async Task<bool> Settles(bool sounding, CancellationToken token)
+    {
+        int? followed = last?.ProcessId;
+        for (int waited = 0; ; waited += Math.Max(1, PollMilliseconds))
+        {
+            var reading = meters();
+            bool audible = reading != null && reading.Sessions.Any(sample =>
+                sample.ProcessId != ownProcessId && !sample.IsSystemSounds && sample.Peak > AudioAttribution.AudibleThreshold &&
+                (sounding || followed == null || sample.ProcessId == followed));
+            if (audible == sounding) return true;
+            if (waited >= SettleMilliseconds) return false;
+            await Sleep(Math.Max(1, PollMilliseconds), token);
+        }
+    }
+}
+
 /// A picture held as red, green, blue and alpha bytes, with the few drawing operations the markings need.
 file sealed class Raster
 {

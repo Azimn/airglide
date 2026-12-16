@@ -181,6 +181,11 @@ public sealed class PlaybackMediaTests
             Assert.Equal("Paused Local media player at 0:04.0. Player audible=false; unrelated audio audible=false.",
                 await tools.Perform("Pause the video", display));
             Assert.Equal("Seeked 'Match.mp4' to 1:05.0 [paused].", await tools.Perform("Seek video to 1:05 and pause", display));
+            // Times round as the Mac prints them.
+            Assert.Equal("Seeked 'Match.mp4' to 0:01.2 [paused].", await tools.Perform("Seek video to 1.25", display));
+            Assert.Equal("Seeked 'Match.mp4' to 0:00.3 [paused].", await tools.Perform("Seek video to 0.35", display));
+            Assert.Equal("Seeked 'Match.mp4' to 0:09.9 [paused].", await tools.Perform("Seek video to 9.95", display));
+            await tools.Perform("Seek video to 1:05 and pause", display);
             Assert.Contains("outside media duration", (await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Seek video to 500", display))).Message);
             Assert.Equal("Player Local media player: Match.mp4 [paused, icon=pause.fill, pos=1:05.0, muted=true, hasAudio=true, audible=false].",
                 await tools.Perform("Playback status", display));

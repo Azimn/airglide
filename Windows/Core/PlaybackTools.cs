@@ -961,7 +961,8 @@ sealed partial class PlaybackTools
         if (!double.IsFinite(seconds) || seconds < 0) return "0:00.0";
         int mins = (int)seconds / 60;
         double rem = seconds - mins * 60;
-        return mins.ToString(CultureInfo.InvariantCulture) + ":" + rem.ToString("00.0", CultureInfo.InvariantCulture);
+        // "F1" rounds the exact value as the Mac's "%04.1f" does: 1.25 gives 1.2.
+        return mins.ToString(CultureInfo.InvariantCulture) + ":" + rem.ToString("F1", CultureInfo.InvariantCulture).PadLeft(4, '0');
     }
 
     /// The text a value has in replies, the same as its raw value on the Mac.

@@ -419,8 +419,8 @@ static class StudioChecks
     static async Task MovieEditingUndoCancelRenameRetryAndReopen()
     {
         bool real = FfmpegEngine.Installed;
-        Checks.Check(true, real ? "Movie checks use ffmpeg and ffprobe from this system"
-            : "SKIP  ffmpeg and ffprobe are not installed: encoding and playback of a real clip are not checked, the editor runs on a stand-in encoder");
+        if (real) Checks.Check(true, "Movie checks use ffmpeg and ffprobe from this system");
+        else Checks.Skip("ffmpeg and ffprobe are not installed: encoding and playback of a real clip are not checked, the editor runs on a stand-in encoder");
         string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "airglide-studio-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string clipPath = System.IO.Path.Combine(folder, "Fixture Clip.mp4");

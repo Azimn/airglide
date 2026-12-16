@@ -407,7 +407,7 @@ static class FocusedEditChecks
             """));
         if (app == null)
         {
-            Checks.Check(true, "SKIP  An edit control in another process did not take the keyboard here, so typing into it is not checked");
+            Checks.Skip("An edit control in another process did not take the keyboard here, so typing into it is not checked");
             return;
         }
         try
@@ -424,7 +424,7 @@ static class FocusedEditChecks
             }
             if (empty?.Route != "edit control" || field == 0)
             {
-                Checks.Check(true, "SKIP  The edit control did not hold the keyboard here: " + (empty?.Route ?? problem));
+                Checks.Skip("The edit control did not hold the keyboard here: " + (empty?.Route ?? problem));
                 return;
             }
             await empty.Insert("Dear team, hello there.", pid).WaitAsync(TimeSpan.FromSeconds(15));
@@ -465,7 +465,7 @@ static class FocusedEditChecks
         var (app, _) = await Front(Script(script));
         if (app == null)
         {
-            Checks.Check(true, "SKIP  A text field in another process did not take the keyboard here, so typing through UI Automation is not checked");
+            Checks.Skip("A text field in another process did not take the keyboard here, so typing through UI Automation is not checked");
             return;
         }
         try
@@ -481,7 +481,7 @@ static class FocusedEditChecks
             }
             if (selection == null)
             {
-                Checks.Check(true, "SKIP  UI Automation did not expose the focused text field here: " + problem);
+                Checks.Skip("UI Automation did not expose the focused text field here: " + problem);
                 return;
             }
             Checks.Check(selection is { Value: "Meet at noon", Range: (8, 4), Route: "value" },

@@ -152,16 +152,24 @@ final class VoiceEditing: XCTestCase {
         let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)), speech: mic)
         session.launchSettings = Settings()
         session.toggleMic()
-        for (index, text) in ["", "Can you hear me?", "Meanwhile, can you hear me?", "stop listening"].enumerated() {
-            let deadline = ContinuousClock.now + .seconds(2)
-            while mic.turns <= index && ContinuousClock.now < deadline {
+        // A recognizer final starts a new task; each request runs once its words settle.
+        for (text, requests) in [("", 0), ("Can you hear me?", 1), ("Meanwhile, can you hear me?", 2)] {
+            let turns = mic.turns
+            let ready = ContinuousClock.now + .seconds(2)
+            while mic.turns == 0 && ContinuousClock.now < ready {
                 try await Task.sleep(for: .milliseconds(5))
             }
-            XCTAssertEqual(mic.turns, index + 1)
+            mic.transcript?(text, true)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while (session.workers.count < requests || mic.turns <= turns) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(session.workers.count, requests)
             XCTAssertTrue(session.listening)
             XCTAssertEqual(mic.stops, 0)
-            mic.transcript?(text, true)
         }
+        mic.transcript?("stop listening", true)
         await Task.yield()
         XCTAssertFalse(session.listening)
         XCTAssertEqual(mic.stops, 1)

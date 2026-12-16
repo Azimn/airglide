@@ -74,10 +74,19 @@ sealed class WindowsSpeechBackend : SpeechBackend
     static RecognizerInfo? Recognizer(Locale locale) => Recognizers().FirstOrDefault(info =>
         string.Equals(info.Culture.Name, locale.Identifier.Replace("_", "-"), StringComparison.OrdinalIgnoreCase));
 
+    // Recognizer events arrive on a System.Speech worker thread. They must reach the interface thread, so with no
+    // captured context (a backend made before the dispatcher set one) they go through the application's dispatcher.
     void Post(Action step)
     {
-        if (context == null || context == SynchronizationContext.Current) step();
-        else context.Post(_ => step(), null);
+        if (context != null)
+        {
+            if (context == SynchronizationContext.Current) step();
+            else context.Post(_ => step(), null);
+            return;
+        }
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher != null && !dispatcher.CheckAccess()) dispatcher.BeginInvoke(step);
+        else step();
     }
 
     public void CheckPermissions()

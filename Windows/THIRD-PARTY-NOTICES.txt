@@ -121,4 +121,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================
+Microsoft Visual C++ runtime (runtime\msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll, vcomp140.dll)
+Redistributable files from the Microsoft Visual C++ 2015-2022 Redistributable, deployed beside
+whisper-cli.exe as Microsoft's license terms for redistributable code allow.
+================================================================
 FFmpeg is not included. Get-Media.ps1 -Movie downloads it separately on request; it keeps its own license.

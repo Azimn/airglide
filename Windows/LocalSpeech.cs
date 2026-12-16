@@ -167,14 +167,16 @@ sealed partial class LocalSpeech
 
     /// The Whisper model to listen with: the one named by --whisper, or the bundled one when its
     /// decoder is installed too. Nothing means Whisper is not set up and the desktop recognizer listens.
-    /// The bundled English model is only a fallback for a computer with no desktop recognizer, so another
-    /// language keeps working wherever Windows can recognize it.
+    /// The bundled model is English, and it hears commands far better than the desktop recognizer, so an
+    /// English Windows uses it. Another language keeps the desktop recognizer wherever Windows has one.
     public static string? Model()
     {
         if (CommandLine.Value("--whisper") is { } chosen) return chosen;
-        if (Speech.IsAvailable) return null;
         string bundled = Path.Combine(AppContext.BaseDirectory, "runtime", "ggml-base.en.bin");
-        return File.Exists(bundled) && LocalProcess.Whisper.Executable() != null ? bundled : null;
+        bool installed = File.Exists(bundled) && LocalProcess.Whisper.Executable() != null;
+        if (installed && System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en") return bundled;
+        if (Speech.IsAvailable) return null;
+        return installed ? bundled : null;
     }
 }
 

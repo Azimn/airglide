@@ -230,6 +230,36 @@ public class InterruptionSourceTests
     }
 
     [Fact]
+    public void AProviderThatKeepsAnsweringIsNotCalledOffline()
+    {
+        double now = 0;
+        var network = new ScriptedNetwork();
+        network.Set(false, announce: false);
+
+        // A model on this computer ignores the system's network state.
+        var local = new ConnectionMonitor(slowThreshold: 4, stallTimeout: 20);
+        using (var watcher = new ConnectivityWatcher(local, network, () => now, () => new Uri("http://127.0.0.1:8080/v1/chat/completions")))
+        {
+            watcher.Start();
+            local.BeginRequest("Summarize", now);
+            now = 1;
+            local.ReportActivity(now);
+            Assert.IsNotType<ConnectionState.Offline>(watcher.Tick().State);
+        }
+
+        // Elsewhere an answer after the loss wins over the system's report.
+        var remote = new ConnectionMonitor(slowThreshold: 4, stallTimeout: 20);
+        using var cloud = new ConnectivityWatcher(remote, network, () => now, () => new Uri("https://api.openai.com/v1/chat/completions"));
+        cloud.Start();
+        remote.BeginRequest("Summarize", now);
+        Assert.IsType<ConnectionState.Offline>(cloud.Tick().State);
+        now = 2;
+        remote.ReportActivity(now);
+        now = 3;
+        Assert.IsNotType<ConnectionState.Offline>(cloud.Tick().State);
+    }
+
+    [Fact]
     public void ClassifyReadsTheErrorsWindowsRaises()
     {
         var policy = new RecoveryPolicy();

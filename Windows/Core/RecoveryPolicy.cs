@@ -47,6 +47,8 @@ sealed class ConnectionMonitor
     public string ActiveTaskLabel { get; private set; } = "";
     double? requestStartedAt;
     double? lastActivityAt;
+    /// When the provider last answered, if it has.
+    public double? LastActivityAt => lastActivityAt;
     bool hadInterruptionSinceStart;
 
     public ConnectionMonitor(double slowThreshold = 4.0, double stallTimeout = 20.0)
@@ -190,18 +192,25 @@ sealed class ConnectivityWatcher : IDisposable
     readonly ConnectionMonitor monitor;
     readonly IConnectivitySource source;
     readonly Func<double> now;
+    readonly Func<Uri?>? endpoint;
     bool started;
+    double? lossAt;
 
     public ConnectionFeedback? Latest { get; private set; }
     /// Raised after the feedback for the bar changes.
     public event Action<ConnectionFeedback>? Changed;
 
-    public ConnectivityWatcher(ConnectionMonitor monitor, IConnectivitySource source, Func<double> now)
+    /// The endpoint is the active provider's. A model on this computer keeps answering without a network,
+    /// so the system's network state is ignored for it.
+    public ConnectivityWatcher(ConnectionMonitor monitor, IConnectivitySource source, Func<double> now, Func<Uri?>? endpoint = null)
     {
         this.monitor = monitor;
         this.source = source;
         this.now = now;
+        this.endpoint = endpoint;
     }
+
+    bool Local => endpoint?.Invoke() is { IsAbsoluteUri: true } url && url.IsLoopback;
 
     public void Start()
     {
@@ -214,7 +223,9 @@ sealed class ConnectivityWatcher : IDisposable
     /// Call on a timer while a request runs, so slow and stalled connections are noticed.
     public ConnectionFeedback Tick()
     {
-        if (started && !source.IsOnline && monitor.State is not ConnectionState.Offline) Apply(false);
+        // A provider that answered after the last loss was announced is still reachable, whatever the system says.
+        bool answeredSince = lossAt is double loss && monitor.LastActivityAt is double last && last > loss;
+        if (started && !source.IsOnline && monitor.State is not ConnectionState.Offline && !answeredSince) Apply(false);
         return Publish(monitor.Tick(now()));
     }
 
@@ -226,12 +237,15 @@ sealed class ConnectivityWatcher : IDisposable
 
     void Apply(bool online)
     {
+        if (Local) return;
         double time = now();
         if (!online)
         {
+            lossAt = time;
             if (monitor.State is not ConnectionState.Offline) Publish(monitor.ReportOffline("", time));
             return;
         }
+        lossAt = null;
         if (monitor.State is not ConnectionState.Offline) return;
         // The network is back. A running request still has to prove the provider answers.
         Publish(monitor.ActiveTaskLabel.Length != 0

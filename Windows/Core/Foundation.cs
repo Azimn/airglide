@@ -81,6 +81,11 @@ readonly record struct CGSize(double Width, double Height)
     public static readonly CGSize Zero = new(0, 0);
 }
 
+readonly record struct CGVector(double Dx, double Dy)
+{
+    public static readonly CGVector Zero = new(0, 0);
+}
+
 readonly record struct CGRect(double X, double Y, double Width, double Height)
 {
     public static readonly CGRect Zero = new(0, 0, 0, 0);

@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using Drawing = System.Drawing;
 using Element = System.Windows.Automation.AutomationElement;
-using UICondition = System.Windows.Automation.Condition;
 
 namespace Airglide;
 
@@ -405,6 +404,11 @@ sealed partial class NativeControl
                 }
             }
 
+            if (pressable && Expired())
+            {
+                if (label != null) return Current(false);
+                break;
+            }
             if (pressable && Control(node, role, window, entry.Root, windowFrame, displayID, display, calculator,
                     entry.AncestorRoles, entry.ContainerID, entry.ContainerRole, entry.OrderIndex,
                     activeNestedRegionID, keepCovered, popups, policy, label) is { } match)
@@ -431,17 +435,12 @@ sealed partial class NativeControl
             var nextAncestors = entry.AncestorRoles.Count < MaximumAncestors
                 ? entry.AncestorRoles.Append(mediaRole ?? role).ToArray() : entry.AncestorRoles;
 
-            List<Element> children;
-            try { children = node.FindAll(TreeScope.Children, readable).Cast<Element>().ToList(); }
-            catch (Exception e) when (IsProviderFailure(e)) { continue; }
-            if (children.Count > limit)
-            {
-                // Like the visible children of a long list: what is on screen comes first, and a
-                // labelled search that cannot see all of it finds nothing rather than guessing.
-                var onScreen = children.Where(child => { try { return !child.Cached.IsOffscreen; } catch (Exception e) when (IsProviderFailure(e)) { return false; } }).ToList();
-                if (label != null && onScreen.Count > limit) return Current(false);
-                children = onScreen.Take(limit).ToList();
-            }
+            // Children are read one at a time, like the Mac asks for at most a limited range, so a
+            // long list cannot hold the read past its time. Each step counts against the clock and
+            // the budget; what is on screen is kept. A labelled search that cannot see all of a
+            // list finds nothing rather than guessing; an unlabelled one keeps what it saw.
+            var (children, complete) = Children(node, request, limit, Expired, token);
+            if (!complete && label != null) return Current(false);
             // Items are numbered among themselves, so the button of a drop-down does not shift them.
             int itemIndex = 0;
             for (int childIndex = 0; childIndex < children.Count; childIndex++)
@@ -461,6 +460,35 @@ sealed partial class NativeControl
         if (label != null && (index < queue.Count || queue.Count >= MaximumQueue)) return Current(false);
         if (token.IsCancellationRequested || !IsFront(window, pid)) return Current(false);
         return Current(true);
+    }
+
+    // Reads at most four times the limit of children, one step at a time. When they fit, every readable
+    // child is kept, as before; otherwise only those on screen, in order, up to the limit. Complete is false
+    // when the walk stopped early or more on-screen children were seen than fit.
+    static (List<Element> Children, bool Complete) Children(Element node, CacheRequest request, int limit,
+        Func<bool> expired, CancellationToken token)
+    {
+        var readable = new List<Element>();
+        var onScreen = new List<Element>();
+        bool complete = true;
+        try
+        {
+            var child = walker.GetFirstChild(node, request);
+            for (int steps = 0; child != null; steps++)
+            {
+                if (steps >= 4 * limit || expired() || token.IsCancellationRequested) { complete = false; break; }
+                var info = child.Cached;
+                if (!info.IsPassword && !hidden.Contains(info.ControlType))
+                {
+                    readable.Add(child);
+                    if (!info.IsOffscreen) onScreen.Add(child);
+                }
+                child = walker.GetNextSibling(child, request);
+            }
+        }
+        catch (Exception e) when (IsProviderFailure(e)) { complete = false; }
+        if (complete && readable.Count <= limit) return (readable, true);
+        return (onScreen.Take(limit).ToList(), complete && onScreen.Count <= limit);
     }
 
     /// The front window of `pid`, or zero when that app is not in front. While one of Airglide's
@@ -566,10 +594,9 @@ sealed partial class NativeControl
     // Never fetch editable fields or text, so a typed value or a line of a document cannot be read.
     static readonly ControlType[] hidden = { ControlType.Edit, ControlType.Text, ControlType.ScrollBar,
         ControlType.Thumb, ControlType.Separator, ControlType.ToolTip, ControlType.Image };
-    static readonly UICondition readable = new AndCondition(
-        new[] { (UICondition)new PropertyCondition(Element.IsPasswordProperty, false) }
-            .Concat(hidden.Select(type => (UICondition)new NotCondition(new PropertyCondition(Element.ControlTypeProperty, type))))
-            .ToArray());
+    // The control view, the tree the cached reads use by default. Children are not filtered by the walker,
+    // so every child read counts against the budget.
+    static readonly TreeWalker walker = TreeWalker.ControlViewWalker;
     static readonly HashSet<string> leaves = new() { "Button", "CheckBox", "RadioButton", "Hyperlink", "ProgressBar", "Slider" };
     static readonly HashSet<string> orderedContainerRoles = new() { "List", "Menu", "DataGrid", "Table", "Tree", "ComboBox" };
     static readonly HashSet<string> itemRoles = new() { "ListItem", "DataItem", "TreeItem", "MenuItem" };
@@ -661,24 +688,34 @@ sealed partial class NativeControl
     // Text inside a button may be returned as a separate descendant, so walk up from the hit.
     // A popup can show an item through a second element, which is the same control when its
     // role, name and place are the same.
+    // Each level is one cached read, so a hit test per control stays within the discovery budget.
     static bool HitMatches(Drawing.Point point, string runtime, string role, string name, Rect bounds)
     {
         Element? hit;
-        try { hit = Element.FromPoint(new Point(point.X, point.Y)); }
+        try { hit = Element.FromPoint(new Point(point.X, point.Y)).GetUpdatedCache(hitRequest); }
         catch (Exception e) when (IsProviderFailure(e)) { return false; }
         for (int depth = 0; hit != null && depth < 8; depth++)
         {
             try
             {
-                if (string.Join(".", hit.GetRuntimeId()) == runtime) return true;
-                var info = hit.Current;
+                if (string.Join(".", (int[])hit.GetCachedPropertyValue(Element.RuntimeIdProperty)) == runtime) return true;
+                var info = hit.Cached;
                 if (info.ControlType.ProgrammaticName.EndsWith("." + role, StringComparison.Ordinal) && !info.IsPassword
                     && info.BoundingRectangle == bounds && info.Name?.Trim() == name) return true;
-                hit = TreeWalker.RawViewWalker.GetParent(hit);
+                hit = TreeWalker.RawViewWalker.GetParent(hit, hitRequest);
             }
             catch (Exception e) when (IsProviderFailure(e)) { return false; }
         }
         return false;
+    }
+
+    static readonly CacheRequest hitRequest = HitRequest();
+    static CacheRequest HitRequest()
+    {
+        var cache = new CacheRequest { TreeFilter = Automation.RawViewCondition };
+        foreach (var property in new[] { Element.RuntimeIdProperty, Element.ControlTypeProperty, Element.IsPasswordProperty,
+            Element.BoundingRectangleProperty, Element.NameProperty }) cache.Add(property);
+        return cache;
     }
 
     /// Refuses a pointer position that is not inside the front window of `pid`.
@@ -1230,6 +1267,37 @@ static class NativeControlChecks
                 && labelled == 0 && located.Control == null;
             Checks.Check(unseen, "A control behind an overlay inside its own window is neither listed nor located" + (unseen ? "" :
                 $" · listed {string.Join(", ", all.Select(control => control.Name))}, by label {labelled}, located {located.Resolution.GetType().Name}"));
+        }
+        finally { window.Close(); }
+    }
+
+    [Check]
+    static async Task ALongListGivesAPartialScanInTime()
+    {
+        var list = new ListBox { Height = 260, Margin = new(6) };
+        VirtualizingPanel.SetIsVirtualizing(list, false);
+        for (int i = 1; i <= 3000; i++) list.Items.Add($"Item {i}");
+        var panel = new StackPanel();
+        panel.Children.Add(new Button { Content = "Before", Margin = new(6), HorizontalAlignment = HorizontalAlignment.Left });
+        panel.Children.Add(list);
+        var window = new Window { Title = "Long list fixture", Content = panel, Width = 320, Height = 380, Left = 90, Top = 70,
+            WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true };
+        window.Show();
+        window.Activate();
+        try
+        {
+            await Task.Delay(500);
+            nint handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var screen = Forms.Screen.FromHandle(handle).Bounds;
+            var display = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
+            var clock = Stopwatch.StartNew();
+            var capture = await NativeControl.CaptureSnapshot(display, pid, handle, open);
+            long elapsed = clock.ElapsedMilliseconds;
+            Checks.Check(capture.Controls.Any(control => control.Name == "Before")
+                && capture.Controls.Any(control => control.Name == "Item 1") && elapsed < 1500,
+                $"A window with a three-thousand item list still gives its visible controls in time ({elapsed} ms)");
+            Checks.Check((await NativeControl.Scan(pid, display, "Item 3000", handle, open)).Count == 0,
+                "A labelled search that cannot see the whole list finds nothing");
         }
         finally { window.Close(); }
     }

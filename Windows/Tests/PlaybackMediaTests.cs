@@ -373,13 +373,28 @@ public sealed class PlaybackMediaTests
     }
 
     [Fact]
+    public async Task AudioIsMeasuredOffTheCallersThreadAndAppliedAfter()
+    {
+        int measured = 0;
+        var tools = new PlaybackTools();
+        tools.MeasureAudio = token => Task.Run<AudioAttributionReading?>(() =>
+        {
+            measured++;
+            return new AudioAttributionReading(new List<AudioSessionSample> { new("Spotify", 12, 0.4, false) }, false, 0.4, false);
+        }, token);
+        await tools.Perform("Check audio routing", new DesktopDisplay(1, CGRect.Zero));
+        Assert.Equal(1, measured);
+        Assert.True(tools.AudioChannels.Values.Any(channel => channel.IsAudible));
+    }
+
+    [Fact]
     public async Task SystemPlayerPressesAKeyOnlyWhenItCanVerifyTheResult()
     {
         var sessions = new List<AudioSessionSample> { new("Airglide", 10, 0.6, false), new("Spotify", 12, 0.3, false) };
         var pressed = new List<MediaKey>();
         bool responds = true;
         var player = new SystemMediaPlayer(
-            () => new AudioAttributionReading(sessions.ToList(), false, 0.5, false),
+            _ => Task.FromResult<AudioAttributionReading?>(new AudioAttributionReading(sessions.ToList(), false, 0.5, false)),
             key =>
             {
                 pressed.Add(key);

@@ -263,6 +263,9 @@ sealed partial class PlaybackTools
         MaxRetries = Math.Max(0, maxRetries);
         RetryDelayMilliseconds = Math.Max(0, retryDelayMilliseconds);
         audioChannels = DefaultAudioChannels();
+        Func<CancellationToken, Task<AudioAttributionReading?>>? measure = null;
+        Platform(ref measure);
+        MeasureAudio = measure;
     }
 
     public static bool Accepts(string input) => PlaybackCommand.Parse(input) != null;
@@ -299,7 +302,7 @@ sealed partial class PlaybackTools
             case PlaybackCommand.PausePlayback:
             {
                 var state = await PauseThroughPlayer(display, token);
-                ObserveAudio();
+                await ObserveAudio(token);
                 result = $"Paused {state.PlayerName} at {FormatTime(state.PositionSeconds)}. Player audible={Flag(state.IsAudible)}; unrelated audio audible={Flag(Audible(AudioSourceKind.UnrelatedAudio))}.";
                 break;
             }
@@ -327,7 +330,7 @@ sealed partial class PlaybackTools
             case PlaybackCommand.InspectPlaybackState:
             {
                 var state = await InspectPlaybackState(token);
-                ObserveAudio();
+                await ObserveAudio(token);
                 result = $"Player {state.PlayerName}: {state.TrackTitle} [{Raw(state.Transport)}, icon={state.TransportIcon}, pos={FormatTime(state.PositionSeconds)}, muted={Flag(state.IsMuted)}, hasAudio={Flag(state.HasAudioTrack)}, audible={Flag(state.IsAudible)}].";
                 break;
             }
@@ -389,7 +392,7 @@ sealed partial class PlaybackTools
                 break;
             }
             case PlaybackCommand.CheckAudioRouting:
-                ObserveAudio();
+                await ObserveAudio(token);
                 result = AudioRoutingSummary();
                 break;
             case PlaybackCommand.RestoreMIDIPermission:
@@ -503,8 +506,17 @@ sealed partial class PlaybackTools
     public void ApplyAudioReading(AudioAttributionReading reading, int ownProcessId) =>
         audioChannels = AudioAttribution.Apply(audioChannels, reading, ownProcessId);
 
-    /// The Windows half measures the audio sessions here. Without it the channels keep what the caller reported.
-    partial void ObserveAudio();
+    /// Measures who is making sound, off the calling thread. The Windows half supplies it; without one the
+    /// channels keep what the caller reported.
+    public Func<CancellationToken, Task<AudioAttributionReading?>>? MeasureAudio { get; set; }
+
+    static partial void Platform(ref Func<CancellationToken, Task<AudioAttributionReading?>>? measure);
+
+    // The reading is applied back on the caller's thread.
+    async Task ObserveAudio(CancellationToken token)
+    {
+        if (MeasureAudio is { } measure && await measure(token) is { } reading) ApplyAudioReading(reading, Environment.ProcessId);
+    }
 
     // MARK: - Local file discovery and semantic video search
 

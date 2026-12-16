@@ -756,7 +756,7 @@ enum MediaKey { PlayPause, Stop, NextTrack, PreviousTrack }
 /// It cannot read a track's position, so it never claims that playback is advancing.
 sealed partial class SystemMediaPlayer : MediaPlayerBridge
 {
-    readonly Func<AudioAttributionReading?> meters;
+    readonly Func<CancellationToken, Task<AudioAttributionReading?>> meters;
     readonly Action<MediaKey> press;
     readonly int ownProcessId;
     readonly Func<int, string?>? title;
@@ -770,7 +770,7 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
     public Func<int, CancellationToken, Task> Sleep { get; set; } = (milliseconds, token) => Task.Delay(milliseconds, token);
 
     public SystemMediaPlayer(
-        Func<AudioAttributionReading?> meters,
+        Func<CancellationToken, Task<AudioAttributionReading?>> meters,
         Action<MediaKey> press,
         int ownProcessId,
         Func<int, string?>? title = null,
@@ -784,7 +784,7 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
     public Task<PlaybackTrackState> CurrentState(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        return Task.FromResult(Observe());
+        return Observe(token);
     }
 
     public Task<PlaybackTrackState> StartPlaylist(string name, CancellationToken token = default) =>
@@ -796,30 +796,30 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
     public async Task<PlaybackTrackState> Pause(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var before = Observe();
+        var before = await Observe(token);
         if (before.Transport != PlaybackTransportState.Playing) throw new UserIssue("No audible player to pause.");
         press(MediaKey.PlayPause);
         if (!await Settles(false, token))
             throw new UserIssue($"{before.PlayerName} kept playing and did not respond to the media key. Pause it in the player.");
         resting = PlaybackTransportState.Paused;
-        return Observe();
+        return await Observe(token);
     }
 
     public async Task<PlaybackTrackState> Resume(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var before = Observe();
+        var before = await Observe(token);
         if (before.Transport == PlaybackTransportState.Playing) return before;
         press(MediaKey.PlayPause);
         if (!await Settles(true, token))
             throw new UserIssue("Nothing started playing, so no player responded to the media key.");
-        return Observe();
+        return await Observe(token);
     }
 
     public async Task<PlaybackTrackState> Stop(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var before = Observe();
+        var before = await Observe(token);
         if (before.Transport == PlaybackTransportState.Playing)
         {
             press(MediaKey.Stop);
@@ -827,17 +827,17 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
                 throw new UserIssue($"{before.PlayerName} kept playing and did not respond to the media key. Stop it in the player.");
         }
         resting = PlaybackTransportState.Stopped;
-        return Observe();
+        return await Observe(token);
     }
 
-    public Task<PlaybackTrackState> SetMuted(bool muted, CancellationToken token = default)
+    public async Task<PlaybackTrackState> SetMuted(bool muted, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        Observe();
+        await Observe(token);
         if (mute == null || last is not { } target) throw new UserIssue("No active media player session to mute or unmute.");
         mute(target.ProcessId, muted);
         last = target with { IsMuted = muted };
-        return Task.FromResult(Observe());
+        return await Observe(token);
     }
 
     public Task<PlaybackTrackState> Seek(double to, bool pause, CancellationToken token = default) =>
@@ -848,9 +848,9 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
         .Where(sample => sample.ProcessId != ownProcessId && !sample.IsSystemSounds && sample.Peak > AudioAttribution.AudibleThreshold)
         .OrderByDescending(sample => sample.Peak).Cast<AudioSessionSample?>().FirstOrDefault();
 
-    PlaybackTrackState Observe()
+    async Task<PlaybackTrackState> Observe(CancellationToken token)
     {
-        var reading = meters() ?? throw new UserIssue("No audio output is available to observe playback.");
+        var reading = await meters(token) ?? throw new UserIssue("No audio output is available to observe playback.");
         var sounding = Sounding(reading);
         if (sounding is { } current) last = current;
         else if (last is { } known)
@@ -879,7 +879,7 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
         int? followed = last?.ProcessId;
         for (int waited = 0; ; waited += Math.Max(1, PollMilliseconds))
         {
-            var reading = meters();
+            var reading = await meters(token);
             bool audible = reading != null && reading.Sessions.Any(sample =>
                 sample.ProcessId != ownProcessId && !sample.IsSystemSounds && sample.Peak > AudioAttribution.AudibleThreshold &&
                 (sounding || followed == null || sample.ProcessId == followed));

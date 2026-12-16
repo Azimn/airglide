@@ -34,15 +34,9 @@ record ReplyFollowUp
     public ReplyStyle Style { get; init; } = new();
     public bool SyncArrowColor { get; init; }
 
-    public ReplyAction AsAction() => Dismiss || ClearAll
-        ? new ReplyAction(Dismiss: true)
-        : new ReplyAction(Style: Style, Restyle: true);
-}
-
-/// The reply half of a finished step: the fields a "done" action carries for the bubble.
-record ReplyAction(ReplyStyle? Style = null, bool? Restyle = null, bool? Dismiss = null)
-{
-    public Step AsStep() => new("done", Style: Style);
+    public Step AsAction() => Dismiss || ClearAll
+        ? new Step("done", Dismiss: true)
+        : new Step("done", Style: Style, Restyle: true);
 }
 
 record ReplyStyle
@@ -174,7 +168,7 @@ record Reply(string Text)
     }
 
     // Match whole follow-ups only. Longer requests still reach the planner.
-    public ReplyAction? Edit(string request) => ParseFollowUp(request)?.AsAction();
+    public Step? Edit(string request) => ParseFollowUp(request)?.AsAction();
 
     public ReplyFollowUp? ParseFollowUp(string request) => ParseFollowUp(request, Style.Size);
 

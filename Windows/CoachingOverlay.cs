@@ -605,7 +605,18 @@ sealed partial class CoachingOverlayView : IDisposable
                     Trim(head, TimeSpan.FromMilliseconds(240), TimeSpan.FromMilliseconds(60));
                 }
             }
-            return new UIElement[] { shaft, head };
+            // A soft dark edge keeps a light arrow visible over a light window.
+            var (shaftEdge, headEdge) = Geometries(start, control, tip);
+            var edges = new[] { Stroke(shaftEdge, Color.FromArgb(82, 0, 0, 0), width + 2.5), Stroke(headEdge, Color.FromArgb(82, 0, 0, 0), width + 2.5) };
+            foreach (var edge in edges)
+            {
+                edge.RenderTransform = new TranslateTransform(0, 1);
+                if (dashed) { edge.StrokeDashArray = new DoubleCollection { 6 / edge.StrokeThickness, 5 / edge.StrokeThickness }; edge.StrokeDashCap = PenLineCap.Round; }
+                if (reveal && Animate)
+                    edge.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)) { BeginTime = TimeSpan.FromMilliseconds(120) });
+            }
+            if (reveal && Animate) foreach (var edge in edges) edge.Opacity = 0;
+            return new UIElement[] { edges[0], edges[1], shaft, head };
         }
     }
 

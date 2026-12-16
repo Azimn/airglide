@@ -63,8 +63,15 @@ partial class Bar
 
         public Task<Result> Open(AppTarget target, Desktop display, CancellationToken token) => display.OpenApp(target,token);
 
-        public async Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token) =>
-            await NativeControl.Scan(pid,display.DisplayBounds,label,display.FrontWindow,token: token);
+        public async Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token)
+        {
+            var found = await NativeControl.Scan(pid,display.DisplayBounds,label,display.FrontWindow,token: token);
+            if (found.Count > 0 || label == null || TargetQuery.ParseOrdinalLabel(label) != null) return found;
+            // A labelled search finds nothing in a window too large to search completely, as a browser is.
+            // The snapshot that pointing grounds against decides then, and the press is still reviewed.
+            var resolved = await NativeControl.Resolve("Point to "+label,display.DisplayBounds,pid,display.FrontWindow,token: token);
+            return resolved.Control is { } control ? new[] { control } : found;
+        }
 
         public async Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
             (await NativeControl.Resolve(prompt,display.DisplayBounds,pid,display.FrontWindow,token: token)).Control;
@@ -525,8 +532,16 @@ static class SessionDesktopChecks
             var session = bar.Session;
             session.Submit("Click New tab in Microsoft Edge");
             await Done(session);
+            string seen = "";
+            if (session.Pending == null)
+            {
+                // What the window offers, so a failure says what was there instead.
+                var all = await NativeControl.Scan(app.Id,bar.Display.DisplayBounds,null,window);
+                seen = string.Join(", ",all.Where(control => control.Name.Contains("tab",StringComparison.OrdinalIgnoreCase))
+                    .Select(control => $"{control.Role} '{control.Name}' {control.Frame}")) + $" of {all.Count}";
+            }
             Checks.Check(session.Pending != null,
-                "The New tab button in Microsoft Edge is one control to press (" + session.Status + ")");
+                "The New tab button in Microsoft Edge is one control to press (" + session.Status + " · " + seen + ")");
             if (session.Pending == null) return;
             session.Approve();
             await Done(session);

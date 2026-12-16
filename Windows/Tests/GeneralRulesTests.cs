@@ -421,4 +421,19 @@ public class RuleStorageTests
         Assert.Equal(NativeRuleAction.Exit, NativeRuleAction.From("Leave full-screen!"));
         Assert.Null(NativeRuleAction.From("Toggle full screen"));
     }
+
+    [Fact]
+    public void NegativeNumbersInRepliesUseAPlainMinusInEveryLanguage()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("sv-SE");
+        try
+        {
+            var store = new TaskMemoryStore();
+            Assert.Equal("Score set to -3 for Ana.", store.Apply(new TaskMemoryCommand.SetScore(new[] { "Ana" }, -3, "game")));
+            Assert.Equal("Ana score is now -5.", store.Apply(new TaskMemoryCommand.AdjustScore("Ana", -2, "game")));
+            Assert.Equal("Scroll -240 (wheel delta, 120 per notch)", new Step("scroll", X: .5, Y: .5, Pixels: -240).Label);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+    }
 }

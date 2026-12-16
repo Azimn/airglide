@@ -62,7 +62,7 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
     };
 
     /// Windows has no pixel wheel unit: the amount is a wheel delta, 120 for one notch, and each app decides how far a notch goes.
-    public static string ScrollLabel(int? amount) => $"Scroll {amount ?? 0} (wheel delta, 120 per notch)";
+    public static string ScrollLabel(int? amount) => string.Create(CultureInfo.InvariantCulture, $"Scroll {amount ?? 0} (wheel delta, 120 per notch)");
 
     static UserIssue Malformed => new("Invalid action from model. Try again.");
 

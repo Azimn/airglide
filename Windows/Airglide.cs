@@ -166,6 +166,7 @@ sealed partial class Bar : Window, IDisposable
         launcher.RenderTransform = new TransformGroup { Children = { logoScale, logoSlide } };
         launcher.Click += (_,_) =>
         {
+            session.KeepOpen(assistant);
             if (expanded) { session.Fold(); return; }
             session.Select(assistant);
             session.Expand();
@@ -193,6 +194,9 @@ sealed partial class Bar : Window, IDisposable
         usage.Margin = new(0,4,0,0);
         usage.Visibility = Visibility.Collapsed;
         root.Children.Add(usage);
+        // A finished assistant does not close itself while the pointer is over its bar.
+        MouseEnter += (_,_) => session.Hover(assistant,true);
+        MouseLeave += (_,_) => session.Hover(assistant,false);
         PreviewKeyDown += (_,e) =>
         {
             if (e.Key == Key.Enter && draft.IsKeyboardFocused) Submit(draft.Text);

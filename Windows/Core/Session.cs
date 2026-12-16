@@ -120,6 +120,8 @@ sealed class Session
         set { status = value; Publish(); }
     }
     public IReadOnlyList<Worker> Workers => team.Workers;
+    /// The running, finished and earlier tasks, for the task list.
+    public TaskOverviewSnapshot Snapshot() => team.Snapshot();
     public Worker? Selected => team.Selected;
     public Worker? PendingWorker { get; private set; }
     readonly WorkLane inputLane;
@@ -366,6 +368,9 @@ sealed class Session
         SilenceReply();
         Annotations.DismissAll();
         team.StopAll(inputLane: inputLane);
+        foreach (var pending in closing.Values) pending.Cancel();
+        closing.Clear();
+        hovered.Clear();
         team = new WorkerCoordinator();
         UpdatePanels();
         ResolveApproval(false);
@@ -724,6 +729,7 @@ sealed class Session
             report.Result = new Reply(snapshot.FormattedReport(query == TaskListQuery.FullHistory));
             UpdatePanels();
             Select(report);
+            CloseWhenDone(report);
             return true;
         }
         if (text is "stop" or "disconnect" or "emergency stop") { Stop(); return true; }
@@ -798,6 +804,7 @@ sealed class Session
         team.CancelWorker(worker.Id, "Stopped by user", inputLane);
         worker.Progress = "Stopped";
         Publish();
+        if (clearWaiting) CloseWhenDone(worker);
     }
 
     static readonly Regex correction = new(@"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*");
@@ -951,6 +958,7 @@ sealed class Session
         if (secondary && !Compact) Fold();
         if (!Compact && worker != Selected) Fold();
         team.Select(worker);
+        KeepOpen(worker);
         Annotations.DismissWorker(worker.Id);
         worker.ClearCursor();
         ulong generation = worker.BeginTask(prompt);
@@ -959,6 +967,7 @@ sealed class Session
         if (hearingCheck && !secondary)
         {
             Finish(worker, new("done", spoken ? "Yes, I can hear you" : "I can read your message"), null);
+            StartWaiting(worker);
             return;
         }
 
@@ -1016,9 +1025,65 @@ sealed class Session
         begin.SetResult();
     }
 
+    readonly Dictionary<Guid, CancellationTokenSource> closing = new();
+    readonly Dictionary<Guid, DateTimeOffset?> hovered = new();
+
+    /// How long a finished extra assistant stays before it closes itself.
+    public static TimeSpan CloseDelay(Worker worker)
+    {
+        double seconds = Math.Clamp(5 + 0.05 * (worker.Result?.Text.Length ?? 0), 8, 30);
+        if (worker.Status is WorkerStatus.Failed or WorkerStatus.Cancelled) seconds = Math.Max(12, seconds);
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    /// The pointer entered or left an assistant's bar. A bar under the pointer stays open.
+    public void Hover(Worker worker, bool over)
+    {
+        // Nothing while the pointer is over the bar, then the moment it left.
+        if (over) hovered[worker.Id] = null;
+        else if (hovered.ContainsKey(worker.Id)) hovered[worker.Id] = Now();
+    }
+
+    /// Keeps an assistant open, as a click on its mark does.
+    public void KeepOpen(Worker worker)
+    {
+        if (closing.Remove(worker.Id, out var pending)) pending.Cancel();
+    }
+
+    // A finished assistant other than the first closes itself after a while, unless the person still uses it.
+    void CloseWhenDone(Worker worker)
+    {
+        KeepOpen(worker);
+        if (worker.Running || worker.Waiting.Count > 0 || Workers.Count < 2 || Workers[0] == worker || !Workers.Contains(worker)) return;
+        var source = closing[worker.Id] = new CancellationTokenSource();
+        _ = Close(source.Token);
+
+        async Task Close(CancellationToken token)
+        {
+            try
+            {
+                await Sleep((int)CloseDelay(worker).TotalMilliseconds, token);
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (worker.Running || !Workers.Contains(worker) || Workers.Count < 2 || Workers[0] == worker) return;
+                    bool hover = hovered.TryGetValue(worker.Id, out var left) && (left is not { } since || Now() < since + TimeSpan.FromSeconds(3));
+                    bool kept = hover || PendingWorker == worker || Selected == worker && (Speaking || Synthesizing || Draft.Length > 0);
+                    if (!kept) break;
+                    await Sleep(1000, token);
+                }
+                closing.Remove(worker.Id);
+                hovered.Remove(worker.Id);
+                Remove(worker);
+            }
+            catch (OperationCanceledException) { }
+        }
+    }
+
     // The next request waiting on an assistant starts when its task ends.
     void StartWaiting(Worker worker)
     {
+        if (!worker.Running && worker.Waiting.Count == 0) CloseWhenDone(worker);
         if (worker.Running || worker.Waiting.Count == 0 || !Workers.Contains(worker)) return;
         var next = worker.Waiting[0];
         worker.Waiting.RemoveAt(0);
@@ -1158,6 +1223,7 @@ sealed class Session
 
     public void Remove(Worker worker)
     {
+        KeepOpen(worker);
         Annotations.DismissWorker(worker.Id);
         if (worker.HasEditor) worker.Editor.Close();
         if (Selected == worker)

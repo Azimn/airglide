@@ -483,6 +483,61 @@ public class SessionTests
     });
 
     [Fact]
+    public void FinishedExtraAssistantsCloseThemselvesUnlessStillInUse() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        async Task Pass(int milliseconds)
+        {
+            for (int passed = 0; passed < milliseconds; passed += 100)
+            {
+                desktop.Clock.Advance(Math.Min(100, milliseconds - passed));
+                await Task.Delay(1);
+            }
+        }
+        desktop.Gate = new();
+        session.Submit("calculate 1+1");
+        var primary = session.Current;
+        session.Submit("Meanwhile, can you hear me?");
+        var extra = session.Current;
+        Assert.Equal(2, session.Workers.Count);
+        Assert.Equal(TimeSpan.FromSeconds(8), Session.CloseDelay(extra));
+        await Pass(7900);
+        Assert.Contains(extra, session.Workers);
+        // The pointer over its bar keeps it, and for three seconds after it leaves.
+        session.Hover(extra, true);
+        await Pass(5000);
+        Assert.Contains(extra, session.Workers);
+        session.Hover(extra, false);
+        await Pass(2000);
+        Assert.Contains(extra, session.Workers);
+        await Pass(2000);
+        await Task.Yield();
+        Assert.DoesNotContain(extra, session.Workers);
+        Assert.Contains(session.Snapshot().Historical, entry => entry.Prompt.Contains("hear me"));
+        // The first assistant never closes itself.
+        desktop.Gate.SetResult(new("2"));
+        await primary.Finished();
+        await Pass(60000);
+        Assert.Contains(primary, session.Workers);
+        // A new task or a click on the mark cancels a pending close; a draft in the composer keeps it open.
+        session.Submit("Meanwhile, can you hear me?");
+        var kept = session.Current;
+        session.KeepOpen(kept);
+        await Pass(20000);
+        Assert.Contains(kept, session.Workers);
+        session.Submit("Meanwhile, can you hear me?");
+        var drafting = session.Current;
+        drafting.Draft = "write a";
+        await Pass(20000);
+        Assert.Contains(drafting, session.Workers);
+        drafting.Draft = "";
+        await Pass(1500);
+        Assert.DoesNotContain(drafting, session.Workers);
+        Assert.True(Session.CloseDelay(new Worker { Result = new Reply(new string('x', 1000)) }) == TimeSpan.FromSeconds(30));
+        session.Stop();
+    });
+
+    [Fact]
     public void TheTaskListReusesOneAssistant() => MainActor.Run(() =>
     {
         var (session, _, _) = Sessions.Make();

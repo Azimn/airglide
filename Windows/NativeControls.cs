@@ -237,7 +237,8 @@ sealed partial class NativeControl
                     return new StaleTargetReason.ControlMoved(new CGVector(cdx, cdy));
                 var point = Center(now.Bounds);
                 nint hit = GetAncestor(WindowFromPoint(point), 2);
-                if (hit != root) return new StaleTargetReason.Occluded(ProcessName(Pid(hit)) ?? "another window");
+                if (hit != root && !OwnedPopups(window, pid).Contains(hit))
+                    return new StaleTargetReason.Occluded(ProcessName(Pid(hit)) ?? "another window");
                 return HitMatches(point, runtime) ? null : new StaleTargetReason.ControlChanged();
             }, token, ReadMilliseconds);
         }
@@ -342,7 +343,8 @@ sealed partial class NativeControl
             new(withControls ? results : new(), nestedRegions, windowFrame, windowTitle, outerPageFrame);
 
         // The app's own menus and drop-downs are separate windows that belong to the front window.
-        foreach (nint handle in new[] { window }.Concat(OwnedPopups(window, pid)))
+        var popups = OwnedPopups(window, pid);
+        foreach (nint handle in new[] { window }.Concat(popups))
         {
             try { queue.Add(new(Element.FromHandle(handle), handle, Array.Empty<string>(), null, null, null, null)); }
             catch (Exception e) when (IsProviderFailure(e)) { if (handle == window) return empty; }
@@ -400,7 +402,7 @@ sealed partial class NativeControl
 
             if (pressable && Control(node, role, window, entry.Root, windowFrame, displayID, display, calculator,
                     entry.AncestorRoles, entry.ContainerID, entry.ContainerRole, entry.OrderIndex,
-                    activeNestedRegionID, keepCovered, policy, label) is { } match)
+                    activeNestedRegionID, keepCovered, popups, policy, label) is { } match)
             {
                 results.Add(match);
                 if (label != null && results.Count(item => item.Surface.IsLiveOuter) > 1) return Current(true);
@@ -426,9 +428,21 @@ sealed partial class NativeControl
                 if (label != null && onScreen.Count > limit) return Current(false);
                 children = onScreen.Take(limit).ToList();
             }
+            // Items are numbered among themselves, so the button of a drop-down does not shift them.
+            int itemIndex = 0;
             for (int childIndex = 0; childIndex < children.Count; childIndex++)
+            {
+                int? order = entry.OrderIndex;
+                if (isOrderedContainer)
+                {
+                    bool isItem;
+                    try { isItem = itemRoles.Contains(RoleName(children[childIndex])); }
+                    catch (Exception e) when (IsProviderFailure(e)) { isItem = false; }
+                    order = isItem ? itemIndex++ : childIndex;
+                }
                 queue.Add(new(children[childIndex], entry.Root, nextAncestors, nextContainerID, nextContainerRole,
-                    isOrderedContainer ? childIndex : entry.OrderIndex, activeNestedRegionID));
+                    order, activeNestedRegionID));
+            }
         }
         if (label != null && (index < queue.Count || queue.Count >= MaximumQueue)) return Current(false);
         if (token.IsCancellationRequested || !IsFront(window, pid)) return Current(false);
@@ -491,7 +505,8 @@ sealed partial class NativeControl
             .Concat(hidden.Select(type => (UICondition)new NotCondition(new PropertyCondition(Element.ControlTypeProperty, type))))
             .ToArray());
     static readonly HashSet<string> leaves = new() { "Button", "CheckBox", "RadioButton", "Hyperlink", "ProgressBar", "Slider" };
-    static readonly HashSet<string> orderedContainerRoles = new() { "List", "Menu", "DataGrid", "Table", "Tree" };
+    static readonly HashSet<string> orderedContainerRoles = new() { "List", "Menu", "DataGrid", "Table", "Tree", "ComboBox" };
+    static readonly HashSet<string> itemRoles = new() { "ListItem", "DataItem", "TreeItem", "MenuItem" };
 
     // Cache only control metadata. Values and document text are never requested.
     static CacheRequest Metadata()
@@ -550,7 +565,8 @@ sealed partial class NativeControl
 
     static NativeControl? Control(Element node, string role, nint window, nint root, CGRect windowFrame, uint displayID,
         CGRect display, bool calculator, IReadOnlyList<string> ancestorRoles, string? containerID, string? containerRole,
-        int? orderIndex, string? nestedRegionID, bool keepCovered, OverlayExclusionPolicy policy, string? label)
+        int? orderIndex, string? nestedRegionID, bool keepCovered, IReadOnlyCollection<nint> popups,
+        OverlayExclusionPolicy policy, string? label)
     {
         if (Describe(node, role, calculator) is not { } info || policy.IsExcluded(info.Process)) return null;
         var point = Center(info.Bounds);
@@ -561,8 +577,9 @@ sealed partial class NativeControl
         }
         // Use global z-order so an obscuring window in another app blocks activation.
         ControlSurface surface = nestedRegionID != null ? new ControlSurface.NestedCopy(nestedRegionID) : new ControlSurface.LiveOuter();
+        // The items of an open drop-down belong to the window but are drawn in its popup.
         nint hit = GetAncestor(WindowFromPoint(point), 2);
-        if (hit != root)
+        if (hit != root && !(popups.Contains(hit) && HitMatches(point, info.Runtime)))
         {
             if (!keepCovered || hit == 0) return null;
             surface = new ControlSurface.Occluded(ProcessName(Pid(hit)) ?? "another window", hit);
@@ -899,6 +916,54 @@ static class NativeControlChecks
         Checks.Check(await Eventually(() => fixture.Contacts.SelectedIndex == 0), "A list item is selected through its pattern");
         Checks.Check((await fixture.Scan("Dismiss")).Count == 0 && (await fixture.Scan("Don")).Count == 0,
             "A missing or partial label finds nothing");
+    }
+
+    [Check]
+    static async Task DropDownOpensAndItsItemsAreFound()
+    {
+        var colors = new ComboBox { Margin = new(12), Width = 180, HorizontalAlignment = HorizontalAlignment.Left };
+        System.Windows.Automation.AutomationProperties.SetName(colors, "Color");
+        System.Windows.Automation.AutomationProperties.SetAutomationId(colors, "color-options");
+        foreach (string name in new[] { "Red", "Green", "Blue" }) colors.Items.Add(name);
+        var below = new Button { Content = "Apply", Margin = new(12, 0, 12, 12), HorizontalAlignment = HorizontalAlignment.Left };
+        var panel = new StackPanel();
+        panel.Children.Add(colors);
+        panel.Children.Add(below);
+        var window = new Window { Title = "Drop-down fixture", Content = panel, Width = 320, Height = 260, Left = 90, Top = 70,
+            WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true };
+        window.Show();
+        window.Activate();
+        try
+        {
+            await Task.Delay(350);
+            nint handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var screen = Forms.Screen.FromHandle(handle).Bounds;
+            var display = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
+            var closed = await NativeControl.Scan(pid, display, null, handle, open);
+            var box = closed.FirstOrDefault(control => control.Role == "ComboBox");
+            Checks.Check(box is { Name: "Color" } && box.PreferredAction == ScopedActionKind.ExpandCollapse
+                && closed.All(control => control.Role != "ListItem")
+                && (await NativeControl.Scan(pid, display, "the first one", handle, open)).Count == 0,
+                "A closed drop-down offers itself and none of its hidden items");
+            await box!.Press(pid);
+            Checks.Check(await Eventually(() => colors.IsDropDownOpen), "A drop-down opens through its own pattern");
+            await Task.Delay(300);
+            var first = await NativeControl.Scan(pid, display, "the first one", handle, open);
+            var third = await NativeControl.Scan(pid, display, "third option", handle, open);
+            Checks.Check(first.Count == 1 && first[0] is { Name: "Red", Role: "ListItem", OrderIndex: 0, ContainerRole: "ComboBox" }
+                && third.Count == 1 && third[0].Name == "Blue",
+                "The first one resolves against the open drop-down, which is a window of its own");
+            var covered = await NativeControl.Scan(pid, display, "Apply", handle, open);
+            var center = below.PointToScreen(new Point(below.ActualWidth / 2, below.ActualHeight / 2));
+            bool under = center.Y > first[0].Frame.MinY && center.Y < third[0].Frame.MaxY
+                && center.X > first[0].Frame.MinX && center.X < first[0].Frame.MaxX;
+            Checks.Check(covered.Count == (under ? 0 : 1), under
+                ? "A control under the open drop-down is not offered"
+                : "A control beside the open drop-down is still offered");
+            await first[0].Press(pid);
+            Checks.Check(await Eventually(() => colors.SelectedIndex == 0), "An item of the drop-down is chosen through its pattern");
+        }
+        finally { window.Close(); }
     }
 
     [Check]

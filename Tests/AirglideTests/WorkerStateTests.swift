@@ -393,4 +393,53 @@ final class WorkerStateTests: XCTestCase {
         XCTAssertEqual(result, "ok")
         XCTAssertFalse(lane.occupied)
     }
+
+    @MainActor
+    func testRoutingQueuesOnABusyAssistantAndCapsParallelWork() {
+        let coordinator = WorkerCoordinator()
+        guard case let .runOnWorker(first, _, true) = coordinator.route("Draw a portrait") else {
+            return XCTFail("Expected the first assistant")
+        }
+        first.beginTask(prompt: "Draw a portrait")
+
+        // A busy assistant keeps a plain request for later and answers a hearing check at once.
+        guard case let .queueOnWorker(queued, prompt, 1) = coordinator.route("Open Notes") else {
+            return XCTFail("Expected the request to wait on the busy assistant")
+        }
+        XCTAssertTrue(queued === first)
+        XCTAssertEqual(prompt, "Open Notes")
+        guard case let .answerOnWorker(answering) = coordinator.route("Can you hear me?") else {
+            return XCTFail("Expected a hearing check to be answered at once")
+        }
+        XCTAssertTrue(answering === first)
+        for request in ["Open Safari", "Open Mail"] { _ = coordinator.route(request) }
+        guard case let .refuse(full) = coordinator.route("Open Maps") else {
+            return XCTFail("Expected a full queue")
+        }
+        XCTAssertEqual(full, "Already 3 requests waiting. Wait or say stop.")
+        XCTAssertEqual(first.queue.map(\.input), ["Open Notes", "Open Safari", "Open Mail"])
+        XCTAssertEqual(coordinator.workers.count, 1)
+
+        // Explicit parallel cues open at most three assistants.
+        guard case let .runOnWorker(second, _, true) = coordinator.route("Meanwhile, check the weather"),
+              case let .runOnWorker(third, _, true) = coordinator.route("In parallel, open Calculator") else {
+            return XCTFail("Expected two more assistants")
+        }
+        second.beginTask(prompt: "check the weather")
+        third.beginTask(prompt: "open Calculator")
+        guard case let .refuse(busy) = coordinator.route("Meanwhile, play music") else {
+            return XCTFail("Expected the limit of three assistants")
+        }
+        XCTAssertEqual(busy, "Three assistants are already working. Wait for one to finish or stop one.")
+        XCTAssertEqual(coordinator.workers.count, 3)
+
+        // At the limit, a finished extra assistant takes the next parallel request.
+        XCTAssertTrue(third.complete(result: Reply(text: "Opened Calculator"), generation: third.generation))
+        guard case let .runOnWorker(reused, music, false) = coordinator.route("Meanwhile, play music") else {
+            return XCTFail("Expected a finished assistant to be reused")
+        }
+        XCTAssertTrue(reused === third)
+        XCTAssertEqual(music, "play music")
+        XCTAssertEqual(coordinator.workers.count, 3)
+    }
 }

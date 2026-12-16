@@ -80,6 +80,10 @@ func markCenters() -> [CGPoint] {
     panels().map { CGPoint(x: $0.midX, y: $0.minY + 14 + 31) }
 }
 
+func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+    hypot(a.x - b.x, a.y - b.y)
+}
+
 func describePanels(_ stage: String) {
     let list = panels().map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }
     print("sweep: panels after \(stage): \(list.joined(separator: " | "))")
@@ -327,16 +331,28 @@ func runTasks() {
     capture("t2-reply")
     check("hovering a reply")
 
-    // Two assistants at once.
+    // Two assistants at once. A finished extra assistant closes by itself a few seconds later,
+    // but never under the pointer: rest on the second one past its delay, then leave it.
+    let before = markCenters().first ?? mark
     command("in parallel can you hear me")
     usleep(1_500_000)
     describePanels("a second assistant")
-    hoverMarks()
-    for center in markCenters() {
-        wander(1, around: CGPoint(x: center.x, y: center.y + 80), radius: 160)
+    let team = markCenters()
+    if team.count > 1,
+       let second = team.max(by: { distance($0, before) < distance($1, before) }),
+       let first = team.min(by: { distance($0, before) < distance($1, before) }) {
+        glide(from: pointer(), to: second, steps: 12)
+        wander(10, around: CGPoint(x: second.x, y: second.y + 30), radius: 40)
+        capture("t3-team")
+        describePanels("ten seconds on the second assistant")
+        check("two assistants")
+        glide(from: pointer(), to: first, steps: 20)
+        wander(6, around: CGPoint(x: first.x, y: first.y + 80), radius: 160)
+        describePanels("leaving the second assistant")
+    } else {
+        print("sweep: no second assistant to rest on")
     }
-    capture("t3-team")
-    check("two assistants")
+    check("the second assistant closing by itself")
 
     // A native task that opens an app while the pointer moves.
     command("Open Calculator")

@@ -32,6 +32,10 @@ tell it to switch apps. it opens a chrome tab, then calculator, and presses 7, 8
 
 https://github.com/user-attachments/assets/65cf0de7-9e23-48e2-8612-95cf951802ec
 
+## parallel assistants
+
+ask while airglide is busy and the request waits its turn on the same assistant. say "meanwhile…" or "in parallel…" to run something alongside in another assistant, up to three at once. a finished extra assistant closes by itself after a few seconds. hover over it to keep it open, or close it sooner with ×.
+
 ## download
 
 [Airglide-Mac.dmg](https://github.com/castor639/airglide/releases/latest/download/Airglide-Mac.dmg) for apple silicon macs on macos 14 or later. the build is ad hoc signed, so macos asks you to approve it the first time: system settings, privacy & security, open anyway.

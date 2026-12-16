@@ -38,6 +38,41 @@ struct Assignment {
     }
 }
 
+enum HearingCheck {
+    /// "Can you hear me?" in the words of a request, after any parallel cue.
+    static func matches(_ prompt: String, parallel: Bool) -> Bool {
+        let check = prompt.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        return ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
+            || (parallel && check == "hear me")
+    }
+}
+
+/// A request that waits on a busy assistant until its current task ends.
+struct QueuedRequest {
+    let input: String
+    let spoken: Bool
+    var sourceRule: Rule?
+    var queuedAt = Date()
+
+    init(input: String, spoken: Bool, sourceRule: Rule? = nil) {
+        self.input = input
+        self.spoken = spoken
+        self.sourceRule = sourceRule
+    }
+
+    /// The first words of the request, for the status line.
+    var preview: String {
+        let words = input.split(whereSeparator: \.isWhitespace)
+        var text = words.prefix(6).joined(separator: " ")
+        if text.count > 40 {
+            text = String(text.prefix(39)) + "…"
+        } else if words.count > 6 {
+            text += "…"
+        }
+        return text
+    }
+}
+
 @MainActor
 final class Worker: Identifiable, ObservableObject {
     let id = UUID()
@@ -57,6 +92,10 @@ final class Worker: Identifiable, ObservableObject {
     var previous: [String] = []
     var editing = false
     var followUps: [String] = []
+    /// Requests that wait for the current task to end, oldest first.
+    @Published private(set) var queue: [QueuedRequest] = []
+    /// The pointer is over this assistant's panel.
+    var hovered = false
     var tools = MacTools()
     var productivity = ProductivityTools()
     var visual = VisualTools()
@@ -202,6 +241,35 @@ final class Worker: Identifiable, ObservableObject {
     func consumeNextCorrection() -> WorkerCorrection? {
         guard !pendingCorrections.isEmpty else { return nil }
         return pendingCorrections.removeFirst()
+    }
+
+    /// At most this many requests wait on one assistant.
+    static let queueLimit = 3
+
+    /// Puts a request behind the current task. False when the queue is already full.
+    func enqueue(_ request: QueuedRequest) -> Bool {
+        guard queue.count < Self.queueLimit else { return false }
+        queue.append(request)
+        return true
+    }
+
+    func dequeue() -> QueuedRequest? {
+        guard !queue.isEmpty else { return nil }
+        return queue.removeFirst()
+    }
+
+    func clearQueue() {
+        if !queue.isEmpty { queue.removeAll() }
+    }
+
+    func dropQueued(where shouldDrop: (QueuedRequest) -> Bool) {
+        if queue.contains(where: shouldDrop) { queue.removeAll(where: shouldDrop) }
+    }
+
+    /// "Next: open Safari", with how many wait when there is more than one.
+    var queueCaption: String? {
+        guard let next = queue.first else { return nil }
+        return queue.count > 1 ? "Next: \(next.preview) · \(queue.count) waiting" : "Next: \(next.preview)"
     }
 
     @discardableResult

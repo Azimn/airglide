@@ -70,6 +70,16 @@ final class Session: ObservableObject {
     private var silence: Task<Void, Never>?
     private var job: Task<Void, Never>?
     private let reviewGate = ReviewGate()
+    /// The clock behind extra assistants that close by themselves, and the wait until a time on it.
+    /// Tests replace both.
+    var closeClock: () -> ContinuousClock.Instant = { ContinuousClock.now }
+    var closeWait: (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) }
+    private var closeTimes: [UUID: ContinuousClock.Instant] = [:]
+    private var closeTasks: [UUID: Task<Void, Never>] = [:]
+    /// The assistant that shows the task list, updated in place for each new list.
+    private var reportID: UUID?
+    /// The assistant whose reply was last sent to be read aloud.
+    private var speakingID: UUID?
 
     init(desktop: Desktop, speech: (any Dictation)? = nil, ruleDefaults: UserDefaults = .standard) {
         self.desktop = desktop
@@ -95,8 +105,14 @@ final class Session: ObservableObject {
     private func refreshRules(_ message: String) {
         rules = ruleStore.rules
         audioTriggers = audioTriggers.filter { id, _ in rules.contains { $0.id == id && $0.enabled } }
+        for worker in workers {
+            worker.dropQueued { request in request.sourceRule.map { !rules.contains($0) } ?? false }
+        }
         for worker in workers where worker.running {
-            if let source = worker.sourceRule, !rules.contains(source) { cancelTask(worker) }
+            if let source = worker.sourceRule, !rules.contains(source) {
+                cancelTask(worker, keepingQueue: true)
+                taskEnded(worker)
+            }
         }
         status = message
         listenForSounds()
@@ -234,6 +250,10 @@ final class Session: ObservableObject {
         for worker in workers { worker.editor.close() }
         team.stopAll(inputLane: inputLane)
         team = WorkerCoordinator()
+        for task in closeTasks.values { task.cancel() }
+        closeTasks = [:]
+        closeTimes = [:]
+        reportID = nil
         updatePanels()
         resolveApproval(false)
         draft = ""
@@ -555,21 +575,21 @@ final class Session: ObservableObject {
         let text = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if ["read that aloud", "read it aloud", "read last reply"].contains(text) {
             guard let reply else { status = "Choose a reply first."; return true }
-            if !narration.speakSelected(reply.text) { openVoice() }
+            if narration.speakSelected(reply.text) { speakingID = selected?.id } else { openVoice() }
             return true
         }
         if let query = TaskListQuery.parse(input), FocusedEdit(input) == nil {
             let snapshot = team.snapshot()
             if query == .fullHistory && !snapshot.historical.isEmpty {
-                runRequest("In parallel, task history", spoken: false, history: snapshot)
+                // One report assistant shows the history too, after its review.
+                if let report = reportWorker {
+                    runRequest("task history", spoken: false, history: snapshot, on: report)
+                } else {
+                    runRequest("In parallel, task history", spoken: false, history: snapshot)
+                }
                 return true
             }
-            let report = team.spawnWorker(select: false)
-            report.title = "Tasks"
-            report.localOnlyReply = true
-            report.result = Reply(text: snapshot.formattedReport(includeHistory: query == .fullHistory))
-            updatePanels()
-            select(report)
+            showTaskList(snapshot.formattedReport(includeHistory: query == .fullHistory))
             return true
         }
         if ["stop", "disconnect", "emergency stop"].contains(text) { stop(); return true }
@@ -622,25 +642,34 @@ final class Session: ObservableObject {
         return true
     }
 
-    private func cancelTask(_ worker: Worker) {
+    /// Stops the assistant's task. A stop also drops what waits on it, unless the caller keeps the queue.
+    private func cancelTask(_ worker: Worker, keepingQueue: Bool = false) {
         annotations.dismiss(workerID: worker.id)
         if pendingWorker === worker { resolveApproval(false) }
         if selected === worker { silenceReply() }
         team.cancelWorker(worker.id, reason: "Stopped by user", inputLane: inputLane)
         worker.progress = "Stopped"
+        if !keepingQueue {
+            worker.clearQueue()
+            scheduleClose(worker)
+        }
         objectWillChange.send()
     }
 
+    /// Runs a request on the selected assistant, or on the one given: a queued request
+    /// on the assistant it waited for, or the task history on the report assistant.
     private func runRequest(_ input: String, spoken: Bool, sourceRule: Rule? = nil,
-                            history: TaskOverviewSnapshot? = nil) {
+                            history: TaskOverviewSnapshot? = nil, on assistant: Worker? = nil, fromQueue: Bool = false) {
         let request = Assignment(input)
         var goal = request.prompt
-        if !request.parallel, let selected, selected.running,
+        let owner = assistant ?? selected
+        if !request.parallel, let owner, owner.running,
            let prefix = goal.range(of: #"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*"#,
                                    options: .regularExpression) {
-            let previousGoal = selected.title
-            cancelTask(selected)
-            selected.previous.append("Interrupted request: " + String(previousGoal.prefix(800)))
+            let previousGoal = owner.title
+            // The correction replaces the task in hand; what waits behind it still runs after.
+            cancelTask(owner, keepingQueue: true)
+            owner.previous.append("Interrupted request: " + String(previousGoal.prefix(800)))
             goal.removeSubrange(prefix)
         }
         let placement = DisplayRequest(goal)
@@ -649,27 +678,29 @@ final class Session: ObservableObject {
             if placement.secondary { status = "What should I open on the other screen?" }
             return
         }
-        if !running { silenceReply() }
-        status = ""
+        // A queued request starting by itself leaves the status and the reply being read alone.
+        if !fromQueue {
+            if !running { silenceReply() }
+            status = ""
+        }
         if prompt.lowercased() == "/demo" { demo(); return }
-        if !request.parallel, let editor = selected, editor.running,
+        if !request.parallel, let editor = owner, editor.running,
            MovieEdit.parse(prompt, last: editor.editor.studio.state.last) == .cancelExport {
             status = editor.editor.studio.cancelExport() ?? "No export in progress."
             return
         }
 
-        if !placement.secondary, !request.parallel, let last = reply, let edit = last.edit(prompt) {
-            _ = annotations.applyLocalEdit(prompt, workerID: current.id)
-            if edit.dismiss == true { dismissReply(current) }
+        if !placement.secondary, !request.parallel, let owner, let last = owner.result, let edit = last.edit(prompt) {
+            _ = annotations.applyLocalEdit(prompt, workerID: owner.id)
+            if edit.dismiss == true { dismissReply(owner) }
             else {
-                current.clearCursor()
-                current.result = last.styled(edit.style ?? ReplyStyle())
+                owner.clearCursor()
+                owner.result = last.styled(edit.style ?? ReplyStyle())
             }
             return
         }
         let check = prompt.lowercased().trimmingCharacters(in: .punctuationCharacters)
-        let hearingCheck = ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
-            || (request.parallel && check == "hear me")
+        let hearingCheck = HearingCheck.matches(prompt, parallel: request.parallel)
         let sideDisplay: Desktop?
         do {
             sideDisplay = placement.secondary
@@ -687,7 +718,7 @@ final class Session: ObservableObject {
         let click = placement.secondary ? nil : NamedClick(prompt)
         let controlQuery = placement.secondary ? nil : TargetQuery(prompt)
         let locate = controlQuery?.intent == .locate && AXIsProcessTrusted()
-        let conversation = request.parallel ? standby : current
+        let conversation = request.parallel ? standby : (owner ?? standby)
         var tool = placement.secondary || click != nil || edit != nil || hearingCheck ? nil
             : ConversationTool(prompt, current: conversation, spoken: spoken)
         if let history { tool = .history(history) }
@@ -718,17 +749,31 @@ final class Session: ObservableObject {
             return
         }
 
-        if movieMode && !request.parallel, let editor = selected, editor.editing && editor.running {
+        if movieMode && !request.parallel, let editor = owner, editor.editing && editor.running {
             editor.followUps.append(prompt)
             return
         }
 
+        // Without a parallel cue a busy assistant answers a hearing check at once
+        // and keeps anything else until its task ends.
+        if !request.parallel, let owner, owner.running {
+            if hearingCheck && !placement.secondary {
+                answerHearingCheck(spoken: spoken)
+            } else if !owner.enqueue(QueuedRequest(input: input, spoken: spoken, sourceRule: sourceRule)) {
+                status = WorkerCoordinator.queueFullMessage
+            }
+            return
+        }
+
         let worker: Worker
-        if !request.parallel, let selected, !selected.running {
-            worker = selected
+        if !request.parallel, let owner {
+            worker = owner
+        } else if let opened = team.parallelWorker(select: false) {
+            worker = opened.worker
+            if opened.spawned { updatePanels() }
         } else {
-            worker = team.spawnWorker(forking: request.parallel ? nil : selected, select: false)
-            updatePanels()
+            status = WorkerCoordinator.assistantsBusyMessage
+            return
         }
         let last = worker.localOnlyReply ? nil : worker.result ?? (placement.secondary && !current.localOnlyReply ? reply : nil)
         worker.localOnlyReply = false
@@ -742,13 +787,19 @@ final class Session: ObservableObject {
                     default:
                         worker?.cancel()
                         self?.status = "The other display changed. Reconnect and retry."
+                        if let worker { self?.taskEnded(worker) }
                     }
                 }
             }
-            if !compact { fold() }
+            if !compact && !fromQueue { fold() }
         }
-        if !compact && worker !== selected { fold() }
-        team.select(worker)
+        if !fromQueue {
+            if !compact && worker !== selected { fold() }
+            team.select(worker)
+        }
+        // A new task keeps the assistant open, and only the task history keeps it the report assistant.
+        cancelClose(worker)
+        if history != nil { reportID = worker.id } else if reportID == worker.id { reportID = nil }
         annotations.dismiss(workerID: worker.id)
         worker.clearCursor()
         let generation = worker.beginTask(prompt: prompt)
@@ -821,6 +872,7 @@ final class Session: ObservableObject {
                                     confirmedChange: "", generation: generation)
                     if step.dismiss == true { worker.result = nil }
                     objectWillChange.send()
+                    taskEnded(worker)
                 default:
                     finish(worker, step: step, last: last)
                 }
@@ -831,8 +883,24 @@ final class Session: ObservableObject {
                     if worker.draft.isEmpty { worker.draft = prompt }
                 }
                 objectWillChange.send()
+                taskEnded(worker)
             }
         }
+    }
+
+    /// Answers "can you hear me" at once while the assistant works on something else.
+    private func answerHearingCheck(spoken: Bool) {
+        let message = spoken ? "Yes, I can hear you" : "I can read your message"
+        status = message
+        narration.speakReply(message)
+    }
+
+    /// Starts what waits on an assistant once its task has ended, or else lets it close by itself.
+    private func taskEnded(_ worker: Worker) {
+        while !worker.running, workers.contains(where: { $0 === worker }), let next = worker.dequeue() {
+            runRequest(next.input, spoken: next.spoken, sourceRule: next.sourceRule, on: worker, fromQueue: true)
+        }
+        if !worker.running { scheduleClose(worker) }
     }
 
     private func performTool(_ tool: ConversationTool, worker: Worker, display: Desktop, config: Settings) async throws -> Action {
@@ -882,6 +950,8 @@ final class Session: ObservableObject {
     }
 
     func remove(_ worker: Worker) {
+        cancelClose(worker)
+        if reportID == worker.id { reportID = nil }
         annotations.dismiss(workerID: worker.id)
         worker.editor.close()
         if selected === worker {
@@ -897,6 +967,116 @@ final class Session: ObservableObject {
         objectWillChange.send()
     }
 
+    /// The assistant showing the task list, while it has no other task.
+    private var reportWorker: Worker? {
+        guard let reportID, let worker = team.worker(id: reportID), !worker.running else { return nil }
+        return worker
+    }
+
+    /// Shows the task list in one report assistant: the one already showing it, or another
+    /// assistant opened under the same limit as parallel requests.
+    private func showTaskList(_ text: String) {
+        guard let report = reportWorker ?? team.parallelWorker(select: false)?.worker else {
+            status = WorkerCoordinator.assistantsBusyMessage
+            return
+        }
+        reportID = report.id
+        annotations.dismiss(workerID: report.id)
+        report.clearCursor()
+        report.title = "Tasks"
+        report.progress = ""
+        report.error = nil
+        report.localOnlyReply = true
+        report.result = Reply(text: text)
+        updatePanels()
+        select(report)
+        scheduleClose(report)
+    }
+
+    // MARK: Extra assistants close by themselves
+
+    /// How long a finished extra assistant stays open: longer for a longer reply,
+    /// and at least 12 seconds after a failed or stopped task.
+    static func closeDelay(characters: Int, failed: Bool) -> Duration {
+        let seconds = min(30, max(8, 5 + 0.05 * Double(characters)))
+        return .seconds(failed ? max(12, seconds) : seconds)
+    }
+
+    /// How long a panel stays after the pointer leaves it, or between checks while something keeps it open.
+    static let closeGrace: Duration = .seconds(3)
+
+    /// True for a finished assistant other than the first, with nothing waiting on it.
+    private func closesItself(_ worker: Worker) -> Bool {
+        workers.count > 1 && workers.first !== worker && workers.contains(where: { $0 === worker })
+            && !worker.running && !worker.status.isActive && worker.queue.isEmpty
+    }
+
+    /// True while the panel is still in use: under the pointer, reading its reply aloud,
+    /// waiting for a review, or holding a draft in the open command field.
+    private func keepsOpen(_ worker: Worker) -> Bool {
+        if worker.hovered || pendingWorker === worker { return true }
+        if speakingID == worker.id && (speaking || synthesizing) { return true }
+        return selected === worker && !compact && !worker.draft.isEmpty
+    }
+
+    private func scheduleClose(_ worker: Worker) {
+        guard closesItself(worker) else {
+            cancelClose(worker)
+            return
+        }
+        let failed = worker.error != nil || worker.status == .failed || worker.status == .cancelled
+        let text = worker.error ?? worker.result?.text ?? ""
+        closeTimes[worker.id] = closeClock() + Self.closeDelay(characters: text.count, failed: failed)
+        armClose(worker)
+    }
+
+    private func armClose(_ worker: Worker) {
+        closeTasks.removeValue(forKey: worker.id)?.cancel()
+        guard let due = closeTimes[worker.id] else { return }
+        let wait = closeWait
+        closeTasks[worker.id] = Task { [weak self, weak worker] in
+            do { try await wait(due) } catch { return }
+            guard !Task.isCancelled, let self, let worker else { return }
+            self.closeIfDue(worker)
+        }
+    }
+
+    private func closeIfDue(_ worker: Worker) {
+        closeTasks[worker.id] = nil
+        guard let due = closeTimes[worker.id], closesItself(worker) else {
+            cancelClose(worker)
+            return
+        }
+        let now = closeClock()
+        if now < due {
+            armClose(worker)
+        } else if keepsOpen(worker) {
+            closeTimes[worker.id] = now + Self.closeGrace
+            armClose(worker)
+        } else {
+            remove(worker)
+        }
+    }
+
+    private func cancelClose(_ worker: Worker) {
+        closeTasks.removeValue(forKey: worker.id)?.cancel()
+        closeTimes[worker.id] = nil
+    }
+
+    /// The pointer moved onto or off an assistant's panel. Once it leaves,
+    /// a finished extra assistant stays at least a few more seconds.
+    func hover(_ worker: Worker, _ hovering: Bool) {
+        worker.hovered = hovering
+        guard !hovering, let due = closeTimes[worker.id] else { return }
+        closeTimes[worker.id] = max(due, closeClock() + Self.closeGrace)
+        armClose(worker)
+    }
+
+    /// A click on an assistant's mark keeps it open until its next task ends.
+    func keepOpen(_ worker: Worker) {
+        cancelClose(worker)
+    }
+
     private func finish(_ worker: Worker, step: Action, last: Reply?) {
         let text = step.message ?? step.label
         if step.dismiss == true {
@@ -907,6 +1087,7 @@ final class Session: ObservableObject {
             let answer = Reply(text: text.isEmpty ? "Done" : text)
             worker.result = answer.styled(step.style ?? ReplyStyle())
             if selected === worker && !step.needsInput {
+                speakingID = worker.id
                 if CommentReadAloudRequest.parse(worker.title)?.speakAloud == true {
                     if !narration.speakSelected(answer.text, source: .commentSummary) { openVoice() }
                 } else {
@@ -919,6 +1100,7 @@ final class Session: ObservableObject {
         worker.previous = Array((worker.previous + [String(worker.title.prefix(800)), String(answer.prefix(800))]).suffix(6))
         if selected === worker { status = "" }
         objectWillChange.send()
+        taskEnded(worker)
     }
 
     private func openApp(_ target: AppTarget, worker: Worker, display: Desktop) async throws -> Action {

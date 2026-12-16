@@ -125,6 +125,7 @@ struct StatusPresentation: Equatable, Sendable {
         workerRunning: Bool,
         workerCancelled: Bool = false,
         workerError: String?,
+        workerQueue: String? = nil,
         sessionStatus: String,
         selected: Bool,
         team: Bool,
@@ -183,7 +184,8 @@ struct StatusPresentation: Equatable, Sendable {
             caption = trimmedStatus
             state = inferState(from: trimmedStatus, busy: busy, listening: listening, speaking: speaking)
         } else if workerRunning {
-            caption = taskCaption ?? "Working"
+            // Requests waiting their turn show on a second line.
+            caption = [taskCaption ?? "Working", workerQueue].compactMap { $0 }.joined(separator: "\n")
             state = .working
         } else if showCancellation {
             caption = taskCaption ?? trimmedProgress

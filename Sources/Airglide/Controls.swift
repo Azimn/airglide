@@ -67,6 +67,7 @@ struct Controls: View {
             workerRunning: worker.running,
             workerCancelled: worker.status == .cancelled,
             workerError: worker.error,
+            workerQueue: worker.queueCaption,
             sessionStatus: session.status,
             selected: selected,
             team: team,
@@ -126,6 +127,7 @@ struct Controls: View {
         VStack(spacing: 4) {
             Button {
                 guard !isDragging else { return }
+                session.keepOpen(worker)
                 if folded {
                     session.select(worker)
                     session.expand()
@@ -283,6 +285,8 @@ struct Controls: View {
             .allowsHitTesting(!folded)
             .animation(reduce ? .linear(duration: 0.1) : .smooth(duration: 0.19), value: folded)
         }
+        // A finished extra assistant never closes by itself under the pointer.
+        .onHover { hovering in session.hover(worker, hovering) }
     }
 
     private var field: some View {

@@ -5,104 +5,15 @@ namespace Airglide;
 
 // The Windows half of desktop input and observation: SendInput, window lookups and screen capture.
 
-/// Reads the pointer and the time of the last key or button press that came from a real device.
-/// Low-level hooks tell hardware input from the input Airglide and other programs inject.
-sealed class LiveHumanInputProbe : HumanInputProbe
-{
-    public CGPoint? CurrentPointerLocation() => GetCursorPos(out var point) ? new CGPoint(point.X, point.Y) : null;
-
-    public double? SecondsSinceLastHardwareInput()
-    {
-        Start();
-        long stamp = Interlocked.Read(ref lastHardware);
-        return stamp == 0 ? null : Stopwatch.GetElapsedTime(stamp).TotalSeconds;
-    }
-
-    static long lastHardware;
-    static int hardwareEvents, injectedEvents, started;
-    static readonly ManualResetEventSlim ready = new();
-    static Hook? keyboardHook, mouseHook;
-    static nint keyboardHandle, mouseHandle;
-
-    /// Counts of key and button events seen so far, for the built-in checks.
-    internal static (int Hardware, int Injected) Seen => (Volatile.Read(ref hardwareEvents), Volatile.Read(ref injectedEvents));
-    internal static bool Listening => keyboardHandle != 0 && mouseHandle != 0;
-
-    /// Installs the hooks once, on a thread of their own so a busy interface never delays the mouse.
-    internal static void Start()
-    {
-        if (Interlocked.Exchange(ref started, 1) == 0)
-            new Thread(Listen) { IsBackground = true, Name = "Airglide input probe" }.Start();
-        ready.Wait(1000);
-    }
-
-    static void Listen()
-    {
-        keyboardHook = OnKeyboard;
-        mouseHook = OnMouse;
-        nint module = GetModuleHandleW(null);
-        keyboardHandle = SetWindowsHookExW(13, keyboardHook, module, 0);
-        mouseHandle = SetWindowsHookExW(14, mouseHook, module, 0);
-        ready.Set();
-        while (GetMessageW(out _, 0, 0, 0) > 0) { }
-    }
-
-    static void Note(bool injected, bool own)
-    {
-        if (injected) { Interlocked.Increment(ref injectedEvents); return; }
-        // Input given to Airglide itself, such as approving a step, is not taking the desktop back.
-        if (own) return;
-        Interlocked.Increment(ref hardwareEvents);
-        Interlocked.Exchange(ref lastHardware, Stopwatch.GetTimestamp());
-    }
-
-    static nint OnKeyboard(int code, nint message, nint data)
-    {
-        if (code >= 0 && message is 0x100 or 0x104)
-        {
-            int flags = Marshal.ReadInt32(data, 8);
-            GetWindowThreadProcessId(GetForegroundWindow(), out int pid);
-            Note((flags & 0x10) != 0, pid == Environment.ProcessId);
-        }
-        return CallNextHookEx(0, code, message, data);
-    }
-
-    static nint OnMouse(int code, nint message, nint data)
-    {
-        if (code >= 0 && message is 0x201 or 0x204 or 0x207 or 0x20B or 0x20A or 0x20E)
-        {
-            var point = new Drawing.Point(Marshal.ReadInt32(data, 0), Marshal.ReadInt32(data, 4));
-            int flags = Marshal.ReadInt32(data, 12);
-            GetWindowThreadProcessId(WindowFromPoint(point), out int pid);
-            Note((flags & 1) != 0, pid == Environment.ProcessId);
-        }
-        return CallNextHookEx(0, code, message, data);
-    }
-
-    delegate nint Hook(int code, nint message, nint data);
-    [StructLayout(LayoutKind.Sequential)] struct Message { public nint Window; public uint Id; public nint W, L; public uint Time; public Drawing.Point Point; public uint Extra; }
-    [DllImport("user32")] static extern bool GetCursorPos(out Drawing.Point point);
-    [DllImport("user32")] static extern nint SetWindowsHookExW(int kind, Hook hook, nint module, uint thread);
-    [DllImport("user32")] static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
-    [DllImport("user32")] static extern int GetMessageW(out Message message, nint window, uint first, uint last);
-    [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern nint GetModuleHandleW(string? name);
-    [DllImport("user32")] static extern nint GetForegroundWindow();
-    [DllImport("user32")] static extern nint WindowFromPoint(Drawing.Point point);
-    [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
-}
-
 /// Sends input with SendInput and observes the desktop with Win32 window queries and screen copies.
-/// A display is identified by its monitor handle and measured in the pixels Windows reports to Airglide.
+/// A display carries the same identifier as in the display topology and is measured in the pixels Windows reports to Airglide.
 sealed class LiveDesktopDriver : DesktopDriver
 {
     static UserIssue Blocked => new("Windows blocked this input.");
 
-    /// The identifier of the display that shows most of a rectangle, or zero when none does.
-    public static uint DisplayID(Drawing.Rectangle screen)
-    {
-        var rect = new Edges { L = screen.Left, T = screen.Top, R = screen.Right, B = screen.Bottom };
-        return unchecked((uint)MonitorFromRect(ref rect, 0));
-    }
+    /// The identifier of the display with exactly these bounds, or zero when none has them.
+    public static uint DisplayID(Drawing.Rectangle screen) =>
+        Forms.Screen.AllScreens.FirstOrDefault(s => s.Bounds == screen) is { } match ? SystemDisplays.Id(match.DeviceName) : 0;
 
     // Input reaches the desktop only while the person's own desktop is showing, and only for
     // windows that do not run with more rights than Airglide.
@@ -120,9 +31,8 @@ sealed class LiveDesktopDriver : DesktopDriver
 
     public CGRect DisplayBounds(uint id)
     {
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (id == 0 || !GetMonitorInfoW((nint)id, ref info)) return CGRect.Null;
-        return new(info.Monitor.L, info.Monitor.T, info.Monitor.R - info.Monitor.L, info.Monitor.B - info.Monitor.T);
+        var screen = id == 0 ? null : Forms.Screen.AllScreens.FirstOrDefault(s => SystemDisplays.Id(s.DeviceName) == id);
+        return screen == null ? CGRect.Null : SystemDisplays.Area(screen.Bounds);
     }
 
     public int? FrontmostPID()
@@ -231,12 +141,7 @@ sealed class LiveDesktopDriver : DesktopDriver
         finally { small.UnlockBits(data); }
     }
 
-    public void PostMouseMove(CGPoint point)
-    {
-        Place(point);
-        // A move of no distance puts the new position into the input stream for the window under it.
-        Send(Mouse(0x0001));
-    }
+    public void PostMouseMove(CGPoint point) => Place(point);
 
     public void PostMouseClick(CGPoint point, PointerButton button, int clicks, KeyModifiers modifiers)
     {
@@ -258,16 +163,14 @@ sealed class LiveDesktopDriver : DesktopDriver
         Send(Modifiers(modifiers, false).Append(Mouse(Down(button))).ToArray());
     }
 
-    public void PostMouseDrag(CGPoint point, PointerButton button)
-    {
-        Place(point);
-        Send(Mouse(0x0001));
-    }
+    public void PostMouseDrag(CGPoint point, PointerButton button) => Place(point);
 
     public void PostMouseUp(CGPoint point, PointerButton button, KeyModifiers modifiers)
     {
         // Release even when the pointer cannot be placed, so no button stays held.
-        bool placed = SetCursorPos(Pixel(point).X, Pixel(point).Y);
+        bool placed = true;
+        try { Place(point); }
+        catch (UserIssue) { placed = false; }
         Send(Modifiers(modifiers, true).Prepend(Mouse(Down(button) << 1)).ToArray());
         if (!placed) throw Blocked;
     }
@@ -319,9 +222,21 @@ sealed class LiveDesktopDriver : DesktopDriver
 
     static Drawing.Point Pixel(CGPoint point) => new((int)Math.Floor(point.X), (int)Math.Floor(point.Y));
 
+    // Moves the pointer with a tagged event in the input stream, so the window under it sees the move
+    // and the watchers know it was Airglide. The position is then read back and must be exact.
     static void Place(CGPoint point)
     {
         var pixel = Pixel(point);
+        int left = GetSystemMetrics(76), top = GetSystemMetrics(77), width = GetSystemMetrics(78), height = GetSystemMetrics(79);
+        if (width > 0 && height > 0)
+        {
+            var move = Mouse(0x0001 | 0x4000 | 0x8000);
+            move.Mouse.X = (int)Math.Ceiling((pixel.X - left) * 65536.0 / width);
+            move.Mouse.Y = (int)Math.Ceiling((pixel.Y - top) * 65536.0 / height);
+            Send(move);
+            if (GetCursorPos(out var reached) && reached == pixel) return;
+        }
+        // Where Windows scales coordinates for this process the event can land a pixel off.
         if (!SetCursorPos(pixel.X, pixel.Y) || !GetCursorPos(out var actual) || actual != pixel) throw Blocked;
     }
 
@@ -398,8 +313,9 @@ sealed class LiveDesktopDriver : DesktopDriver
         finally { CloseHandle(process); }
     }
 
-    /// Marks the events Airglide sends, so they can be told apart from other injected input.
-    internal static readonly nint Signature = 0x41474C44;
+    // Every event Airglide sends carries its tag, so the watchers for the person's input and for
+    // the double Escape never take Airglide's own keys and clicks for the person's.
+    static readonly nint Signature = unchecked((nint)HumanInput.OwnInputTag);
 
     [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int X, Y, Data, Flags, Time; public nint Extra; }
     [StructLayout(LayoutKind.Sequential)] struct KeyInput { public ushort Code, Scan; public int Flags, Time; public nint Extra; }
@@ -411,12 +327,12 @@ sealed class LiveDesktopDriver : DesktopDriver
         [FieldOffset(8)] public KeyInput Key;
     }
     [StructLayout(LayoutKind.Sequential)] struct Edges { public int L, T, R, B; }
-    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Edges Monitor, Work; public int Flags; }
     [StructLayout(LayoutKind.Sequential)] struct GuiThread { public int Size, Flags; public nint Active, Focus, Capture, Menu, Move, Caret; public Edges Rect; }
     delegate bool Visit(nint window, nint arg);
     [DllImport("user32")] static extern int SendInput(int count, Input[] events, int size);
     [DllImport("user32")] static extern uint MapVirtualKeyW(uint code, uint kind);
     [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32")] static extern int GetSystemMetrics(int index);
     [DllImport("user32")] static extern bool GetCursorPos(out Drawing.Point point);
     [DllImport("user32")] static extern nint GetForegroundWindow();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
@@ -426,8 +342,6 @@ sealed class LiveDesktopDriver : DesktopDriver
     [DllImport("user32")] static extern bool IsWindowVisible(nint window);
     [DllImport("user32")] static extern bool IsIconic(nint window);
     [DllImport("user32")] static extern bool GetWindowRect(nint window, out Edges rect);
-    [DllImport("user32")] static extern nint MonitorFromRect(ref Edges rect, int flags);
-    [DllImport("user32")] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThread info);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, StringBuilder name, int capacity);
     [DllImport("user32")] static extern nint GetWindowLongPtrW(nint window, int index);
@@ -444,13 +358,9 @@ sealed class LiveDesktopDriver : DesktopDriver
 
 static class ActionExecutionSetup
 {
-    // Core asks for the live driver and probe through these, so it never names a Windows type.
+    // Core asks for the live driver through this, so it never names a Windows type.
     [System.Runtime.CompilerServices.ModuleInitializer]
-    internal static void Install()
-    {
-        Desktop.LiveDriver = () => new LiveDesktopDriver();
-        HumanTakeoverMonitor.LiveProbe = () => new LiveHumanInputProbe();
-    }
+    internal static void Install() => Desktop.LiveDriver = () => new LiveDesktopDriver();
 }
 
 #if DEBUG
@@ -491,7 +401,7 @@ static class ActionExecutionChecks
         var screen = Forms.Screen.PrimaryScreen!.Bounds;
         uint id = LiveDesktopDriver.DisplayID(screen);
         var bounds = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
-        Checks.Check(id != 0 && driver.DisplayBounds(id) == bounds && driver.DisplayBounds(0).IsNull,
+        Checks.Check(id != 0 && id == SystemDisplays.Host(screen).Id && driver.DisplayBounds(id) == bounds && driver.DisplayBounds(0).IsNull,
             "A display is found again by its identifier and bounds");
         var desktop = new Desktop { Screen = screen };
         Checks.Check(desktop.Id == id && desktop.Bounds == bounds && desktop.Fork().Bounds == bounds &&
@@ -590,9 +500,9 @@ static class ActionExecutionChecks
             var driver = new LiveDesktopDriver();
             if (!await Until(() => driver.FrontmostPID() == self, 2000)) { Skip("Windows did not bring the fixture forward"); return; }
             await Task.Delay(300);
-            LiveHumanInputProbe.Start();
-            var probe = new LiveHumanInputProbe();
-            var seen = LiveHumanInputProbe.Seen;
+            bool watching = HumanInput.Start();
+            var probe = LiveHumanInputProbe.Shared;
+            long human = HumanInput.HumanEvents, own = HumanInput.OwnEvents;
 
             var target = Center(button);
             driver.PostMouseMove(target);
@@ -644,12 +554,14 @@ static class ActionExecutionChecks
             if (!await Until(() => ups == 1, 2000)) throw new Exception($"A drag arrived as {downs} presses, {drags} moves, {ups} releases");
             Checks.Check(downs == 1 && drags >= 2 && GetAsyncKeyState(0x01) >= 0, "A drag presses, moves and releases the button");
 
-            var after = LiveHumanInputProbe.Seen;
-            Checks.Check(LiveHumanInputProbe.Listening && after.Injected > seen.Injected, "The input probe sees the events Airglide sends");
-            if (after.Hardware == seen.Hardware)
+            if (!watching || !HumanInput.Running) Skip("This session does not allow watching the mouse and keyboard");
+            else if (HumanInput.HumanEvents != human) Skip("Someone used the keyboard or mouse during the check");
+            else
+            {
+                Checks.Check(HumanInput.OwnEvents >= own + 15, "Every key, click, wheel turn and move Airglide sent carried its tag");
                 Checks.Check(probe.SecondsSinceLastHardwareInput() is not double age || age > 0.12,
                     "Input that Airglide sends is not taken for the person’s");
-            else Skip("Someone used the keyboard or mouse during the check");
+            }
 
             var monitor = new HumanTakeoverMonitor(probe);
             monitor.ResumeAssistantControl();

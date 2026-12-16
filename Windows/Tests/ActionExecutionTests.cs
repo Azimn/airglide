@@ -17,6 +17,7 @@ file sealed class ManualClock
     public Action<int>? OnSleep;
 
     public TimeSpan Now() => Current;
+    public DateTimeOffset Wall() => DateTimeOffset.UnixEpoch + Current;
 
     public Task Sleep(TimeSpan duration, CancellationToken token)
     {
@@ -336,7 +337,7 @@ public class ActionExecutionTests
     {
         var probe = new MockHumanInputProbe();
         var clock = new ManualClock();
-        var monitor = new HumanTakeoverMonitor(probe, 16, Ms(45), Ms(500), clock.Now);
+        var monitor = new HumanTakeoverMonitor(probe, 16, Ms(45), Ms(500), clock.Wall);
 
         // The pointer Airglide moved does not count as the person moving it.
         monitor.RecordSyntheticPointer(new(200, 200));
@@ -610,7 +611,7 @@ public class ActionExecutionTests
         var driver = new MockDesktopDriver();
         var probe = new MockHumanInputProbe();
         var clock = new ManualClock();
-        var monitor = new HumanTakeoverMonitor(probe, now: clock.Now);
+        var monitor = new HumanTakeoverMonitor(probe, now: clock.Wall);
         var desktop = driver.MakeDesktop(clock);
 
         var baseFrame = BlankFrame(40);
@@ -668,7 +669,7 @@ public class ActionExecutionTests
         var driver = new MockDesktopDriver();
         var probe = new MockHumanInputProbe { Pointer = new CGPoint(640, 400) };
         var clock = new ManualClock();
-        var monitor = new HumanTakeoverMonitor(probe, now: clock.Now);
+        var monitor = new HumanTakeoverMonitor(probe, now: clock.Wall);
         var desktop = driver.MakeDesktop(clock);
         var baseFrame = BlankFrame(40);
         driver.Frames = new() { baseFrame };

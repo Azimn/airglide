@@ -344,11 +344,6 @@ static class SessionDesktopChecks
     [DllImport("user32")] static extern bool ShowWindow(nint window,int command);
     [DllImport("user32")] static extern bool MoveWindow(nint window,int x,int y,int width,int height,bool repaint);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32")] static extern nint WindowFromPoint(System.Drawing.Point point);
-    [DllImport("user32")] static extern nint GetAncestor(nint window, uint flags);
-    [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder name, int length);
-    [DllImport("user32")] static extern nint GetForegroundWindow();
-    [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     const int WM_SETTEXT = 0x000C, EM_SETSEL = 0x00B1;
 
     static HashSet<int> Notepads() => Process.GetProcessesByName("notepad").Select(app => app.Id).ToHashSet();
@@ -501,39 +496,6 @@ static class SessionDesktopChecks
         }
     }
 
-    // Every element whose name mentions a tab, read straight from UI Automation with no filter.
-    static string RawTabs(nint window)
-    {
-        var found = new List<string>();
-        int read = 0;
-        try
-        {
-            var walker = System.Windows.Automation.TreeWalker.ControlViewWalker;
-            var queue = new Queue<System.Windows.Automation.AutomationElement>();
-            queue.Enqueue(System.Windows.Automation.AutomationElement.FromHandle(window));
-            while (queue.Count > 0 && read < 3000)
-            {
-                var node = queue.Dequeue();
-                read++;
-                var info = node.Current;
-                if (info.Name.Contains("tab",StringComparison.OrdinalIgnoreCase) && found.Count < 12)
-                {
-                    var r = info.BoundingRectangle;
-                    nint at = WindowFromPoint(new System.Drawing.Point((int)(r.X + r.Width / 2),(int)(r.Y + r.Height / 2)));
-                    nint top = GetAncestor(at,2);
-                    GetWindowThreadProcessId(top,out int owner);
-                    var name = new StringBuilder(64);
-                    GetClassName(top,name,64);
-                    found.Add($"{info.ControlType.ProgrammaticName} '{info.Name}' {r} off={info.IsOffscreen} hit={top}/{owner}/{name}");
-                }
-                for (var child = walker.GetFirstChild(node); child != null; child = walker.GetNextSibling(child))
-                    queue.Enqueue(child);
-            }
-        }
-        catch (Exception e) { found.Add(e.GetType().Name + ": " + e.Message); }
-        return $"{read} read: " + string.Join("; ",found);
-    }
-
     [Check]
     static async Task EdgesNewTabButtonIsPressedOnce()
     {
@@ -571,25 +533,8 @@ static class SessionDesktopChecks
             var session = bar.Session;
             session.Submit("Click New tab in Microsoft Edge");
             await Done(session);
-            string seen = "";
-            if (session.Pending == null)
-            {
-                // What the window offers, so a failure says what was there instead.
-                string Seen(List<NativeControl> all) =>
-                    string.Join(", ",all.Where(control => control.Name.Contains("tab",StringComparison.OrdinalIgnoreCase))
-                        .Select(control => $"{control.Role} '{control.Name}' {control.Frame}")) + $" of {all.Count}";
-                nint front = GetForegroundWindow();
-                GetWindowThreadProcessId(front,out int frontPid);
-                seen = $"front {front}/{frontPid} edge {window}/{app.Id} · " +
-                    Seen(await NativeControl.Scan(app.Id,bar.Display.DisplayBounds,null,window));
-                SetForegroundWindow(window);
-                await Task.Delay(3000);
-                seen += " · later " + Seen(await NativeControl.Scan(app.Id,bar.Display.DisplayBounds,null,window));
-                var snapshot = await NativeControl.CaptureSnapshot(bar.Display.DisplayBounds,app.Id,window);
-                seen += " · snapshot " + Seen(snapshot.Controls);
-                seen += " · raw " + RawTabs(window);
-                seen += " · explain " + NativeControl.Explain(app.Id,window,bar.Display.DisplayBounds,"New Tab");
-            }
+            // What each test said about the button, so a failure says why.
+            string seen = session.Pending == null ? NativeControl.Explain(app.Id,window,bar.Display.DisplayBounds,"New Tab") : "";
             Checks.Check(session.Pending != null,
                 "The New tab button in Microsoft Edge is one control to press (" + session.Status + " · " + seen + ")");
             if (session.Pending == null) return;

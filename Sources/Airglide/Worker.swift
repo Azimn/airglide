@@ -272,6 +272,36 @@ final class Worker: Identifiable, ObservableObject {
         return queue.count > 1 ? "Next: \(next.preview) · \(queue.count) waiting" : "Next: \(next.preview)"
     }
 
+    /// Readies a finished assistant for an unrelated request, as a new one forked from `source` would start:
+    /// it closes what it had open and takes copies of the source's conversation and tools, or fresh ones
+    /// without a source. Its history stays, so the task list still shows what it did. The next task sets
+    /// its title and status.
+    func startOver(forking source: Worker?, focusMode: FocusMode) {
+        clearCursor()
+        editor.close()
+        side?.close()
+        side = nil
+        self.focusMode = focusMode
+        tools = source?.tools.fork() ?? MacTools()
+        visual = source?.visual.fork() ?? VisualTools()
+        productivity = source?.productivity.fork() ?? ProductivityTools()
+        translation = source?.translation ?? LiveTranslationState()
+        plan = source?.plan.forked() ?? PlanContext()
+        previous = source?.previous ?? []
+        recap = RecapDeck()
+        draft = ""
+        result = nil
+        localOnlyReply = false
+        correctionTarget = nil
+        sourceRule = nil
+        editing = false
+        followUps.removeAll()
+        pendingCorrections.removeAll()
+        lastConfirmedChange = nil
+        lastConfirmedAt = nil
+        focusObservations.removeAll()
+    }
+
     @discardableResult
     func redirect(prompt: String, target: CorrectionTarget? = nil, at now: Date = Date()) -> UInt64 {
         clearCursor()

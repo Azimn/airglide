@@ -332,8 +332,8 @@ func runTasks() {
     check("hovering a reply")
 
     // Two assistants at once. A finished extra assistant closes by itself a few seconds later,
-    // but never under the pointer: skim both marks within its delay, rest on the second one
-    // past the delay, then leave it.
+    // but never under the pointer: skim both marks and the second panel, rest on the second
+    // one past the delay, then leave it.
     let before = markCenters().first ?? mark
     command("in parallel can you hear me")
     usleep(1_500_000)
@@ -344,6 +344,12 @@ func runTasks() {
        let second = team.max(by: { distance($0, before) < distance($1, before) }),
        let first = team.min(by: { distance($0, before) < distance($1, before) }) {
         glide(from: pointer(), to: second, steps: 12)
+        // Skim the whole second panel, its reply included, without leaving it.
+        let near = { (rect: CGRect) in distance(CGPoint(x: rect.midX, y: rect.minY + 14 + 31), second) }
+        if let panel = panels().min(by: { near($0) < near($1) }) {
+            let radius = max(20, min(panel.width / 2, panel.height / 2 / 0.6) - 12)
+            wander(3, around: CGPoint(x: panel.midX, y: panel.midY), radius: radius)
+        }
         wander(10, around: CGPoint(x: second.x, y: second.y + 30), radius: 40)
         capture("t3-team")
         describePanels("ten seconds on the second assistant")

@@ -776,7 +776,7 @@ final class Session: ObservableObject {
         let worker: Worker
         if !request.parallel, let owner {
             worker = owner
-        } else if let opened = team.parallelWorker(select: false) {
+        } else if let opened = parallelAssistant() {
             worker = opened.worker
             if opened.spawned { updatePanels() }
         } else {
@@ -986,6 +986,12 @@ final class Session: ObservableObject {
         objectWillChange.send()
     }
 
+    /// An assistant for a parallel request or the task list: a new one below the limit of three,
+    /// otherwise a finished extra one, preferably one the user is not reading or typing into.
+    private func parallelAssistant() -> (worker: Worker, spawned: Bool)? {
+        team.parallelWorker(select: false, inUse: { self.keepsOpen($0) })
+    }
+
     /// The assistant showing the task list, while it has no other task.
     private var reportWorker: Worker? {
         guard let reportID, let worker = team.worker(id: reportID), !worker.running else { return nil }
@@ -996,7 +1002,7 @@ final class Session: ObservableObject {
     /// assistant opened under the same limit as parallel requests. With three assistants
     /// at work, the list shows in the status instead.
     private func showTaskList(_ text: String) {
-        guard let report = reportWorker ?? team.parallelWorker(select: false)?.worker else {
+        guard let report = reportWorker ?? parallelAssistant()?.worker else {
             status = text
             return
         }
@@ -1029,18 +1035,21 @@ final class Session: ObservableObject {
     static let closeGrace: Duration = .seconds(3)
 
     /// True for a finished assistant other than the first, with nothing waiting on it.
+    /// The last one left is always the first, so it never closes by itself either.
     private func closesItself(_ worker: Worker) -> Bool {
-        workers.count > 1 && workers.first !== worker && workers.contains(where: { $0 === worker })
+        workers.first !== worker && workers.contains(where: { $0 === worker })
             && !worker.running && !worker.status.isActive && worker.queue.isEmpty
     }
 
     /// True while the panel is still in use: under the pointer, reading its reply aloud,
     /// waiting for a review, or selected with the command field open.
     private func keepsOpen(_ worker: Worker) -> Bool {
-        if worker.hovered {
-            // A panel that hides or moves away under the pointer gets no hover end.
-            // When the pointer is no longer over it, it counts as just left.
-            if pointerOver(worker) == false { worker.hovered = false }
+        // The pointer itself decides while the panel is on screen: a panel that appears or moves
+        // under a resting pointer gets no hover start, and one that hides or moves away gets no
+        // hover end. When the pointer is no longer over it, it counts as just left.
+        let over = pointerOver(worker)
+        if worker.hovered || over == true {
+            worker.hovered = over ?? true
             return true
         }
         if pendingWorker === worker { return true }

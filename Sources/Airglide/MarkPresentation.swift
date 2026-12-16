@@ -188,13 +188,13 @@ struct StatusPresentation: Equatable, Sendable {
 
         let caption: String
         let state: MarkState
-        var queue: String? = nil
+        // What waits shows while the assistant runs, under its task or under a status such as a hearing check.
+        let queue = workerRunning ? workerQueue : nil
         if selected && !trimmedStatus.isEmpty {
             caption = trimmedStatus
             state = inferState(from: trimmedStatus, busy: busy, listening: listening, speaking: speaking)
         } else if workerRunning {
             caption = taskCaption ?? "Working"
-            queue = workerQueue
             state = .working
         } else if showCancellation {
             caption = taskCaption ?? trimmedProgress

@@ -376,18 +376,19 @@ final class WorkerCoordinator: ObservableObject {
     }
 
     /// An assistant for a request with an explicit parallel cue: a new one while fewer than three
-    /// are open, otherwise the oldest finished extra one with nothing waiting. Nil when none is free.
-    func parallelWorker(forking source: Worker? = nil, select: Bool = true) -> (worker: Worker, spawned: Bool)? {
+    /// are open, otherwise the oldest finished extra one with nothing waiting, preferring one that
+    /// is not in use. Nil when none is free.
+    func parallelWorker(forking source: Worker? = nil, select: Bool = true,
+                        inUse: (Worker) -> Bool = { _ in false }) -> (worker: Worker, spawned: Bool)? {
         if workers.count < Self.assistantLimit {
             return (worker: spawnWorker(forking: source, select: select), spawned: true)
         }
-        guard let idle = workers.dropFirst().first(where: { !Self.isBusy($0) && $0.queue.isEmpty }) else {
+        let free = workers.dropFirst().filter { !Self.isBusy($0) && $0.queue.isEmpty }
+        guard let idle = free.first(where: { !inUse($0) }) ?? free.first else {
             return nil
         }
-        // Like a new assistant, a reused one starts without its earlier conversation, reply and target.
-        idle.previous = source?.previous ?? []
-        idle.result = nil
-        idle.correctionTarget = nil
+        // A reused assistant starts with the same state as a new one forked from the same source.
+        idle.startOver(forking: source, focusMode: focusMode)
         if select {
             selectedID = idle.id
         }

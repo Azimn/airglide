@@ -395,7 +395,7 @@ final class WorkerStateTests: XCTestCase {
     }
 
     @MainActor
-    func testRoutingQueuesOnABusyAssistantAndCapsParallelWork() {
+    func testRoutingQueuesOnABusyAssistantAndCapsParallelWork() throws {
         let coordinator = WorkerCoordinator()
         guard case let .runOnWorker(first, _, true) = coordinator.route("Draw a portrait") else {
             return XCTFail("Expected the first assistant")
@@ -433,9 +433,19 @@ final class WorkerStateTests: XCTestCase {
         XCTAssertEqual(busy, "Three assistants are already working. Wait for one to finish or stop one.")
         XCTAssertEqual(coordinator.workers.count, 3)
 
-        // At the limit, a finished extra assistant takes the next parallel request, without its old target.
+        // At the limit, a finished extra assistant takes the next parallel request. It starts like a new
+        // assistant forked from the selected one: without its old target, reply, diagram, plan or draft.
         third.markHostTaskActive(appName: "Calculator")
         XCTAssertTrue(third.complete(result: Reply(text: "Opened Calculator"), generation: third.generation))
+        _ = third.visual.startLiveDiagram(title: "Earlier talk")
+        _ = try third.visual.ingestDiscussionTopic("Audio")
+        third.plan.draftOnly = true
+        third.plan.constraints["recipient"] = "the team"
+        third.draft = "unsent words"
+        third.previous = ["Email the team", "Drafted the email"]
+        second.previous = ["check the weather", "Sunny"]
+        coordinator.focusMode = .keepFocusInAirglide
+        coordinator.select(second)
         guard case let .runOnWorker(reused, music, false) = coordinator.route("Meanwhile, play music") else {
             return XCTFail("Expected a finished assistant to be reused")
         }
@@ -443,6 +453,18 @@ final class WorkerStateTests: XCTestCase {
         XCTAssertEqual(music, "play music")
         XCTAssertNil(reused.correctionTarget)
         XCTAssertNil(reused.result)
+        XCTAssertTrue(reused.visual.diagram.nodes.isEmpty)
+        XCTAssertEqual(reused.plan, PlanContext())
+        XCTAssertEqual(reused.draft, "")
+        XCTAssertEqual(reused.previous, second.previous)
+        XCTAssertEqual(reused.focusMode, .keepFocusInAirglide)
+        XCTAssertEqual(reused.history.count, 1, "Its history stays for the task list.")
         XCTAssertEqual(coordinator.workers.count, 3)
+
+        // That is the state a new assistant forked from the same source gets below the limit.
+        let fork = WorkerCoordinator().spawnWorker(forking: second, select: false)
+        XCTAssertEqual(reused.plan, fork.plan)
+        XCTAssertEqual(reused.previous, fork.previous)
+        XCTAssertEqual(reused.visual.diagram, fork.visual.diagram)
     }
 }

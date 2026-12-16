@@ -22,8 +22,9 @@ class Program
 #if DEBUG
         if (Option("--test") is string report) return Checks.Run(app,report);
 #endif
-        using var instance = new Mutex(true,"Local\\Airglide.Desktop",out bool first);
-        if (!first) { MessageBox.Show("Airglide is running. Press Ctrl+Alt+G to toggle it."); return 0; }
+        // An elevated restart waits here for the instance it replaces.
+        using var instance = LivePermissionClient.SingleInstance(Args);
+        if (instance == null) { MessageBox.Show("Airglide is running. Press Ctrl+Alt+G to toggle it."); return 0; }
         try
         {
             var launch = Args.Contains("--local") ? Profile.Local : null;
@@ -393,6 +394,7 @@ sealed partial class Bar : Window, IDisposable
 
     Window? voicePage;
     EmergencyEscape? escape;
+    IDisposable? takeoverWatch;
     NetworkStatus? network;
     ConnectivityWatcher? connectivity;
     string offline = "";
@@ -400,6 +402,9 @@ sealed partial class Bar : Window, IDisposable
     /// Starts what only the running app watches: double Escape for an emergency stop and the network.
     public void StartWatchers()
     {
+        // The person's own mouse and keyboard, so desktop work yields the moment they take over.
+        // Airglide's input carries its own tag and is not counted.
+        takeoverWatch = HumanInput.Attach(Desktop.Takeover,_ => Dispatcher.BeginInvoke(Refresh));
         escape = new EmergencyEscape(new EscapeKeyMonitor());
         escape.Triggered += () => Dispatcher.BeginInvoke(ResetSession);
         escape.Start();
@@ -636,6 +641,8 @@ sealed partial class Bar : Window, IDisposable
         tray?.Dispose();
         coaching?.Dispose();
         escape?.Dispose();
+        takeoverWatch?.Dispose();
+        HumanInput.StopAll();
         connectivity?.Dispose();
         network?.Dispose();
     }

@@ -105,6 +105,11 @@ partial class Bar
         logo.RenderTransform = hover;
         launcher.MouseEnter += (_,_) => Hover(true);
         launcher.MouseLeave += (_,_) => Hover(false);
+        close.MouseEnter += (_,_) => UpdateClose();
+        // The mouse reaches the close button by leaving the mark, so look again once it has arrived.
+        close.MouseLeave += (_,_) => Dispatcher.BeginInvoke(UpdateClose);
+        launcher.MouseLeave += (_,_) => Dispatcher.BeginInvoke(UpdateClose);
+        close.Click += (_,_) => Minimize();
         launcher.PreviewMouseLeftButtonDown += (_,e) => press = Hand(e);
         launcher.PreviewMouseMove += (_,e) => Drag(e,false);
         launcher.PreviewMouseLeftButtonUp += (_,e) => Drag(e,true);
@@ -124,7 +129,7 @@ partial class Bar
         desktop.FlightChanged = UpdatePointer;
         desktop.Origin = () => new Point(Left+Width/2+40,Top+39);
         Desktop.WarmGuidance();
-        return new Grid { Children = {root,layer} };
+        return new Grid { Children = {root,layer,close} };
     }
 
     void Hover(bool over)
@@ -132,6 +137,62 @@ partial class Bar
         double scale = over && !dragging && !Reduce ? Motion.HoverScale : 1;
         EaseOut(hover,ScaleTransform.ScaleXProperty,scale,Motion.HoverDuration);
         EaseOut(hover,ScaleTransform.ScaleYProperty,scale,Motion.HoverDuration);
+        UpdateClose();
+    }
+
+    // The small close button at the lower left of the mark. Alone, the mark shows it under
+    // the mouse. In a team every idle assistant keeps it, so any one can be dismissed.
+    readonly ScaleTransform closeScale = new(Motion.CloseScale,Motion.CloseScale);
+    readonly Button close = new()
+    {
+        Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) },
+        Content = new Grid
+        {
+            Width = 24, Height = 24, Background = Brushes.Transparent,
+            Children =
+            {
+                new System.Windows.Shapes.Ellipse { Width = 17, Height = 17, Fill = Brushes.Black, Stroke = Brushes.White, StrokeThickness = 1 },
+                new TextBlock { Text = "\uE711", FontFamily = new("Segoe MDL2 Assets"), FontSize = 8, Foreground = Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            }
+        },
+        Cursor = Cursors.Hand, Focusable = false, Opacity = 0, IsHitTestVisible = false, RenderTransformOrigin = new(.5,.5),
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new(0,42,88,0)
+    };
+    bool closing;
+
+    bool ShowCloseAffordance
+    {
+        get
+        {
+            if (expanded || !IsVisible) return false;
+            if (agents.Count > 1) return !worker.Busy && !desktop.Approval.IsVisible;
+            return (launcher.IsMouseOver || close.IsMouseOver) && !dragging;
+        }
+    }
+
+    void UpdateClose()
+    {
+        bool show = ShowCloseAffordance;
+        string tip = agents.Count > 1 ? "Close "+(worker.Prompt.Length > 0 ? worker.Prompt : "this Airglide") : "Minimize Airglide";
+        close.ToolTip = tip;
+        AutomationProperties.SetName(close,tip);
+        if (show == closing) return;
+        closing = show;
+        close.IsHitTestVisible = show;
+        close.RenderTransform = closeScale;
+        EaseOut(close,OpacityProperty,show ? 1 : 0,Motion.HoverDuration);
+        EaseOut(closeScale,ScaleTransform.ScaleXProperty,show || Reduce ? 1 : Motion.CloseScale,Motion.HoverDuration);
+        EaseOut(closeScale,ScaleTransform.ScaleYProperty,show || Reduce ? 1 : Motion.CloseScale,Motion.HoverDuration);
+    }
+
+    // What the close button does: dismiss an idle teammate, or put the lone mark away.
+    void Minimize()
+    {
+        if (agents.Count > 1 && !worker.Busy && !desktop.Approval.IsVisible) StopSelected();
+        else if (expanded) SetExpanded(false);
+        else if (Actions.OnMinimize is { } minimize) minimize();
+        UpdateClose();
     }
 
     // What the Mac app calls on the mark. The session can replace any of them.
@@ -190,8 +251,13 @@ partial class Bar
         dragOrigin = ended ? null : origin;
         dock = result.Dock;
         var anchor = PanelPlacement.Downward(result.Anchor);
-        Left = anchor.X-Width/2;
-        Top = anchor.Y;
+        double scale = Scale();
+        // One move for both axes. Windows reports the new place back to Left and Top.
+        if (handle == 0 || !BarNative.SetWindowPos(handle,0,(int)Math.Round((anchor.X-Width/2)*scale),(int)Math.Round(anchor.Y*scale),0,0,0x0001|0x0004|0x0010))
+        {
+            Left = anchor.X-Width/2;
+            Top = anchor.Y;
+        }
         UpdatePointer();
     }
 
@@ -293,6 +359,7 @@ partial class Bar
         if (open) draft.Focus();
         else if (IsKeyboardFocusWithin) launcher.Focus();
         UpdatePointer();
+        UpdateClose();
         if (Reduce || !IsVisible || width == 0)
         {
             // Reduced motion places the mark at once and only fades the field.
@@ -363,6 +430,7 @@ partial class Bar
         speak.Content = prefs.Voice.Enabled ? "" : "";
         logo.Busy = mic != null || worker.Busy;
         logo.State = Presentation.State;
+        launcher.ToolTip = worker.Prompt.Length == 0 ? "Airglide" : worker.Prompt;
         string state = notice.Length > 0 ? notice : worker.Status;
         if (state == "" && mic != null) state = voice.Playing ? "Speaking" : "Listening";
         if (agents.Count > 1 && worker.Prompt.Length > 0)
@@ -397,5 +465,12 @@ partial class Bar
                 EaseOut(badge,OpacityProperty,1,Motion.CaptionFadeDuration,Motion.CaptionFadeDelay,0);
         }
         UpdatePointer();
+        UpdateClose();
     }
+}
+
+file static class BarNative
+{
+    [System.Runtime.InteropServices.DllImport("user32")]
+    public static extern bool SetWindowPos(nint window,nint after,int x,int y,int width,int height,uint flags);
 }

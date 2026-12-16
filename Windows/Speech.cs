@@ -554,6 +554,24 @@ static partial class VoiceChecks
             speech.State is VoiceChannelState.Idle, "The listening language changes without closing the microphone");
     }
 
+    // Speaks each line into a 16 kHz recording with a pause between them.
+    static string Spoken(params string[] lines)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"airglide-voice-{Guid.NewGuid()}.wav");
+        using var voice = new System.Speech.Synthesis.SpeechSynthesizer();
+        voice.SetOutputToWaveFile(path, new SpeechAudioFormatInfo(WindowsMicrophone.Rate, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+        var prompt = new System.Speech.Synthesis.PromptBuilder();
+        foreach (string line in lines)
+        {
+            prompt.AppendBreak(TimeSpan.FromSeconds(1.5));
+            prompt.AppendText(line);
+        }
+        prompt.AppendBreak(TimeSpan.FromSeconds(1.5));
+        voice.Speak(prompt);
+        voice.SetOutputToNull();
+        return path;
+    }
+
     [Check]
     static async Task DesktopRecognizerHearsARecordedFile()
     {
@@ -583,19 +601,45 @@ static partial class VoiceChecks
                 Checks.Check(true, "SKIP  No Windows speech recognizer is installed here, so live recognition did not run");
                 return;
             }
-            int events = 0;
-            await speech.Start((_, _) => events++, _ => { }, errors.Add);
-            bool listening = speech.State is VoiceChannelState.Listening;
-            await Task.Delay(2500);
-            speech.NotifyTypedInput("Can you hear me?");
-            speech.SetHostPlayback(HostPlaybackState.Assistant("Yes, I can hear you"));
-            bool paused = speech.State is VoiceChannelState.PausedForPlayback;
-            speech.SetHostPlayback(HostPlaybackState.Inactive);
-            bool resumed = await Until(() => speech.State is VoiceChannelState.Listening, 3);
-            await Task.Delay(500);
-            speech.Stop();
-            Checks.Check(listening && paused && resumed && errors.Count == 0 && speech.State is VoiceChannelState.Idle,
-                $"The Windows recognizer listens to a recording through a typed correction and playback ({events} results)");
+            // Windows reads two requests aloud into a recording, and its recognizer hears them back.
+            string spoken;
+            try { spoken = Spoken("Can you hear me?", "Write that in red."); }
+            catch (Exception)
+            {
+                Checks.Check(true, "SKIP  Windows has no voice to speak a recording here, so live recognition did not run");
+                return;
+            }
+            try
+            {
+                var heard = new List<(string Text, bool Final)>();
+                speech = new Speech(new SoundMonitor(), new WindowsSpeechBackend(spoken));
+                void Turn() => _ = speech.Start((text, final) =>
+                {
+                    heard.Add((text, final));
+                    // The session opens the next turn as soon as one ends.
+                    if (final) Turn();
+                }, _ => { }, errors.Add);
+                Turn();
+                bool listening = speech.State is VoiceChannelState.Listening;
+                bool first = await Until(() => heard.Any(item => item.Final && item.Text.Length > 0), 30);
+                await Until(() => heard.Count(item => item.Final && item.Text.Length > 0) > 1, 12);
+                string finals = string.Join(" | ", heard.Where(item => item.Final).Select(item => item.Text));
+                int partials = heard.TakeWhile(item => !item.Final).Count();
+                Checks.Check(listening && first && partials > 0 && errors.Count == 0,
+                    $"The Windows recognizer streams partial results and then finals for a spoken recording ({partials} partials, then: {finals})");
+
+                speech.NotifyTypedInput("Can you hear me?");
+                speech.SetHostPlayback(HostPlaybackState.Assistant("Yes, I can hear you"));
+                bool paused = speech.State is VoiceChannelState.PausedForPlayback;
+                speech.SetHostPlayback(HostPlaybackState.Inactive);
+                bool resumed = await Until(() => speech.State is VoiceChannelState.Listening, 3);
+                speech.SetLocale(speech.ActiveLocale);
+                await Task.Delay(500);
+                speech.Stop();
+                Checks.Check(paused && resumed && errors.Count == 0 && speech.State is VoiceChannelState.Idle,
+                    "The Windows recognizer stays usable through a typed correction, playback and a language change");
+            }
+            finally { File.Delete(spoken); }
         }
         finally { File.Delete(wav); }
     }

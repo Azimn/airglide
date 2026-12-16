@@ -18,15 +18,15 @@ partial class Bar
         public CGSize Size => new(Math.Max(1,primary.desktop.Screen.Width),Math.Max(1,primary.desktop.Screen.Height));
         public string? ActiveApp => Front();
         public bool MovieMode => Program.Option("--movie") != null;
-        public string? Placement(string goal) => SideDesk.Request(goal);
-        public void ResolveSecondary() => primary.desktop.Other();
-
-        public SessionWork OnSide(string prompt, Reply? last, Profile? profile) => (worker, token) =>
+        public SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display) => (worker, token) =>
         {
             var desktop = For(worker).desktop;
-            var other = desktop.Other();
             desktop.ReleaseBar();
-            worker.Side ??= new SideDesk(other);
+            if (worker.Side?.Display.Id != display.Id)
+            {
+                worker.Side?.Close();
+                worker.Side = new SideDesk(display);
+            }
             return worker.Tools.OnSide(prompt,last?.Text ?? "",profile,worker.Side,desktop,token);
         };
 

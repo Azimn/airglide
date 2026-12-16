@@ -25,11 +25,7 @@ interface ISessionDesktop
     string? ActiveApp { get; }
     /// True when the app was started to edit one movie.
     bool MovieMode { get; }
-    /// The request without its placement when it names the other display.
-    string? Placement(string goal);
-    /// Fails with a message for the person when no other display can be used.
-    void ResolveSecondary();
-    SessionWork OnSide(string prompt, Reply? last, Profile? profile);
+    SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display);
     SessionWork? Direct(string prompt, out bool calculation);
     SessionWork? Named(string prompt, Profile? profile);
     SessionWork? OpenApp(string prompt);
@@ -104,6 +100,10 @@ sealed class Session
     public Action ReleaseBar = () => { };
     public Action UpdatePanels = () => { };
     public ISessionDesktop Desktop { get; }
+    /// The display the bars are on. Requests for the other screen are resolved against it.
+    public DesktopDisplay Display { get; set; }
+    /// The displays to choose from. Tests set it; otherwise the system is asked each time.
+    public DisplayTopology? Topology;
     readonly ISessionSpeech speech;
     public RuleStore RuleStore { get; }
     public IReadOnlyList<Rule> Rules { get; private set; }
@@ -514,9 +514,9 @@ sealed class Session
             interrupted.Previous.Add("Interrupted request: " + Prefix(previousGoal));
             goal = goal[prefix.Length..];
         }
-        string? placed = Desktop.Placement(goal);
-        bool secondary = placed != null;
-        string prompt = placed ?? goal;
+        var placement = new DisplayRequest(goal);
+        bool secondary = placement.Secondary;
+        string prompt = placement.Prompt;
         if (prompt.Length == 0)
         {
             if (secondary) Status = "What should I open on the other screen?";
@@ -539,9 +539,10 @@ sealed class Session
         string check = TrimPunctuation(prompt.ToLowerInvariant(), false);
         bool hearingCheck = check is "can you hear me" or "hey airglide, can you hear me" or "hey airglide can you hear me"
             || request.Parallel && check == "hear me";
+        DesktopDisplay? sideDisplay = null;
         if (secondary)
         {
-            try { Desktop.ResolveSecondary(); }
+            try { sideDisplay = DisplayRequest.ResolveSecondary(Display, Topology, placement.Preference).Display; }
             catch (Exception e)
             {
                 Status = e.Message;
@@ -611,10 +612,10 @@ sealed class Session
             try
             {
                 Result step;
-                if (secondary)
+                if (sideDisplay is { } side)
                 {
                     worker.Progress = "Working on other screen";
-                    step = await Desktop.OnSide(prompt, last, config)(worker, token);
+                    step = await Desktop.OnSide(prompt, last, config, side)(worker, token);
                 }
                 else if (preview) step = await Preview(worker, token);
                 else if (tool != null) step = await PerformTool(tool, worker, token);

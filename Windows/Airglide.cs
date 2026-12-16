@@ -204,6 +204,7 @@ sealed partial class Bar : Window, IDisposable
             return;
         }
         WatchApps();
+        session.Display = SystemDisplays.Display(Forms.Screen.PrimaryScreen!);
         session.UpdatePanels = LayoutPanels;
         session.ReleaseBar = () => { foreach (var agent in agents.ToArray()) agent.SetExpanded(false); };
         session.FocusBar = () => agents.Find(agent => agent.assistant == session.Current)?.SetExpanded(true);
@@ -255,6 +256,7 @@ sealed partial class Bar : Window, IDisposable
     {
         desktop.Remember();
         if (!IsVisible) desktop.Screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
+        if (this == primary) session.Display = SystemDisplays.Display(Forms.Screen.FromRectangle(desktop.Screen));
         ArrangeAgents();
         Show();
         Refresh();

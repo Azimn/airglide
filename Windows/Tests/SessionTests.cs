@@ -10,7 +10,7 @@ sealed class FakeDesktop : ISessionDesktop
 {
     public readonly List<string> Calls = new();
     public TaskCompletionSource<Result>? Gate;
-    public bool Second, FullScreen;
+    public bool FullScreen;
     public string? Front;
     public CGSize Size => new(1000, 800);
     public string? ActiveApp => Front;
@@ -24,16 +24,8 @@ sealed class FakeDesktop : ISessionDesktop
         return new(name);
     };
 
-    public string? Placement(string goal)
-    {
-        int at = goal.IndexOf("on the other screen", StringComparison.OrdinalIgnoreCase);
-        return at < 0 ? null : goal[..at].Trim();
-    }
-    public void ResolveSecondary()
-    {
-        if (!Second) throw new UserIssue("Connect a second display in extended desktop mode.");
-    }
-    public SessionWork OnSide(string prompt, Reply? last, Profile? profile) => Work("side " + prompt);
+    public SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display) =>
+        Work("side " + display.Id + " " + prompt);
     public SessionWork? Direct(string prompt, out bool calculation)
     {
         calculation = prompt.StartsWith("calculate");
@@ -82,9 +74,20 @@ static class Sessions
         var session = new Session(desktop, speech, new Preferences(), new UserDefaults())
         {
             LaunchSettings = launch,
-            Sleep = (_, _) => Task.CompletedTask
+            Sleep = (_, _) => Task.CompletedTask,
+            Display = new DesktopDisplay(1, Area(0), Area(0)),
+            Topology = Displays(false)
         };
         return (session, desktop, speech);
+    }
+
+    static CGRect Area(double x) => new(x, 0, 1000, 800);
+
+    public static DisplayTopology Displays(bool second)
+    {
+        var all = new List<DisplayDescriptor> { new(1, Area(0), Area(0), isMain: true) };
+        if (second) all.Add(new(2, Area(1000), Area(1000)));
+        return new DisplayTopology(all);
     }
 
     public static async Task Finished(this Worker worker)
@@ -136,10 +139,10 @@ public class SessionTests
     public void RequestsAreResolvedInOrder() => MainActor.Run(async () =>
     {
         var (session, desktop, _) = Sessions.Make();
-        desktop.Second = true;
+        session.Topology = Sessions.Displays(true);
         var expected = new (string prompt, string reply)[]
         {
-            ("open notepad on the other screen", "side open notepad"), ("open notepad", "open"), ("click File", "named"),
+            ("open notepad on the other screen", "side 2 open notepad"), ("open notepad", "open"), ("click File", "named"),
             ("zoom in", "edit zoom in"), ("calculate 2+2", "direct calculate 2+2")
         };
         foreach (var (prompt, reply) in expected)

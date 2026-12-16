@@ -458,6 +458,7 @@ sealed partial class Bar : Window, IDisposable
     // other assistant gets a bar of its own for as long as it lives.
     void LayoutPanels()
     {
+        Session.Trace?.Invoke("layout");
         var live = session.Assistants;
         bool changed = false;
         foreach (var clone in agents.Skip(1).ToArray())
@@ -492,6 +493,7 @@ sealed partial class Bar : Window, IDisposable
     // Draws whatever changed in this bar's worker or in the session.
     void Redraw()
     {
+        Session.Trace?.Invoke("redraw");
         if (!ReferenceEquals(shownReply,assistant.Result))
         {
             shownReply = assistant.Result;

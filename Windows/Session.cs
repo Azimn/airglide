@@ -265,6 +265,15 @@ static class CheckProgress
         Directory.CreateDirectory(folder);
         var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
         AppDomain.CurrentDomain.UnhandledException += (_,e) => Note("crash " + e.ExceptionObject);
+        var recent = new Queue<string>();
+        Session.Trace = line =>
+        {
+            lock (recent)
+            {
+                recent.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {line}");
+                if (recent.Count > 80) recent.Dequeue();
+            }
+        };
         ui.UnhandledException += (_,e) => Note("interface exception " + e.Exception);
         TaskScheduler.UnobservedTaskException += (_,e) => Note("unobserved " + e.Exception.InnerException?.Message);
         long answered = Environment.TickCount64;
@@ -276,7 +285,12 @@ static class CheckProgress
                 using (var source = new FileStream(report,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
                 using (var copy = File.Create(Path.Combine(folder,"checks-progress.txt"))) source.CopyTo(copy);
                 long quiet = Environment.TickCount64 - Interlocked.Read(ref answered);
-                if (quiet > 15000) Note($"interface thread silent for {quiet / 1000} s");
+                if (quiet > 15000)
+                {
+                    string trail;
+                    lock (recent) trail = string.Join("\n  ",recent);
+                    Note($"interface thread silent for {quiet / 1000} s after:\n  {trail}");
+                }
                 ui.BeginInvoke(() => Interlocked.Exchange(ref answered,Environment.TickCount64));
             }
             catch (IOException) { }

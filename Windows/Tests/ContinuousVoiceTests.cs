@@ -222,6 +222,37 @@ public class ContinuousVoiceTests
         Assert.Equal(("write that in red", true), received.Last());
     });
 
+    [Fact]
+    public void TestSessionVoiceToTypedChannelSteering() => VoiceTestThread.Run(async () =>
+    {
+        var backend = new MockSpeechBackend();
+        var speech = new Speech(new SoundMonitor(), backend, new Locale("en-US"));
+        var commands = new List<string>();
+        var session = new VoiceLoop(speech, new LocalSpeech(), new SoundMonitor()) { OnCommand = commands.Add };
+
+        session.ToggleMic();
+        await VoiceTestThread.Until(() => backend.RecognitionStarts > 0);
+        Assert.True(session.Listening);
+
+        backend.EmitResult("Can you hear me?", true);
+        await VoiceTestThread.Until(() => commands.Count > 0);
+        Assert.Equal(new[] { "Can you hear me?" }, commands);
+        Assert.True(session.Listening);
+
+        // Typed follow-up steers the ongoing voice task without turning off listening.
+        await VoiceTestThread.Until(() => backend.RecognitionStarts == 2);
+        backend.EmitResult("write that in", false);
+        session.TypedInput("write that in red");
+        backend.EmitResult("write that in blue", true);
+        await Task.Delay(50);
+        Assert.Equal(new[] { "Can you hear me?" }, commands);
+        Assert.True(session.Listening);
+        Assert.Equal(1, backend.EngineStarts);
+        Assert.Equal(Listening, speech.State);
+        session.StopVoice();
+        Assert.Equal(new VoiceChannelState.Idle(), speech.State);
+    });
+
     // Open microphone, deduplication, errors, permissions, cancellation
 
     [Fact]

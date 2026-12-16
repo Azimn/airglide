@@ -4,4 +4,5 @@ namespace Airglide;
 sealed class SoundMonitor
 {
     public void Append(double rate, Func<float[]> samples) { }
+    public void Stop() { }
 }

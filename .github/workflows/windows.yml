@@ -54,7 +54,7 @@ jobs:
       - name: Run the built-in desktop checks
         run: |
           $binary = "./bin/Debug/net8.0-windows/win-x64/Airglide.exe"
-          $result = Start-Process $binary -ArgumentList "--test", "$PWD/checks.txt", "--animate" -PassThru -Wait
+          $result = Start-Process $binary -ArgumentList "--test", "$PWD/checks.txt", "--animate", "--recordable" -PassThru -Wait
           Get-Content ./checks.txt
           if ($result.ExitCode -ne 0 -or !(Select-String -Path ./checks.txt -SimpleMatch "All selected checks passed.")) {
             throw "Windows checks failed"

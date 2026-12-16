@@ -549,6 +549,8 @@ interface MediaTransport
     double PositionSeconds { get; }
     bool IsPlaying { get; }
     bool IsMuted { get; set; }
+    /// Why the open file cannot be played, or null when it can. A clock that only keeps time has no such reason.
+    string? Failure => null;
 }
 
 /// Keeps time for a file without rendering it. Position advances while playing and stops at the end.
@@ -654,6 +656,7 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
         if (!playlists.TryGetValue(key, out var tracks) || tracks.Count == 0)
             throw new UserIssue($"Playlist '{name}' was not found in selected local media or connected player.");
         await OpenMedia(tracks[0], token);
+        Playable();
         transport.Play();
         state = state with { PlaylistName = name, Transport = PlaybackTransportState.Playing };
         return await Observed();
@@ -664,6 +667,8 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
         token.ThrowIfCancellationRequested();
         var item = await vault.Inspect(url, token);
         if (opened) transport.Pause();
+        // Every file starts with its sound on, as a fresh player does on the Mac.
+        transport.IsMuted = false;
         await transport.Open(item.Url, item.DurationSeconds, token);
         opened = true;
         currentURL = item.Url;
@@ -687,6 +692,7 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
     {
         token.ThrowIfCancellationRequested();
         if (!opened) throw new UserIssue("No active media player session to resume.");
+        Playable();
         transport.Play();
         state = state with { Transport = PlaybackTransportState.Playing };
         return Observed();
@@ -729,6 +735,12 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
         }
         state = state with { PositionSeconds = to };
         return await Observed();
+    }
+
+    // A file that cannot be played is never reported as playing.
+    void Playable()
+    {
+        if (transport.Failure is string failure) throw new UserIssue($"Windows could not play '{state.TrackTitle}': {failure}");
     }
 
     Task<PlaybackTrackState> Observed()

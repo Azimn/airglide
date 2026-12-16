@@ -193,6 +193,50 @@ public sealed class PlaybackMediaTests
             Assert.Equal((PlaybackTransportState.Paused, 90.0), (ended.Transport, ended.PositionSeconds));
             Assert.Equal("Stopped host playback independently of assistant state.", await tools.Perform("Stop playback", display));
             Assert.Equal(PlaybackTransportState.Stopped, (await tools.InspectPlaybackState()).Transport);
+
+            // Each opened file and each playlist starts with its sound on.
+            await tools.Perform("Mute playback", display);
+            Assert.False((await player.OpenMedia(LocalMediaVault.FileUrl(clip))).IsMuted);
+            await tools.Perform("Mute playback", display);
+            Assert.False((await player.StartPlaylist("Warmup")).IsMuted);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    sealed class UnplayableTransport : MediaTransport
+    {
+        readonly ClockMediaTransport clock = new(() => 0);
+        public Task Open(Uri url, double durationSeconds, CancellationToken token = default) => clock.Open(url, durationSeconds, token);
+        public void Play() { }
+        public void Pause() => clock.Pause();
+        public Task Seek(double seconds, CancellationToken token = default) => clock.Seek(seconds, token);
+        public double PositionSeconds => clock.PositionSeconds;
+        public bool IsPlaying => false;
+        public bool IsMuted { get => true; set { } }
+        public string? Failure => "No decoder for this file.";
+    }
+
+    [Fact]
+    public async Task AFileThatCannotPlayIsNeverReportedAsPlaying()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "AirglidePlaybackTools-" + Guid.NewGuid());
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string clip = Path.Combine(folder, "Match.mp4");
+            File.WriteAllBytes(clip, new byte[16]);
+            var vault = new LocalMediaVault(new FixedDecoder());
+            vault.Authorize(LocalMediaVault.FileUrl(clip));
+            var player = new LocalAVMediaPlayer(vault, new UnplayableTransport());
+            await player.OpenMedia(LocalMediaVault.FileUrl(clip));
+            Assert.Equal("Windows could not play 'Match.mp4': No decoder for this file.",
+                (await Assert.ThrowsAsync<UserIssue>(() => player.Resume())).Message);
+            player.RegisterPlaylist("Warmup", new[] { LocalMediaVault.FileUrl(clip) });
+            await Assert.ThrowsAsync<UserIssue>(() => player.StartPlaylist("Warmup"));
+            var state = await player.CurrentState();
+            Assert.Equal((PlaybackTransportState.Paused, 0.0, true), (state.Transport, state.PositionSeconds, state.IsMuted));
+            // Seeking still works, so frame search and markings keep their place.
+            Assert.Equal(12, (await player.Seek(12, pause: true)).PositionSeconds);
         }
         finally { Directory.Delete(folder, true); }
     }

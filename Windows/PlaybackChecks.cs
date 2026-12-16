@@ -265,7 +265,9 @@ static partial class PlaybackChecks
                 "A selected sound file opens without waiting on Windows forever → " + reply);
 
             await tools.Perform("Mute audio", desktop);
-            await tools.Perform("Resume playback", desktop);
+            string? refused = null;
+            try { await tools.Perform("Resume playback", desktop); }
+            catch (UserIssue issue) { refused = issue.Message; }
             await Task.Delay(500);
             var verification = await tools.VerifyAdvancingPosition(300);
             reply = await tools.Perform("Pause playback", desktop);
@@ -275,13 +277,19 @@ static partial class PlaybackChecks
             Checks.Check(later == rested with { ObservedAt = later.ObservedAt } &&
                 later is { Transport: PlaybackTransportState.Paused, IsMuted: true, PositionSeconds: >= 0 and < 3 } && !verification.AudibleConfirmed,
                 "A paused player rests exactly where it stopped, and muted playback is never called audible → " + reply);
-            if (transport.Rendering && !verification.PositionAdvanced)
+            if (!transport.Rendering)
+            {
+                Checks.Check(refused == $"Windows could not play 'Tone.wav': {transport.Failure}" && !verification.Verified
+                    && !verification.PositionAdvanced && later.PositionSeconds == 0,
+                    "A file Windows cannot play is refused, never advances and is never verified → " + refused);
+                Checks.Skip("Playing through Windows (" + (transport.Failure ?? "the file did not open") + ")");
+            }
+            else if (!verification.PositionAdvanced)
                 Checks.Check(!verification.Verified, "SKIP  Playing through Windows (it opened the file but did not advance it, as happens without an audio output), and playback is reported as unverified");
             else
             {
-                Checks.Check(verification.Verified && later.PositionSeconds > 0.3, "Playback advances while it plays");
-                if (transport.Rendering) Checks.Check(true, "Windows itself played the file");
-                else Checks.Check(true, "SKIP  Playing through Windows, so a clock kept time (" + (transport.Failure ?? "the file did not open") + ")");
+                Checks.Check(refused == null && verification.Verified && later.PositionSeconds > 0.3, "Playback advances while it plays");
+                Checks.Check(true, "Windows itself played the file");
             }
 
             reply = await tools.Perform("Seek player to 1.5 and pause", desktop);
@@ -289,7 +297,6 @@ static partial class PlaybackChecks
             Checks.Check(sought.PositionSeconds == 1.5 && reply == "Seeked 'Tone.wav' to 0:01.5 [paused].", reply);
             if (!transport.Rendering)
             {
-                await tools.Perform("Resume playback", desktop);
                 reply = await tools.Perform("Unmute audio", desktop);
                 Checks.Check(reply.EndsWith("audible=false)."), "A file Windows cannot play is never called audible → " + reply);
             }

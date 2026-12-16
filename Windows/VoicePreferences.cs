@@ -315,7 +315,7 @@ sealed class VoicePreferences : DockPanel
     }
 
     /// Saves a picture of the whole page for the check report.
-    static void Picture(FrameworkElement content,string name)
+    internal static void Picture(FrameworkElement content,string name)
     {
         content.UpdateLayout();
         var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap(Math.Max(1,(int)content.ActualWidth),

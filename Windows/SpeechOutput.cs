@@ -222,6 +222,35 @@ static class SpeechOutputChecks
         Checks.Check(cancelled,"Stopping cancels the Windows voice while it renders");
     }
 
+    [Check]
+    static async Task RecapPanelsShowAsStyledReplies()
+    {
+        var deck=new RecapDeck()
+            .BuildPrimary(new[]{"Live portrait drawing","Bilingual translation","Spoken replies","Audience comments read aloud"})
+            .RevisePrimary(append:new[]{"Dog photo edit"})
+            .SetSecondary(new[]{"@alex","@peter"},largeText:false);
+        var replies=deck.Replies();
+        var stack=new StackPanel { Background=Ink("#D9DEE6"),HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top };
+        var bubbles=replies.Select(_=>new Bubble { Margin=new(18),HorizontalAlignment=HorizontalAlignment.Left }).ToList();
+        foreach (var bubble in bubbles) stack.Children.Add(bubble);
+        var window=new Window { Content=stack,SizeToContent=SizeToContent.WidthAndHeight,WindowStartupLocation=WindowStartupLocation.CenterScreen,
+            Topmost=true,ShowActivated=false,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize };
+        window.Show();
+        try
+        {
+            for (int i=0;i<replies.Count;i++) bubbles[i].Show(replies[i],new CGSize(1280,720));
+            await Task.Delay(1500);
+            Checks.Check(bubbles[0].Words.StartsWith("TODAY ON STREAM\n1. Live portrait drawing") && bubbles[0].Words.EndsWith("5. Dog photo edit") &&
+                bubbles[1].Words=="FOLLOW ALONG\n1. @alex\n2. @peter","The recap and the follow along panel show as two numbered replies");
+            Checks.Check(bubbles.All(bubble=>bubble.StyleInfo.Ink==0x58DBFF && bubble.StyleInfo.Fill==0x0B1220) &&
+                bubbles[0].StyleInfo.Size==1.8 && bubbles[1].StyleInfo.Size==1.15 && bubbles[0].ActualHeight>bubbles[1].ActualHeight,
+                "Recap panels are cyan on navy, with the large recap above the smaller follow along panel");
+            VoicePreferences.Picture(stack,"speech-output-recap-deck.png");
+            Note($"Recap panels in device-independent units: recap {bubbles[0].ActualWidth:F0} x {bubbles[0].ActualHeight:F0}, follow along {bubbles[1].ActualWidth:F0} x {bubbles[1].ActualHeight:F0}");
+        }
+        finally { window.Close(); }
+    }
+
     /// Renders with the real Windows voice and hands the clip to a player that needs no device.
     sealed class Relay : LocalSpeechPlaying
     {

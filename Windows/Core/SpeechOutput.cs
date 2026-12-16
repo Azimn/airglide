@@ -430,9 +430,6 @@ file static class SpokenText
         return space < 0 || space == text.Length - 1 ? null : text[(space + 1)..];
     }
 
-    /// The reply with a style patch layered over its own.
-    public static Reply Styled(Reply reply, ReplyStyle patch) => reply with { Style = reply.Style.Apply(patch) };
-
     public static string ExtractJSONObject(string text)
     {
         string trimmed = (text ?? "").Trim();
@@ -555,7 +552,7 @@ sealed record LiveTranslationState
     {
         if (LastTranslatedText is not { Length: > 0 } text) return null;
         var reply = new Reply(text);
-        return style == null ? reply : SpokenText.Styled(reply, style);
+        return style == null ? reply : reply.Styled(style);
     }
 }
 
@@ -744,9 +741,6 @@ static class CommentReadAloud
 
 sealed record RecapPanel
 {
-    /// The fill behind a recap panel.
-    public const string Background = "#0B1220";
-
     public string Id { get; }
     public string Heading { get; init; }
     public IReadOnlyList<string> Items { get; init; }
@@ -761,7 +755,7 @@ sealed record RecapPanel
     }
 
     public static double ScaleFor(bool largeText) => largeText ? 1.8 : 1.15;
-    static ReplyStyle StyleFor(bool largeText) => new() { Color = "#58DBFF", Scale = ScaleFor(largeText), Bold = true, Italic = false };
+    static ReplyStyle StyleFor(bool largeText) => new() { Color = "#58DBFF", Background = "#0B1220", Scale = ScaleFor(largeText), Bold = true, Italic = false };
 
     [JsonIgnore]
     public string FormattedText
@@ -773,7 +767,7 @@ sealed record RecapPanel
         }
     }
 
-    public Reply AsReply() => SpokenText.Styled(new Reply(FormattedText), Style);
+    public Reply AsReply() => new Reply(FormattedText).Styled(Style);
 
     public bool Equals(RecapPanel? other) =>
         other != null && Id == other.Id && Heading == other.Heading && Style == other.Style && Items.SequenceEqual(other.Items);

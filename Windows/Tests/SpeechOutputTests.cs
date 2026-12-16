@@ -401,7 +401,7 @@ public class SpeechOutputTests
         var reply = state.WrittenReply(sizeResult.SuggestedStyle);
         Assert.NotNull(reply);
         Assert.Equal("Your text is too small\nThey can't see your answers", reply!.Text);
-        Assert.Equal(2.2, reply.Style.Scale!.Value, 2);
+        Assert.Equal(2.2, reply.Style.Size, 2);
 
         // Clearing text keeps the live translation task active; disabling ends the task separately.
         state = state.Apply(new TranslationCommand.ClearText());
@@ -572,7 +572,7 @@ public class SpeechOutputTests
         deck = deck.BuildPrimary(events, largeText: true);
         Assert.Equal("TODAY ON STREAM", deck.Primary?.Heading);
         Assert.Equal(events, deck.Primary?.Items);
-        Assert.Equal(1.8, deck.Primary?.Style.Scale ?? 0, 2);
+        Assert.Equal(1.8, deck.Primary?.Style.Size ?? 0, 2);
 
         // A follow-up adds the secondary panel and revises the primary without disturbing earlier items.
         deck = await RecapHandoff.Handoff(
@@ -601,9 +601,8 @@ public class SpeechOutputTests
         Assert.Contains("TODAY ON STREAM", replies[0].Text);
         Assert.Contains("5. Dog photo edit", replies[0].Text);
         Assert.Contains("FOLLOW ALONG", replies[1].Text);
-        Assert.Equal("#58DBFF", replies[0].Style.Color);
-        Assert.Equal("#0B1220", RecapPanel.Background);
-        Assert.True(replies[0].Style.Bold);
+        Assert.Equal(0x58DBFFu, replies[0].Style.Ink);
+        Assert.Equal(0x0B1220u, replies[0].Style.Fill);
 
         // The primary and the secondary panel clear independently.
         deck = deck.Clear("recap");

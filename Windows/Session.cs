@@ -587,6 +587,7 @@ static class SessionDesktopChecks
                 var snapshot = await NativeControl.CaptureSnapshot(bar.Display.DisplayBounds,app.Id,window);
                 seen += " · snapshot " + Seen(snapshot.Controls);
                 seen += " · raw " + RawTabs(window);
+                seen += " · explain " + NativeControl.Explain(app.Id,window,bar.Display.DisplayBounds,"New Tab");
             }
             Checks.Check(session.Pending != null,
                 "The New tab button in Microsoft Edge is one control to press (" + session.Status + " · " + seen + ")");

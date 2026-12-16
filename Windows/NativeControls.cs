@@ -870,6 +870,43 @@ sealed partial class NativeControl
     }
 
 #if DEBUG
+    /// What the desktop checks print when a named control is not offered: each test it passes or fails.
+    internal static string Explain(int pid, nint window, CGRect display, string name)
+    {
+        var notes = new List<string> { $"trusted={IsTrusted(pid)} front={IsFront(window, pid)}" };
+        try
+        {
+            var full = DiscoverFull(pid, window, ResolveDisplayID(display), display, null, false, false,
+                OverlayExclusionPolicy.AirglideDefault, CancellationToken.None);
+            notes.Add($"discovered={full.Controls.Count}");
+            var request = Metadata();
+            using var scope = request.Activate();
+            var queue = new Queue<Element>();
+            queue.Enqueue(Element.FromHandle(window));
+            int read = 0;
+            while (queue.Count > 0 && read++ < 3000)
+            {
+                var node = queue.Dequeue();
+                var info = node.Cached;
+                if (info.Name == name)
+                {
+                    string role = RoleName(node);
+                    var described = Describe(node, role, false);
+                    var point = Center(info.BoundingRectangle);
+                    notes.Add($"{role} enabled={info.IsEnabled} offscreen={info.IsOffscreen} described={described != null} " +
+                        $"pressable={Desktop.roles.Any(type => type.ProgrammaticName.EndsWith("." + role, StringComparison.Ordinal))} " +
+                        $"hidden={hidden.Contains(info.ControlType)} onDisplay={display.Contains(new CGPoint(point.X, point.Y))} display={display} " +
+                        $"root={GetAncestor(WindowFromPoint(point), 2) == window} " +
+                        $"hit={(described != null && HitMatches(point, described.Runtime, role, described.Name, described.Bounds))}");
+                }
+                for (var child = walker.GetFirstChild(node, request); child != null; child = walker.GetNextSibling(child, request))
+                    queue.Enqueue(child);
+            }
+        }
+        catch (Exception e) { notes.Add(e.GetType().Name + ": " + e.Message); }
+        return string.Join(" · ", notes);
+    }
+
     /// What the desktop checks print when a popup was not recognized.
     internal static string Trace(nint window, int pid)
     {

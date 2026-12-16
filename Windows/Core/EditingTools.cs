@@ -481,11 +481,52 @@ sealed class EditingTools
         return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int limit) ? limit : null;
     }
 
+    // Speech recognizers rarely write the colon: "10:10", "10.10", "10 10", "1010", "10:10 pm" and "ten ten" all count.
     static (int, int, int?)? ExtractClockTime(string lower)
     {
-        var match = Regex.Match(lower, @"\b([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?\b");
-        if (!match.Success) return null;
-        return (int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture),
-            match.Groups[3].Success ? int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture) : null);
+        static int Int(Group group) => int.Parse(group.Value, CultureInfo.InvariantCulture);
+        static (int, int, int?)? Valid(int hour, int minute, int? second, string? half)
+        {
+            if (half is { Length: > 0 })
+            {
+                if (hour is < 1 or > 12) return null;
+                hour = half.StartsWith('p') ? hour % 12 + 12 : hour % 12;
+            }
+            return hour is >= 0 and <= 23 && minute is >= 0 and <= 59 && second is null or (>= 0 and <= 59)
+                ? (hour, minute, second) : null;
+        }
+        const string Half = @"(?:\s*([ap])\.?\s?m\.?)?";
+        var match = Regex.Match(lower, @"\b([0-9]{1,2})[:.\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])" + Half, RegexOptions.CultureInvariant);
+        if (match.Success && Valid(Int(match.Groups[1]), Int(match.Groups[2]), match.Groups[3].Success ? Int(match.Groups[3]) : null,
+                match.Groups[4].Value) is { } separated) return separated;
+        var joined = Regex.Match(lower, @"\b([0-9]{1,2})([0-9]{2})(?![0-9])" + Half, RegexOptions.CultureInvariant);
+        if (joined.Success && Valid(Int(joined.Groups[1]), Int(joined.Groups[2]), null, joined.Groups[3].Value) is { } together) return together;
+        return SpokenClockTime(lower);
+    }
+
+    static readonly string[] hourWords = { "twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven" };
+    static readonly Dictionary<string, int> minuteWords = new()
+    {
+        ["one"] = 1, ["two"] = 2, ["three"] = 3, ["four"] = 4, ["five"] = 5, ["six"] = 6, ["seven"] = 7, ["eight"] = 8, ["nine"] = 9,
+        ["ten"] = 10, ["eleven"] = 11, ["twelve"] = 12, ["thirteen"] = 13, ["fourteen"] = 14, ["fifteen"] = 15, ["sixteen"] = 16,
+        ["seventeen"] = 17, ["eighteen"] = 18, ["nineteen"] = 19, ["twenty"] = 20, ["thirty"] = 30, ["forty"] = 40, ["fifty"] = 50
+    };
+
+    // "ten ten", "ten oh five", "eleven forty-five", "seven o'clock".
+    static (int, int, int?)? SpokenClockTime(string lower)
+    {
+        var words = Regex.Split(lower.Replace('-', ' '), @"[^a-z']+", RegexOptions.CultureInvariant).Where(word => word.Length > 0).ToArray();
+        for (int i = 0; i + 1 < words.Length; i++)
+        {
+            int hour = Array.IndexOf(hourWords, words[i]);
+            if (hour < 0) continue;
+            if (words[i + 1] is "o'clock" or "oclock") return (hour, 0, null);
+            if (words[i + 1] is "oh" or "o" && i + 2 < words.Length && minuteWords.TryGetValue(words[i + 2], out int single) && single < 10)
+                return (hour, single, null);
+            if (!minuteWords.TryGetValue(words[i + 1], out int minute) || minute < 10) continue;
+            if (minute >= 20 && i + 2 < words.Length && minuteWords.TryGetValue(words[i + 2], out int unit) && unit < 10) minute += unit;
+            return (hour, minute, null);
+        }
+        return null;
     }
 }

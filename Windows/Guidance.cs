@@ -130,9 +130,6 @@ sealed partial class Desktop
             if (flight.Callout is { Length: > 0 } note) callout = CalloutOverlay(note);
             pointer = Overlay.Rent(content, Pixels(FlightWindows.PointerFrame(first.Point, labelWidth)));
             Apply(first);
-            highlight?.Show();
-            callout?.Show();
-            pointer.Show();
             if (!reduce && Elapsed < flight.SettledElapsed)
             {
                 ticking = true;
@@ -361,9 +358,10 @@ sealed partial class Desktop
         public static bool Composited = Environment.GetCommandLineArgs().Contains("--composited");
         public static int Pooled => pool.Count;
 
+        static bool rehearsed;
         readonly Window window;
         readonly bool composited;
-        bool shown, released;
+        bool released;
         public nint Handle { get; }
         public CGRect Placed { get; private set; }
 
@@ -374,7 +372,7 @@ sealed partial class Desktop
             {
                 WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = !composited,
                 Background = Brushes.Transparent, ShowInTaskbar = false, ShowActivated = false, Topmost = true,
-                Focusable = false, IsHitTestVisible = false, Left = -32000, Top = -32000, Width = 8, Height = 8,
+                Focusable = false, IsHitTestVisible = false, Left = Away.X, Top = Away.Y, Width = 8, Height = 8,
                 WindowStartupLocation = WindowStartupLocation.Manual, Title = "Airglide guidance"
             };
             Handle = new WindowInteropHelper(window).EnsureHandle();
@@ -391,7 +389,12 @@ sealed partial class Desktop
             }
             else SetWindowLong(Handle, -20, style);
             Exclude(Handle);
+            // Stay shown, empty and off every display. Showing a window is what stalls, moving one is free.
+            Place(Away, false);
+            window.Show();
         }
+
+        static readonly CGRect Away = new(-32000, -32000, 8, 8);
 
         public static Overlay Rent(UIElement content, CGRect pixels)
         {
@@ -409,7 +412,7 @@ sealed partial class Desktop
             }
             overlay.released = false;
             overlay.window.Content = content;
-            overlay.Place(pixels);
+            overlay.Place(pixels, true);
             return overlay;
         }
 
@@ -418,7 +421,7 @@ sealed partial class Desktop
             if (pool.Count >= 3) return;
             Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
             {
-                if (pool.Count >= 3) return;
+                if (pool.Count >= 3) { Rehearse(); return; }
                 var overlay = new Overlay();
                 if (overlay.composited == Composited) pool.Push(overlay);
                 else overlay.window.Close();
@@ -426,21 +429,32 @@ sealed partial class Desktop
             });
         }
 
-        /// Moves the window in whole screen pixels. A move never redraws its content.
-        public void Place(CGRect pixels)
+        // Plays one complete flight off every display, so the first real one starts
+        // with its code compiled, its text measured and its brushes made.
+        static void Rehearse()
         {
-            if (pixels == Placed) return;
-            bool sized = pixels.Size != Placed.Size;
-            Placed = pixels;
-            GuideNative.SetWindowPos(Handle, 0, (int)pixels.X, (int)pixels.Y, (int)pixels.Width, (int)pixels.Height,
-                0x0010u | 0x0004u | (sized ? 0u : 0x0001u));
+            if (rehearsed) return;
+            rehearsed = true;
+            var flight = new Flight(new(100, 100), new(400, 300))
+            {
+                Duration = 0.05, Click = true, Callout = "Airglide", WorkerLabel = "Airglide",
+                Highlight = new CGRect(400, 300, 200, 100)
+            };
+            var stage = new FlightStage(flight, new(Away.X, Away.Y, 2000, 1500), 1, new(2000, 1500));
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            timer.Tick += (_, _) => { timer.Stop(); stage.Dismiss(); };
+            timer.Start();
         }
 
-        public void Show()
+        /// Moves the window in whole screen pixels. A move never redraws its content.
+        /// `raise` also lifts it above every other topmost window.
+        public void Place(CGRect pixels, bool raise = false)
         {
-            if (shown) return;
-            shown = true;
-            window.Show();
+            if (pixels == Placed && !raise) return;
+            bool sized = pixels.Size != Placed.Size;
+            Placed = pixels;
+            GuideNative.SetWindowPos(Handle, raise ? -1 : 0, (int)pixels.X, (int)pixels.Y, (int)pixels.Width, (int)pixels.Height,
+                0x0010u | (raise ? 0u : 0x0004u) | (sized ? 0u : 0x0001u));
         }
 
         public void Release(bool fade)
@@ -458,7 +472,7 @@ sealed partial class Desktop
             else Empty();
         }
 
-        // Show one empty frame before hiding, so a reused window never flashes what it held last.
+        // Show one empty frame before leaving, so a reused window never flashes what it held last.
         void Empty()
         {
             window.Content = null;
@@ -467,9 +481,7 @@ sealed partial class Desktop
             {
                 timer.Stop();
                 if (!released) return;
-                window.Hide();
-                shown = false;
-                Place(new CGRect(-32000, -32000, 8, 8));
+                Place(Away);
                 if (pool.Count < Keep && composited == Composited) pool.Push(this);
                 else window.Close();
             };

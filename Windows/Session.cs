@@ -112,7 +112,8 @@ partial class Bar
 
         public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null)
         {
-            var state = new Workspace(Bounds);
+            // Airglide's own bar and review panel are never the target, even while they have the keyboard.
+            var state = new Workspace(primary.desktop);
             return new(state.Front,state.FrontBundle,state.Windows.FirstOrDefault(window => window.Pid == state.Front)?.Id,
                 controlName,controlFrame);
         }
@@ -120,7 +121,7 @@ partial class Bar
         public ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic)
         {
             var snapshot = Permissions;
-            var state = new Workspace(Bounds);
+            var state = new Workspace(primary.desktop);
             var front = state.Windows.FirstOrDefault(window => window.Pid == state.Front);
             var type = new StringBuilder(256);
             if (front != null) GetClassName(front.Id,type,type.Capacity);
@@ -193,6 +194,7 @@ partial class Bar
     {
         appChanged = (_,_,window,_,_,_,_) =>
         {
+            Desktop.NoteForeground(window);
             if (!IsVisible || rules?.IsActive == true) return;
             GetWindowThreadProcessId(window,out int pid);
             if (pid == 0 || pid == Environment.ProcessId) return;
@@ -333,6 +335,7 @@ static class SessionDesktopChecks
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern nint SendMessageW(nint window,int message,nint wide,string text);
     [DllImport("user32")] static extern nint SendMessageW(nint window,int message,nint wide,nint low);
     [DllImport("user32")] static extern bool ShowWindow(nint window,int command);
+    [DllImport("user32")] static extern bool MoveWindow(nint window,int x,int y,int width,int height,bool repaint);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
     const int WM_SETTEXT = 0x000C, EM_SETSEL = 0x00B1;
 
@@ -385,6 +388,17 @@ static class SessionDesktopChecks
             }
             // A window restored a moment ago may still be settling into place. A press refused because
             // the control moved is asked for again once, the way a person would.
+            // Notepad sits below the bar, so the bar never covers the control it presses.
+            if (first is int shownPid)
+            {
+                using var shown = Process.GetProcessById(shownPid);
+                var area = Forms.Screen.PrimaryScreen!.WorkingArea;
+                MoveWindow(shown.MainWindowHandle,area.Left + 40,area.Top + area.Height / 2,Math.Min(700,area.Width - 80),
+                    area.Height / 2 - 40,true);
+            }
+            // The bar takes the keyboard first, as it does when the person clicks the mark and types.
+            bar.Open();
+            await Checks.Until(() => bar.IsActive);
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 await Task.Delay(800);

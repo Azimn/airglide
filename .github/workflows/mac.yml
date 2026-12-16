@@ -54,3 +54,31 @@ jobs:
           name: pointer-sweep-${{ matrix.os }}
           path: dist/pointer-sweep
           if-no-files-found: ignore
+
+  baseline:
+    name: Sweep the v0.1.0 release (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 40
+    # A diagnostic: the release users reported crashing, under the same sweep. It may die.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Put the v0.1.0 app sources in place
+        run: |
+          git checkout v0.1.0 -- Sources Package.swift build.sh Airglide.plist
+          git diff a9e0063^ a9e0063 -- Sources | git apply && echo "Side desk preview flag applied." || echo "Side desk preview flag did not apply."
+          sw_vers
+      - name: Build the app
+        run: ./build.sh
+      - name: Sweep the pointer over the running app
+        run: ./scripts/pointer-sweep.sh dist/pointer-sweep
+      - name: Keep the pointer sweep record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pointer-sweep-baseline
+          path: dist/pointer-sweep
+          if-no-files-found: ignore

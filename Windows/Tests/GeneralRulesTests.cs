@@ -436,4 +436,26 @@ public class RuleStorageTests
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
     }
+
+    [Fact]
+    public void SoundRulesAreHeardInTurkishAndAzerbaijaniToo()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string culture in new[] { "tr-TR", "az-Latn-AZ" })
+            {
+                System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+                Assert.NotNull(RuleCommand.From("If I snap, exit full screen"));
+                Assert.NotNull(RuleCommand.From("When I snap, exit full screen"));
+                Assert.NotNull(RuleCommand.From("If I say lunch, write a note saying LUNCH"));
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+        // A stored Regex keeps the culture it was made in, so each must ignore culture.
+        foreach (var type in new[] { typeof(RuleConflictDetector), typeof(RuleResolver), typeof(RuleStore), typeof(RuleCommand) })
+            foreach (var field in type.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+                .Where(field => field.FieldType == typeof(Regex)))
+                Assert.True(((Regex)field.GetValue(null)!).Options.HasFlag(RegexOptions.CultureInvariant), field.Name);
+    }
 }

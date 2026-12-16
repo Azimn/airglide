@@ -188,18 +188,18 @@ abstract record RuleCommand
 
     public static RuleCommand? From(string input)
     {
-        string text = Regex.Replace(input.Trim(), @"(?i)^please\s+", "");
+        string text = Regex.Replace(input.Trim(), @"(?i)^please\s+", "", RegexOptions.CultureInvariant);
         string normalized = RuleTrigger.Normalized(text);
         if (listing.Contains(normalized)) return new List();
-        var forget = Regex.Match(normalized, @"^(?:forget|remove|delete) (?:the |my )?(?:rule (.+)|(.+) rule|(snap|clap))\z");
+        var forget = Regex.Match(normalized, @"^(?:forget|remove|delete) (?:the |my )?(?:rule (.+)|(.+) rule|(snap|clap))\z", RegexOptions.CultureInvariant);
         if (forget.Success)
             return new Forget(forget.Groups.Cast<Group>().Skip(1).First(group => group.Success).Value);
 
-        string body = Regex.Replace(text, Prefix, "");
+        string body = Regex.Replace(text, Prefix, "", RegexOptions.CultureInvariant);
         bool isExplicit = body != text;
         if (body.Length == 0) return null;
 
-        var happened = Regex.Match(body, Event);
+        var happened = Regex.Match(body, Event, RegexOptions.CultureInvariant);
         if (happened.Success)
         {
             string name = happened.Groups[2].Value.Trim(' ', '“', '”', '"');
@@ -207,8 +207,8 @@ abstract record RuleCommand
             bool phrase = happened.Groups[1].Value.ToLowerInvariant() is "say" or "type";
             return new Save(phrase ? new RuleTrigger.Phrase(name) : new RuleTrigger.Application(name), happened.Groups[3].Value);
         }
-        var separator = Regex.Match(body, " +=>? +");
-        if (isExplicit && separator.Success && Regex.IsMatch(text, @"(?i)^(?:(?:save |add |new )?(?:a )?rule)\b"))
+        var separator = Regex.Match(body, " +=>? +", RegexOptions.CultureInvariant);
+        if (isExplicit && separator.Success && Regex.IsMatch(text, @"(?i)^(?:(?:save |add |new )?(?:a )?rule)\b", RegexOptions.CultureInvariant))
         {
             string key = body[..separator.Index];
             string task = body[(separator.Index + separator.Length)..];
@@ -226,11 +226,11 @@ abstract record RuleCommand
                 string after = $@"(?i)^(.+) {condition}{sound}[.!?]*\z";
                 foreach (string pattern in new[] { before, after })
                 {
-                    var match = Regex.Match(body, pattern);
+                    var match = Regex.Match(body, pattern, RegexOptions.CultureInvariant);
                     if (!match.Success) continue;
                     string command = match.Groups[1].Value;
                     var native = NativeRuleAction.From(command);
-                    if (!isExplicit && native == null && !Regex.IsMatch(body, "(?i)^(when|whenever|if|on) |=")) continue;
+                    if (!isExplicit && native == null && !Regex.IsMatch(body, "(?i)^(when|whenever|if|on) |=", RegexOptions.CultureInvariant)) continue;
                     return new Save(new RuleTrigger.Sound(cue), native?.RawValue ?? command);
                 }
             }

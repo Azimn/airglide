@@ -50,15 +50,15 @@ sealed record ResolvedRuleSet(
 static class RuleConflictDetector
 {
     static readonly Regex domainRegex = new(
-        @"(?i)\b(?:always\s+)?(?:use|prefer|open|send\s+with|draft\s+in)\s+(.+?)\s+(?:for|as\s+(?:my\s+)?(?:default\s+)?)\s*(.+?)[.!?]*$");
+        @"(?i)\b(?:always\s+)?(?:use|prefer|open|send\s+with|draft\s+in)\s+(.+?)\s+(?:for|as\s+(?:my\s+)?(?:default\s+)?)\s*(.+?)[.!?]*$", RegexOptions.CultureInvariant);
 
-    static readonly Regex polarityAlwaysRegex = new(@"(?i)^(?:always|please\s+always)\s+(.+?)[.!?]*$");
+    static readonly Regex polarityAlwaysRegex = new(@"(?i)^(?:always|please\s+always)\s+(.+?)[.!?]*$", RegexOptions.CultureInvariant);
 
-    static readonly Regex polarityNeverRegex = new(@"(?i)^(?:never|do\s+not|don't|dont)\s+(.+?)[.!?]*$");
+    static readonly Regex polarityNeverRegex = new(@"(?i)^(?:never|do\s+not|don't|dont)\s+(.+?)[.!?]*$", RegexOptions.CultureInvariant);
 
     public static string CanonicalDomain(string raw)
     {
-        string cleaned = string.Join(" ", Regex.Replace(RuleTrigger.Normalized(raw), @"\b(my|the|all|default|app|client)\b", "")
+        string cleaned = string.Join(" ", Regex.Replace(RuleTrigger.Normalized(raw), @"\b(my|the|all|default|app|client)\b", "", RegexOptions.CultureInvariant)
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         return cleaned switch
         {
@@ -189,7 +189,7 @@ static class RuleResolver
         (rule.Scope.Specificity, rule.Revision, index);
 
     static readonly Regex explicitInAppRegex = new(
-        @"(?i)\b(?:draft|send|write|compose|open)\s+(?:an?\s+)?(email|mail|message|note|event|link)\b.*?\b(?:in|using|with|via)\s+([A-Za-z][A-Za-z0-9 .+-]{1,30})(?:[.!?]|$)");
+        @"(?i)\b(?:draft|send|write|compose|open)\s+(?:an?\s+)?(email|mail|message|note|event|link)\b.*?\b(?:in|using|with|via)\s+([A-Za-z][A-Za-z0-9 .+-]{1,30})(?:[.!?]|$)", RegexOptions.CultureInvariant);
 
     static DomainPreference? ExtractExplicitRequestOverride(string request)
     {
@@ -235,7 +235,7 @@ abstract record RuleDirective
     {
         string raw = input.Trim();
         if (raw.Length == 0) return null;
-        string stripped = Regex.Replace(raw, @"(?i)^please\s+", "");
+        string stripped = Regex.Replace(raw, @"(?i)^please\s+", "", RegexOptions.CultureInvariant);
         string normalized = RuleTrigger.Normalized(stripped);
 
         // 1. Memory commands
@@ -246,12 +246,12 @@ abstract record RuleDirective
 
         // 3. Stop speech markers
         if (Regex.IsMatch(normalized,
-                @"^stop (?:marking |the )?(?:speech markers?|filler words?|false starts?)(?: and (?:filler words?|false starts?))?\z"))
+                @"^stop (?:marking |the )?(?:speech markers?|filler words?|false starts?)(?: and (?:filler words?|false starts?))?\z", RegexOptions.CultureInvariant))
             return new StopMarkers(null);
 
         // 4. Reposition live speech marker
         var move = Regex.Match(stripped,
-            @"^(?i)(?:move|put|place|reposition) (?:the )?(?:speech )?(?:mark|marker|label)(?:s)? (?:above|on top of|over) (?:the )?(.+?)[.!?]*\z");
+            @"^(?i)(?:move|put|place|reposition) (?:the )?(?:speech )?(?:mark|marker|label)(?:s)? (?:above|on top of|over) (?:the )?(.+?)[.!?]*\z", RegexOptions.CultureInvariant);
         if (move.Success)
         {
             string destination = move.Groups[1].Value.Trim();
@@ -269,7 +269,7 @@ abstract record RuleDirective
 
         // 8. Replace / update rule
         var replace = Regex.Match(stripped,
-            @"^(?i)(?:change|replace|update) (?:the |my )?(.+?) (?:rule|preference) (?:to|with) (.+?)[.!?]*\z");
+            @"^(?i)(?:change|replace|update) (?:the |my )?(.+?) (?:rule|preference) (?:to|with) (.+?)[.!?]*\z", RegexOptions.CultureInvariant);
         if (replace.Success)
         {
             string target = RuleTrigger.Normalized(replace.Groups[1].Value);
@@ -279,7 +279,7 @@ abstract record RuleDirective
 
         // 9. Session-scoped rule prefix ("For this session, ..." / "Just for now, ...")
         var session = Regex.Match(stripped,
-            @"^(?i)(?:for this session|just for now|temporarily|this session only)(?:\s*[:,]\s*|\s+)(.+)\z");
+            @"^(?i)(?:for this session|just for now|temporarily|this session only)(?:\s*[:,]\s*|\s+)(.+)\z", RegexOptions.CultureInvariant);
         if (session.Success)
         {
             string inner = session.Groups[1].Value.Trim();
@@ -302,7 +302,7 @@ abstract record RuleDirective
 
     static string? Named(string normalized, string verbs)
     {
-        var match = Regex.Match(normalized, $@"^(?:{verbs}) (?:the |my )?(?:rule (.+)|(.+) rule|(.+) preference|(.+))\z");
+        var match = Regex.Match(normalized, $@"^(?:{verbs}) (?:the |my )?(?:rule (.+)|(.+) rule|(.+) preference|(.+))\z", RegexOptions.CultureInvariant);
         if (!match.Success) return null;
         string name = match.Groups.Cast<Group>().Skip(1).First(group => group.Success).Value.Trim();
         return name.Length > 0 && (kinds.Any(normalized.Contains) || name is "snap" or "clap") ? name : null;
@@ -327,12 +327,12 @@ abstract record RuleDirective
         if (hasFalseStart && hasFiller) condition = new SpeechMarkerCondition.FillerOrFalseStart();
         else if (hasFalseStart) condition = new SpeechMarkerCondition.FalseStarts();
         else if (hasFiller) condition = new SpeechMarkerCondition.FillerWords();
-        else if (Regex.Match(text, @"(?i)say\s+[“""]([^”""]+)[”""]") is { Success: true } keyword)
+        else if (Regex.Match(text, @"(?i)say\s+[“""]([^”""]+)[”""]", RegexOptions.CultureInvariant) is { Success: true } keyword)
             condition = new SpeechMarkerCondition.Keywords(new[] { keyword.Groups[1].Value });
         else return null;
 
         MarkerPlacement placement = new MarkerPlacement.TopOverlay();
-        var place = Regex.Match(text, @"(?i)(?:on top of|above|over)\s+(?:the\s+)?([^?.!]+)");
+        var place = Regex.Match(text, @"(?i)(?:on top of|above|over)\s+(?:the\s+)?([^?.!]+)", RegexOptions.CultureInvariant);
         if (place.Success && place.Groups[1].Value.Trim() is { Length: > 0 } target) placement = Anchor(target);
 
         string? targetSpeaker = lower.Contains("that i say") || lower.Contains("when i say") || lower.Contains("my head")

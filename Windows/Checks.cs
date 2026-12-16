@@ -39,15 +39,34 @@ static class Checks
     {
         path=report;
         File.WriteAllText(path,$"Airglide  ·  {Environment.OSVersion}  ·  {DateTime.UtcNow:u}\n");
+        // The checks hold the same lock as Airglide, so a running Airglide cannot take the shortcut away from them.
+        using var instance=new Mutex(true,LivePermissionClient.InstanceName,out bool first);
+        if (!first)
+        {
+            File.AppendAllText(path,"FAIL Quit the running Airglide first, then run the checks again.\n");
+            return 1;
+        }
+        // The checks keep their settings and files in a folder of their own, never the person's.
+        string home=Path.Combine(Path.GetTempPath(),"Airglide checks "+Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(home);
+        AppPaths.Data=home;
+        UserDefaults.Standard=new UserDefaults(Path.Combine(home,"defaults.json"));
         app.Startup+=async (_,_) =>
         {
+            int code=1;
             try
             {
                 await Suite();
                 File.AppendAllText(path,"All selected checks passed.\n");
-                app.Shutdown(0);
+                code=0;
             }
-            catch (Exception e) { File.AppendAllText(path,"FAIL "+e); app.Shutdown(1); }
+            catch (Exception e) { File.AppendAllText(path,"FAIL "+e); }
+            finally
+            {
+                try { Directory.Delete(home,true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+            app.Shutdown(code);
         };
         return app.Run();
     }

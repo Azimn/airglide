@@ -246,7 +246,9 @@ sealed partial class AccessSetup : Window
                 actions.Add(Push("Install",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
                 actions.Add(Push("Open Folder",() => coordinator.OpenSettings(kind),$"Open the runtime folder for {kind.Title}"));
             }
-            else actions.Add(Push("Open Settings",() => coordinator.OpenSettings(kind),$"Open Settings for {kind.Title}"));
+            // No page of Settings lifts a refusal of desktop control. Its fixes are the two buttons above.
+            else if (kind != PermissionKind.Accessibility)
+                actions.Add(Push("Open Settings",() => coordinator.OpenSettings(kind),$"Open Settings for {kind.Title}"));
         }
 
         var line = new DockPanel { LastChildFill = true };

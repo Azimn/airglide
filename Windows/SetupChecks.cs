@@ -100,7 +100,9 @@ static class SetupChecks
         using (var context = visual.RenderOpen())
         {
             context.DrawRectangle(Brushes.White,null,new Rect(0,0,width,height));
-            context.DrawRectangle(new VisualBrush(view),null,new Rect(0,0,width,height));
+            // The brush is pinned to the view's own bounds so padding and empty space stay in the picture.
+            context.DrawRectangle(new VisualBrush(view) { Stretch = Stretch.None, ViewboxUnits = BrushMappingMode.Absolute,
+                Viewbox = new Rect(0,0,width,height) },null,new Rect(0,0,width,height));
         }
         var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
         bitmap.Render(visual);

@@ -423,8 +423,10 @@ sealed partial class Speech
                 try
                 {
                     using (var wav=new WaveFileWriter(path,Format)) wav.Write(data,0,data.Length);
-                    string words=await External.Run("whisper-cli.exe",token,"-m",model,"-f",path,"-nt","-np","-l","en","-t",
-                        Math.Clamp(Environment.ProcessorCount-1,1,6).ToString(),"-bs","1");
+                    // The same quick settings the voice loop uses: a context sized to the phrase, greedy decoding, every core.
+                    string words=await External.Run("whisper-cli.exe",token,"-m",model,"-f",path,"-nt","-np","-l","en",
+                        "-t",LocalSpeech.Threads.ToString(),"-bs","1","-bo","1",
+                        "-ac",LocalSpeech.AudioContext(data.Length/2,Format.SampleRate).ToString());
                     token.ThrowIfCancellationRequested();
                     if (string.IsNullOrWhiteSpace(words) || words.StartsWith('[')) continue;
                     // A phrase is part of a request until the words describe a task. Stopping listening acts at once.

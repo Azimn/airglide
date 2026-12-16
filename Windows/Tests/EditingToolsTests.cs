@@ -257,6 +257,29 @@ public class EditingToolsTests : IDisposable
     // MARK: - Vector clock, timed repeated edits, cancellation and reopen
 
     [Fact]
+    public async Task ClockTimesAreReadTheWaySpeechIsWritten()
+    {
+        var tools = new EditingTools(tempDir);
+        await tools.Perform("Make a new square document 600", display);
+        await tools.Perform("Draw a clock", display);
+        foreach (string spoken in new[] { "Set the clock to 10:10", "Set the clock to 10.10", "set the clock to 10 10",
+            "Set the clock to 1010", "Set the clock to 10:10am", "Set the clock to 10.10 p.m.", "Set the clock to ten ten" })
+        {
+            await tools.Perform("Set clock to 3:00", display);
+            await tools.Perform(spoken, display);
+            var clock = tools.Vector.InspectClock();
+            Assert.Equal(60.0, clock.MinuteAngleDegrees ?? -1, 1);
+            Assert.Equal(305.0, clock.HourAngleDegrees ?? -1, 1);
+        }
+        await tools.Perform("Set the clock to 905", display);
+        Assert.Equal(30.0, tools.Vector.InspectClock().MinuteAngleDegrees ?? -1, 1);
+        await tools.Perform("Set the clock to eleven forty-five", display);
+        Assert.Equal(270.0, tools.Vector.InspectClock().MinuteAngleDegrees ?? -1, 1);
+        // Digits that are no time are not taken for one.
+        Assert.False(EditingTools.Accepts("Set the clock to 1075"));
+    }
+
+    [Fact]
     public async Task TestVectorClockTimedEditsCancelAndReopen()
     {
         var tools = new EditingTools(tempDir) { SecondsHandStepInterval = TimeSpan.FromMilliseconds(10) };

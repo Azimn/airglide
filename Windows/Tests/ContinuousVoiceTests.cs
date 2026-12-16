@@ -409,6 +409,14 @@ public class ContinuousVoiceTests
         var args = LocalSpeech.WhisperArguments("/tmp/model.bin", "/tmp/clip.wav", 512, "zh");
         Assert.Contains("-l", args);
         Assert.Equal("zh", args[args.IndexOf("-l") + 1]);
+        // Greedy decoding on every core, with a context sized to the phrase instead of the 30-second window.
+        Assert.Equal((LocalSpeech.Threads.ToString(), "512", "1", "1"),
+            (args[args.IndexOf("-t") + 1], args[args.IndexOf("-ac") + 1], args[args.IndexOf("-bs") + 1], args[args.IndexOf("-bo") + 1]));
+        Assert.Contains("-nt", args);
+        Assert.Equal(Math.Clamp(Environment.ProcessorCount, 1, 16), LocalSpeech.Threads);
+        Assert.Equal(384, LocalSpeech.AudioContext(16000, 16000));
+        Assert.Equal(620, LocalSpeech.AudioContext(16000 * 10, 16000));
+        Assert.Equal(1500, LocalSpeech.AudioContext(16000 * 60, 16000));
 
         var backend = new MockSpeechBackend();
         var speech = new Speech(new SoundMonitor(), backend, new Locale("en-US"));

@@ -148,7 +148,7 @@ abstract record PlaybackCommand
         if (Is(lower, "check tool switches", "show tool switches")) return new CheckToolSwitches();
 
         // Playback analysis with field markings
-        if (Capture(normalized, @"(?i)^annotate paused frame:\s*(.+)$") is { } note && note[0].Trim() is { Length: > 0 } text)
+        if (Capture(normalized, @"(?i)^annotate paused frame(?:\s*[:,]\s*|\s+)(.+)$") is { } note && note[0].Trim() is { Length: > 0 } text)
             return new AddFieldMarking("text", text);
         if (Capture(normalized, @"(?i)^add field marking (.+)$") is { } mark && mark[0].Trim() is { Length: > 0 } detail)
             return new AddFieldMarking("marking", detail);

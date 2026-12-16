@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Buffers.Binary;
 
 namespace Airglide;
@@ -338,12 +339,21 @@ sealed partial class LocalSpeech
         }
     }
 
+    /// One decoding thread per processor, as many as Whisper uses well.
+    public static int Threads => Math.Clamp(Environment.ProcessorCount, 1, 16);
+
+    /// Whisper's audio context for an utterance: a short phrase needs only a fraction of the 30-second window
+    /// (1500), which is most of what makes each decode slow. A floor of 384 keeps accuracy for short words.
+    public static int AudioContext(int sampleCount, double rate) =>
+        Math.Min(1500, Math.Max(384, (int)(sampleCount / rate * 50) + 120));
+
     public static List<string> WhisperArguments(string model, string audioPath, int context, string? language = null)
     {
         var args = new List<string>
         {
             "-m", model, "-ng", "-np", "-nt", "-nf",
-            "-bs", "1", "-bo", "1", "-t", "8", "-ac", context.ToString()
+            "-bs", "1", "-bo", "1", "-t", Threads.ToString(CultureInfo.InvariantCulture),
+            "-ac", context.ToString(CultureInfo.InvariantCulture)
         };
         if (!string.IsNullOrEmpty(language)) args.AddRange(new[] { "-l", language });
         args.Add(audioPath);
@@ -364,7 +374,7 @@ sealed partial class LocalSpeech
             if (!(rate > 0)) throw new UserIssue("Unsupported sound format.");
             WriteAudio(url, samples, rate);
             // Short utterances need only a fraction of Whisper's 30-second context.
-            int context = Math.Min(1500, Math.Max(384, (int)(samples.Length / rate * 50) + 120));
+            int context = AudioContext(samples.Length, rate);
             var args = WhisperArguments(model, url, context, language);
             byte[] output = await LocalProcess.Whisper.Run(args, token).ConfigureAwait(false);
             string text = Encoding.UTF8.GetString(output).Trim();

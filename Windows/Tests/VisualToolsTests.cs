@@ -99,6 +99,21 @@ public sealed class VisualToolsTests : IDisposable
     // Contract and strict intent parsing
 
     [Fact]
+    public void DiagramTopicsAreHeardWithOrWithoutTheColon()
+    {
+        foreach (string spoken in new[] { "add to diagram: Model under Speed", "Add to Diagram, Model under Speed", "add to diagram Model under Speed" })
+            Assert.Equal(new VisualIntent.AddDiagramTopic("Model", "Speed", false), VisualIntent.Parse(spoken));
+        Assert.Equal(new VisualIntent.AddDiagramTopic("Ship it", null, true), VisualIntent.Parse("Add summary to diagram, Ship it"));
+        foreach (string spoken in new[] { "add canvas note: Keep it", "Add canvas note, Keep it", "add canvas note Keep it" })
+            Assert.Equal(new VisualIntent.AddAnnotation("Keep it", CanvasAnnotation.AnnotationKind.Note), VisualIntent.Parse(spoken));
+        Assert.Equal(new VisualIntent.AddAnnotation("Pose approved", CanvasAnnotation.AnnotationKind.Transcript),
+            VisualIntent.Parse("Transcribe to canvas, Pose approved"));
+        Assert.Equal(new VisualIntent.StartLiveDiagram("Roadmap"), VisualIntent.Parse("Start live diagram, Roadmap"));
+        foreach (string spoken in new[] { "Annotate paused frame: Speaker", "Annotate paused frame, Speaker", "annotate paused frame Speaker" })
+            Assert.Equal(new PlaybackCommand.AddFieldMarking("text", "Speaker"), PlaybackCommand.Parse(spoken));
+    }
+
+    [Fact]
     public void TestContractDefaultInitAndStrictAccepts()
     {
         var defaultInstance = new VisualTools();

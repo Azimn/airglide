@@ -240,10 +240,10 @@ abstract record VisualIntent
         if (lower.Contains("draw what we talk about") || lower.StartsWith("start live diagram", StringComparison.Ordinal) ||
             lower.StartsWith("start diagram in excalidraw", StringComparison.Ordinal) || lower.StartsWith("open live diagram", StringComparison.Ordinal))
             return new StartLiveDiagram(ExtractAfterColon(trimmed));
-        var prefix = Regex.Match(trimmed, @"(?i)^(?:add red summary to diagram|add summary to diagram)\s*:\s*", Plain);
+        var prefix = Regex.Match(trimmed, @"(?i)^(?:add red summary to diagram|add summary to diagram)(?:\s*[:,]\s*|\s+)", Plain);
         if (prefix.Success && trimmed[prefix.Length..].Trim() is { Length: > 0 } summary)
             return new AddDiagramTopic(summary, null, true);
-        prefix = Regex.Match(trimmed, @"(?i)^(?:add to diagram|diagram topic)\s*:\s*", Plain);
+        prefix = Regex.Match(trimmed, @"(?i)^(?:add to diagram|diagram topic)(?:\s*[:,]\s*|\s+)", Plain);
         if (prefix.Success)
         {
             string rest = trimmed[prefix.Length..].Trim();
@@ -286,11 +286,11 @@ abstract record VisualIntent
             if (added.Count > 0 || removed.Count > 0) return new RevisePortrait(added, removed);
         }
 
-        prefix = Regex.Match(trimmed, @"(?i)^add canvas (note|task)\s*:\s*", Plain);
+        prefix = Regex.Match(trimmed, @"(?i)^add canvas (note|task)(?:\s*[:,]\s*|\s+)", Plain);
         if (prefix.Success && trimmed[prefix.Length..].Trim() is { Length: > 0 } text)
             return new AddAnnotation(text, prefix.Value.ToLowerInvariant().Contains("task")
                 ? CanvasAnnotation.AnnotationKind.Task : CanvasAnnotation.AnnotationKind.Note);
-        prefix = Regex.Match(trimmed, @"(?i)^transcribe to canvas\s*:\s*", Plain);
+        prefix = Regex.Match(trimmed, @"(?i)^transcribe to canvas(?:\s*[:,]\s*|\s+)", Plain);
         if (prefix.Success && trimmed[prefix.Length..].Trim() is { Length: > 0 } transcript)
             return new AddAnnotation(transcript, CanvasAnnotation.AnnotationKind.Transcript);
 
@@ -336,9 +336,11 @@ abstract record VisualIntent
         return match.Success && match.Groups[1].Value.Trim() is { Length: > 0 } body ? body : null;
     }
 
+    // What follows the lead-in's colon, or the comma a speech recognizer writes in its place.
     static string? ExtractAfterColon(string text)
     {
         int index = text.IndexOf(':');
+        if (index < 0) index = text.IndexOf(',');
         return index >= 0 && text[(index + 1)..].Trim() is { Length: > 0 } tail ? tail : null;
     }
 

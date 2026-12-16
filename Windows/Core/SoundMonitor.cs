@@ -168,14 +168,8 @@ sealed record AudioClassificationFrame(double Timestamp, string TopIdentifier, d
 
 sealed record AudioTriggerEvent(AudioCueKind Cue, double Confidence, SignalCertainty Certainty, double Timestamp)
 {
-    readonly string? identifier;
-
     public Guid Id { get; init; } = Guid.NewGuid();
-    public string Identifier
-    {
-        get => identifier ?? Cue.ClassifierIdentifier;
-        init => identifier = value;
-    }
+    public string Identifier { get; init; } = Cue.ClassifierIdentifier;
     public string? CompetingIdentifier { get; init; }
     public double? CompetingConfidence { get; init; }
     public AudioSourcePath SourcePath { get; init; } = new AudioSourcePath.LocalMicrophone();

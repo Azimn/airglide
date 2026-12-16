@@ -473,18 +473,61 @@ sealed partial class NativeControl
         return foreground != 0 && Pid(foreground) == pid && IsFront(foreground, pid) ? foreground : 0;
     }
 
-    /// The window a request is about: the foreground window, or the first ordinary window
-    /// behind Airglide's own.
+    /// The window a request is about: the foreground window, the app that was last in front
+    /// before Airglide, or the first ordinary window behind Airglide's own.
     public static (nint Window, int Pid) Front(OverlayExclusionPolicy? policy = null)
     {
         policy ??= OverlayExclusionPolicy.AirglideDefault;
+        ActivationHistory.Start();
         nint foreground = GetForegroundWindow();
         if (foreground != 0 && Pid(foreground) is int pid && pid > 0 && !policy.IsExcluded(pid, ProcessName(pid)))
             return (foreground, pid);
-        foreach (var item in CurrentWindowDescriptors())
-            if (!policy.IsExcluded(item) && !item.IsMinimized && item.Title is { Length: > 0 })
-                return (item.WindowID, item.Pid);
-        return (0, -1);
+        WindowCandidate? recent = null;
+        if (ActivationHistory.Last is var last && last != 0 && WindowBounds(last) != null && Pid(last) is int lastPid
+            && lastPid > 0 && !policy.IsExcluded(lastPid, ProcessName(lastPid)))
+            recent = new(last, lastPid, Ordinary(last, WindowTitle(last)), false);
+        var zOrder = CurrentWindowDescriptors()
+            .Where(item => !policy.IsExcluded(item) && !item.IsMinimized && item.Layer == 0)
+            .Select(item => new WindowCandidate(item.WindowID, item.Pid, Ordinary(item.WindowID, item.Title),
+                (GetWindowLongPtrW(item.WindowID, -20) & 0x8) != 0));
+        return PickFront(recent, zOrder);
+    }
+
+    // A titled window of its own that can be seen and clicked: not a tool window, not owned by
+    // another window, not click-through and not fully transparent.
+    static bool Ordinary(nint window, string? title)
+    {
+        if (title is not { Length: > 0 } || GetWindow(window, 4) != 0) return false;
+        long extended = GetWindowLongPtrW(window, -20);
+        const long tool = 0x80, transparent = 0x20, layered = 0x80000;
+        if ((extended & (tool | transparent)) != 0) return false;
+        return (extended & layered) == 0 || !GetLayeredWindowAttributes(window, out _, out byte alpha, out uint flags)
+            || (flags & 2) == 0 || alpha > 0;
+    }
+
+    /// The last window of another app that had the foreground, kept from Windows' own
+    /// foreground notifications on the interface thread.
+    static class ActivationHistory
+    {
+        static nint last;
+        static nint hook;
+        static WinEventProc? callback;
+        public static nint Last => Volatile.Read(ref last);
+
+        public static void Start()
+        {
+            if (Volatile.Read(ref hook) != 0 || Application.Current?.Dispatcher is not { } dispatcher) return;
+            if (!dispatcher.CheckAccess()) { dispatcher.BeginInvoke(Start); return; }
+            callback = (_, _, window, _, _, _, _) => Remember(window);
+            hook = SetWinEventHook(0x0003, 0x0003, 0, callback, 0, 0, 0);
+            Remember(GetForegroundWindow());
+        }
+
+        static void Remember(nint window)
+        {
+            if (window != 0 && Pid(window) is int pid && pid > 0 && pid != Environment.ProcessId)
+                Volatile.Write(ref last, GetAncestor(window, 2) is var top && top != 0 ? top : window);
+        }
     }
 
     static bool IsFront(nint window, int pid)
@@ -852,6 +895,10 @@ sealed partial class NativeControl
     [DllImport("user32")] static extern nint GetWindow(nint window, int relation);
     [DllImport("user32")] static extern bool EnumWindows(Visit visit, nint argument);
     [DllImport("user32")] static extern nint GetWindowLongPtrW(nint window, int index);
+    [DllImport("user32")] static extern bool GetLayeredWindowAttributes(nint window, out uint key, out byte alpha, out uint flags);
+    delegate void WinEventProc(nint hook, uint type, nint window, int objectID, int childID, uint thread, uint time);
+    [DllImport("user32")] static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventProc callback,
+        uint process, uint thread, uint flags);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(nint window, [Out] char[] text, int count);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, [Out] char[] text, int count);
     [DllImport("user32")] static extern nint MonitorFromRect(ref NativeRect rect, int flags);

@@ -13,6 +13,22 @@ public class Actions
     }
 
     [Fact]
+    public void TestFrontWindowBehindAirglide()
+    {
+        var pip = new NativeControl.WindowCandidate(1, 10, Ordinary: true, Topmost: true);
+        var tool = new NativeControl.WindowCandidate(2, 11, Ordinary: false, Topmost: false);
+        var editor = new NativeControl.WindowCandidate(3, 12, Ordinary: true, Topmost: false);
+        // An always-on-top window of another app does not become the front app while a normal one is there.
+        Assert.Equal((3, 12), NativeControl.PickFront(null, new[] { pip, tool, editor }));
+        Assert.Equal((1, 10), NativeControl.PickFront(null, new[] { tool, pip }));
+        Assert.Equal((0, -1), NativeControl.PickFront(null, new[] { tool }));
+        // The app last in front wins over the stacking order.
+        var recent = new NativeControl.WindowCandidate(4, 13, Ordinary: true, Topmost: false);
+        Assert.Equal((4, 13), NativeControl.PickFront(recent, new[] { pip, editor }));
+        Assert.Equal((3, 12), NativeControl.PickFront(recent with { Ordinary = false }, new[] { pip, editor }));
+    }
+
+    [Fact]
     public void TestNativeControlReferences()
     {
         var click = Assert.IsType<NamedClick>(NamedClick.Parse("Click the Save button in Notepad."));

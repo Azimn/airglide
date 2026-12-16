@@ -24,7 +24,7 @@ partial class Tools
 
     public async Task<Result> OnSide(string prompt, string lastReply, Profile? profile, SideDesk side, Desktop desktop, CancellationToken token)
     {
-        if (Regex.IsMatch(prompt, @"(?i)^(open|show|move) (that|it)$")) return new(ShowLast(side, lastReply));
+        if (Regex.IsMatch(prompt, @"(?i)^(open|show|move) (that|it)$", RegexOptions.CultureInvariant)) return new(ShowLast(side, lastReply));
         var step = SideDesk.Note(prompt, LastOutput) ?? Direct(prompt);
         if (step == null && profile?.Kind == Profile.Tools)
             step = await Provider.Next(profile, Instructions + "\nLast output: " + Context + "\nUser: " + prompt, "", token);

@@ -527,4 +527,19 @@ public class SideDeskTests
         Assert.True(new SecureInputReader(() => true, () => throw new InvalidOperationException()).Read());
         Assert.False(new SecureInputReader(() => false, () => false).Read());
     }
+
+    [Fact]
+    public void ScreenWordsAreHeardInTurkishToo()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+            Assert.False(new DisplayRequest("SHOW IT ON THE PRIMARY SCREEN").Secondary);
+            Assert.True(new DisplayRequest("SHOW IT ON THE PRIMARY SCREEN").HandoffToPrimary);
+            Assert.Equal("Hi", DisplayRequest.Note("WRITE Hi", null)?.Text);
+            Assert.Equal("See You!", Tools.Direct("PLEASE WRITE A NOTE SAYING See You!")?.Text);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+    }
 }

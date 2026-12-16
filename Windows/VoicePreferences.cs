@@ -313,6 +313,29 @@ sealed class VoicePreferences : DockPanel
         }
     }
 
+    /// Saves a picture of the window's content for the check report.
+    static void Picture(Window window,string name)
+    {
+        var content=(FrameworkElement)window.Content;
+        content.UpdateLayout();
+        var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap(Math.Max(1,(int)content.ActualWidth),
+            Math.Max(1,(int)content.ActualHeight),96,96,PixelFormats.Pbgra32);
+        var visual=new DrawingVisual();
+        using (var context=visual.RenderOpen())
+        {
+            var area=new Rect(0,0,content.ActualWidth,content.ActualHeight);
+            context.DrawRectangle(Brushes.White,null,area);
+            context.DrawRectangle(new VisualBrush(content),null,area);
+        }
+        bitmap.Render(visual);
+        var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        string folder=System.IO.Path.Combine(Environment.CurrentDirectory,"artifacts");
+        Directory.CreateDirectory(folder);
+        using var file=File.Create(System.IO.Path.Combine(folder,name));
+        encoder.Save(file);
+    }
+
     static void Click(System.Windows.Controls.Primitives.ButtonBase button) =>
         button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
 
@@ -336,6 +359,7 @@ sealed class VoicePreferences : DockPanel
             Checks.Check(view.enabled.IsChecked==false && view.picker.Visibility==Visibility.Collapsed &&
                 view.stop.Visibility==Visibility.Collapsed && ((ComboBoxItem)view.model.SelectedItem).Content is "Flash v2.5" &&
                 ((ComboBoxItem)view.mode.SelectedItem).Content is "All final replies","The Voice page opens on the saved settings");
+            Picture(window,"voice-preferences-1-initial.png");
 
             Click(view.load);
             await view.Pending.WaitAsync(TimeSpan.FromSeconds(5));
@@ -347,6 +371,7 @@ sealed class VoicePreferences : DockPanel
             Click(view.load);
             Checks.Check(!view.form.IsEnabled && view.stop.Visibility==Visibility.Visible && !view.save.IsEnabled,
                 "The page is busy and offers Stop while voices load");
+            Picture(window,"voice-preferences-2-loading.png");
             await view.Pending.WaitAsync(TimeSpan.FromSeconds(5));
             fixture.Delay=0;
             Checks.Check(view.message.Text=="" && view.picker.Items.Count==3 && view.picker.Visibility==Visibility.Visible &&
@@ -356,6 +381,7 @@ sealed class VoicePreferences : DockPanel
             view.picker.SelectedIndex=2;
             Checks.Check(view.voiceID.Text=="b" && view.settings.VoiceName=="Bella" && view.picker.Items.Count==2,
                 "Picking a voice fills in its ID and name");
+            Picture(window,"voice-preferences-3-voices.png");
             view.model.SelectedIndex=1;
             view.mode.SelectedIndex=1;
             Click(view.preview);
@@ -368,6 +394,7 @@ sealed class VoicePreferences : DockPanel
             Click(view.save);
             Checks.Check(closed==0 && stored=="" && view.message.Text=="Enter an ElevenLabs voice ID." && !output.Settings.Enabled,
                 "An invalid voice ID keeps the page open and saves nothing");
+            Picture(window,"voice-preferences-4-invalid.png");
 
             view.voiceID.Text="b";
             Click(view.save);
@@ -393,6 +420,7 @@ sealed class VoicePreferences : DockPanel
             Click(view.remove);
             Checks.Check(view.enabled.IsChecked==false && !view.enabled.IsEnabled && !view.key.IsEnabled && !view.voiceSection.IsEnabled,
                 "Removing the key turns spoken replies off unless Windows speech stands in");
+            Picture(window,"voice-preferences-5-removing-key.png");
             view.fallback.IsChecked=true;
             Click(view.fallback);
             view.enabled.IsChecked=true;

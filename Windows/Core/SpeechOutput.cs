@@ -430,6 +430,9 @@ file static class SpokenText
         return space < 0 || space == text.Length - 1 ? null : text[(space + 1)..];
     }
 
+    /// The reply with a style patch layered over its own.
+    public static Reply Styled(Reply reply, ReplyStyle patch) => reply with { Style = reply.Style.Apply(patch) };
+
     public static string ExtractJSONObject(string text)
     {
         string trimmed = (text ?? "").Trim();
@@ -552,7 +555,7 @@ sealed record LiveTranslationState
     {
         if (LastTranslatedText is not { Length: > 0 } text) return null;
         var reply = new Reply(text);
-        return style == null ? reply : reply.Styled(style);
+        return style == null ? reply : SpokenText.Styled(reply, style);
     }
 }
 
@@ -770,7 +773,7 @@ sealed record RecapPanel
         }
     }
 
-    public Reply AsReply() => new Reply(FormattedText).Styled(Style);
+    public Reply AsReply() => SpokenText.Styled(new Reply(FormattedText), Style);
 
     public bool Equals(RecapPanel? other) =>
         other != null && Id == other.Id && Heading == other.Heading && Style == other.Style && Items.SequenceEqual(other.Items);

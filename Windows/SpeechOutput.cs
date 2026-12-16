@@ -91,6 +91,13 @@ static class SpeechOutputChecks
         return stream.ToArray();
     }
 
+    static void Note(string line)
+    {
+        string folder=Path.Combine(Environment.CurrentDirectory,"artifacts");
+        Directory.CreateDirectory(folder);
+        File.AppendAllText(Path.Combine(folder,"speech-output.txt"),line+"\n");
+    }
+
     [Check]
     static async Task SpokenRepliesRunThroughTheWholePipeline()
     {
@@ -136,12 +143,13 @@ static class SpeechOutputChecks
             Checks.Check(reader.WaveFormat.SampleRate==44100 && total>0 && loudest<.01,
                 "MP3 speech audio decodes to 44.1 kHz PCM and silence reads as a resting meter");
         }
-        catch (UserIssue e) { Checks.Check(true,"SKIP MP3 decoding: no MP3 codec on this machine · "+e.Message); }
+        catch (UserIssue e) { Checks.Skip("MP3 decoding: no MP3 codec on this machine · "+e.Message); }
         using var wave=Speaker.Decode(Tone());
         var tone=new float[4096];
         int count=wave.ToSampleProvider().Read(tone,0,tone.Length);
         double level=Speaker.Meter.LevelOf(tone,0,count,1);
         Checks.Check(Math.Abs(level-Math.Pow(.25/Math.Sqrt(2),2.0/3))<.02,$"A quarter-scale tone reads {level:F2} on the voice meter");
+        Note($"Quarter-scale 440 Hz tone on the voice meter: {level:F3}");
         await Task.CompletedTask;
     }
 
@@ -151,14 +159,14 @@ static class SpeechOutputChecks
         if (!Speaker.HasOutput)
         {
             await RejectsWithoutOutput();
-            Checks.Check(true,"SKIP real playback: no audio output device on this machine");
+            Checks.Skip("Real playback: no audio output device on this machine");
             return;
         }
         var levels=new List<double>();
         var clock=Stopwatch.StartNew();
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
         try { await Speaker.Play(Tone(.4,.05f),levels.Add,limit.Token); }
-        catch (UserIssue e) { Checks.Check(true,"SKIP real playback: "+e.Message); return; }
+        catch (UserIssue e) { Checks.Skip("Real playback: "+e.Message); return; }
         Checks.Check(levels.Count>3 && levels.Max()>.05 && levels.Last()==0 && clock.ElapsedMilliseconds>=300,
             "A clip plays on the default output, reports its level and ends at rest");
         using var stop=new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
@@ -186,11 +194,13 @@ static class SpeechOutputChecks
         byte[] clip;
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try { clip=await SystemLocalSpeech.Synthesize("Hello, this is Airglide.",limit.Token); }
-        catch (UserIssue e) { Checks.Check(true,"SKIP Windows voice: "+e.Message); return; }
-        catch (OperationCanceledException) { Checks.Check(true,"SKIP Windows voice: synthesis did not finish in time"); return; }
+        catch (UserIssue e) { Checks.Skip("Windows voice: "+e.Message); return; }
+        catch (OperationCanceledException) { Checks.Skip("Windows voice: synthesis did not finish in time"); return; }
         using (var reader=Speaker.Decode(clip))
             Checks.Check(reader.TotalTime>TimeSpan.FromMilliseconds(300) && reader.TotalTime<TimeSpan.FromSeconds(15),
                 $"The Windows voice renders a {reader.TotalTime.TotalSeconds:F1} s clip without an audio device");
+        using (var reader=Speaker.Decode(clip))
+            Note($"Windows voice clip for \"Hello, this is Airglide.\": {reader.TotalTime.TotalSeconds:F2} s, {reader.WaveFormat.SampleRate} Hz, {reader.WaveFormat.Channels} channel, {clip.Length} bytes");
 
         var recorder=new Recorder();
         var local=new Relay(recorder);

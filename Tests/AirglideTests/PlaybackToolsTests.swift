@@ -573,6 +573,26 @@ final class PlaybackToolsTests: XCTestCase {
         XCTAssertTrue(player.state.isMuted)
     }
 
+    @MainActor
+    func testPausedFrameAnnotationsAreHeardWithOrWithoutTheColon() async throws {
+        let display = try makeDisplay()
+        let player = MockMediaPlayer(playerName: "Sports Player", trackTitle: "FootballClip.mp4", transport: .playing, positionSeconds: 14.0, durationSeconds: 60.0)
+        let tools = PlaybackTools(player: player)
+        _ = try await tools.perform("Pause the clip", display: display)
+
+        let spoken = ["Annotate paused frame: Offside line", "Annotate paused frame, Offside line", "annotate paused frame Offside line"]
+        for request in spoken {
+            XCTAssertTrue(PlaybackTools.accepts(request), request)
+            _ = try await tools.perform(request, display: display)
+        }
+        XCTAssertEqual(tools.fieldMarkings.count, spoken.count)
+        for marking in tools.fieldMarkings {
+            guard case .text(let content, _, _, _) = marking.kind else { return XCTFail("Expected a text marking") }
+            XCTAssertEqual(content, "Offside line")
+        }
+        XCTAssertFalse(PlaybackTools.accepts("annotate paused frame"))
+    }
+
     // MARK: - Resilience: retries, cancellation, and changed target
 
     @MainActor

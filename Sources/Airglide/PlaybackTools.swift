@@ -191,7 +191,8 @@ enum PlaybackCommand: Equatable, Sendable {
         }
 
         // SD-63: Playback analysis with field markings
-        if let groups = capture(normalized, pattern: #"(?i)^annotate paused frame:\s*(.+)$"#),
+        // Speech recognizers rarely write the colon after the lead-in: a comma or nothing counts too.
+        if let groups = capture(normalized, pattern: #"(?i)^annotate paused frame(?:\s*[:,]\s*|\s+)(.+)$"#),
            let text = groups.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             return .addFieldMarking(kind: "text", detail: text)
         }

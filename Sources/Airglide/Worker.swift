@@ -41,7 +41,7 @@ struct Assignment {
 enum HearingCheck {
     /// "Can you hear me?" in the words of a request, after any parallel cue.
     static func matches(_ prompt: String, parallel: Bool) -> Bool {
-        let check = prompt.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        let check = CommandPhrase.normalized(prompt)
         return ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
             || (parallel && check == "hear me")
     }

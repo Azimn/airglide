@@ -10,6 +10,19 @@ enum SelectionImport: String {
     case inbox = "use selected inbox"
     case analytics = "use selected analytics"
 
+    /// The phrase typed or spoken, in any case and with the punctuation a speech recognizer adds.
+    /// Whisper also writes "chart selected table" as "chart select a table".
+    init?(phrase: String) {
+        let words = CommandPhrase.normalized(phrase)
+        if let exact = SelectionImport(rawValue: words) {
+            self = exact
+        } else if words.wholeMatch(of: #/chart select(?:ed)? (?:a |the )?tables?/#) != nil {
+            self = .chart
+        } else {
+            return nil
+        }
+    }
+
     static func isEmail(_ value: String) -> Bool {
         value.wholeMatch(of: #/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/#) != nil
     }

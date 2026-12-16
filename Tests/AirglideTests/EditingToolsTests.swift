@@ -125,6 +125,8 @@ final class EditingToolsTests: XCTestCase {
 
         let opened = try await tools.perform("open clip \(clipA.path)", display: display)
         XCTAssertTrue(opened.contains("ClipA"))
+        // With the movie open, an export needs no word for it.
+        XCTAssertFalse(tools.exportsWithoutMovie("Export as Premature Draft"))
 
         _ = try await tools.perform("go to 0:01", display: display)
         XCTAssertEqual(tools.studio.state.position, 1.0, accuracy: 0.01)
@@ -217,6 +219,161 @@ final class EditingToolsTests: XCTestCase {
         let savedVerification = try tools.shader.verify()
         XCTAssertTrue(savedVerification.isSaved)
         XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(savedVerification.savedURL).path))
+    }
+
+    // MARK: - Clock times as speech recognizers write them
+
+    @MainActor
+    func testClockTimesAreReadTheWaySpeechIsWritten() async throws {
+        let display = try testDesktop()
+        let tools = EditingTools(outputDirectory: tempDir)
+        _ = try await tools.perform("Make a new square document 600", display: display)
+        _ = try await tools.perform("Draw a clock", display: display)
+
+        for spoken in ["Set the clock to 10:10", "Set the clock to 10.10", "set the clock to 10 10", "Set the clock to 1010",
+                       "Set the clock to 10:10am", "Set the clock to 10.10 p.m.", "Set the clock to 1010 PM",
+                       "Set the clock to ten ten"] {
+            _ = try await tools.perform("Set clock to 3:00", display: display)
+            XCTAssertTrue(EditingTools.accepts(spoken), spoken)
+            _ = try await tools.perform(spoken, display: display)
+            let clock = tools.vector.inspectClock()
+            XCTAssertEqual(clock.minuteAngleDegrees ?? -1, 60.0, accuracy: 0.1, spoken)
+            XCTAssertEqual(clock.hourAngleDegrees ?? -1, 305.0, accuracy: 0.1, spoken)
+        }
+
+        let others: [(spoken: String, hour: Double, minute: Double)] = [
+            ("Set the clock to 905", 272.5, 30.0),
+            ("Set the clock to ten oh five", 302.5, 30.0),
+            ("Set the clock to eleven forty-five", 352.5, 270.0),
+            ("Set the clock to seven o'clock", 210.0, 0.0),
+            ("Set the clock to seven o’clock", 210.0, 0.0)
+        ]
+        for time in others {
+            _ = try await tools.perform("Set clock to 3:00", display: display)
+            _ = try await tools.perform(time.spoken, display: display)
+            let clock = tools.vector.inspectClock()
+            XCTAssertEqual(clock.minuteAngleDegrees ?? -1, time.minute, accuracy: 0.1, time.spoken)
+            XCTAssertEqual(clock.hourAngleDegrees ?? -1, time.hour, accuracy: 0.1, time.spoken)
+        }
+
+        // A typed time with seconds reads as before.
+        _ = try await tools.perform("Set clock to 10:10:30", display: display)
+        XCTAssertEqual(tools.vector.inspectClock().minuteAngleDegrees ?? -1, 63.0, accuracy: 0.1)
+
+        // Digits that are no time are not taken for one.
+        for spoken in ["Set the clock to 1075", "Set the clock to 10.75", "Set the clock to 10 75", "Set the clock to 2400",
+                       "Set the clock to ten"] {
+            XCTAssertFalse(EditingTools.accepts(spoken), spoken)
+        }
+
+        // An impossible typed time is still reported rather than passed on.
+        do {
+            _ = try await tools.perform("Set clock to 25:00", display: display)
+            XCTFail("Expected an invalid clock time")
+        } catch let issue as UserIssue {
+            XCTAssertTrue(issue.localizedDescription.contains("valid clock time"))
+        }
+    }
+
+    @MainActor
+    func testWhisperClockRequestsDrawSetAndSaveTheClock() async throws {
+        let display = try testDesktop()
+        for spoken in ["Draw clock", "Draw clock.", "draw a clock", "Draw a clock.", "Draw an analogue clock!", "draw analog clock",
+                       "Draw the analog clock", "Please draw clock", "Draw  clock", "Draw  a  clock.", "draw   analogue   clock!"] {
+            XCTAssertTrue(EditingTools.accepts(spoken), spoken)
+        }
+        XCTAssertFalse(EditingTools.accepts("Draw clockwise arrows"))
+        XCTAssertFalse(EditingTools.accepts("draw clock hands bigger"))
+        XCTAssertFalse(EditingTools.accepts("Draw  clock  hands bigger"))
+
+        let tools = EditingTools(outputDirectory: tempDir)
+        let drawn = try await tools.perform("Draw clock", display: display)
+        XCTAssertTrue(drawn.contains("Drew editable clock"), drawn)
+        XCTAssertGreaterThan(tools.vector.inspectClock().numeralCount, 0)
+
+        for spoken in ["Set the clock to 10/10", "Set the clock to 10/10.", "set the clock to 10/10 am"] {
+            XCTAssertTrue(EditingTools.accepts(spoken), spoken)
+            _ = try await tools.perform("Set clock to 3:00", display: display)
+            _ = try await tools.perform(spoken, display: display)
+            let clock = tools.vector.inspectClock()
+            XCTAssertEqual(clock.minuteAngleDegrees ?? -1, 60.0, accuracy: 0.1, spoken)
+            XCTAssertEqual(clock.hourAngleDegrees ?? -1, 305.0, accuracy: 0.1, spoken)
+        }
+        // A slash between digits that make no time is no time.
+        for spoken in ["Set the clock to 10/75", "Set the clock to 25/10"] {
+            XCTAssertFalse(EditingTools.accepts(spoken), spoken)
+        }
+
+        // A save tells which file it wrote; a drawing step writes none.
+        _ = try await tools.perform("Save the clock", display: display)
+        XCTAssertEqual(tools.savedFile?.pathExtension, "svg")
+        _ = try await tools.perform("Add fine ticks", display: display)
+        XCTAssertNil(tools.savedFile)
+    }
+
+    @MainActor
+    func testAnExportWithNoMovieOpenOrNamedIsNoMovieEdit() {
+        let tools = EditingTools(outputDirectory: tempDir)
+        for misheard in ["Export the diagram as JPEG.", "Export Diagram as PINGO", "Let's export this and title it I Love Me",
+                         "export as Final"] {
+            XCTAssertTrue(tools.exportsWithoutMovie(misheard), misheard)
+            XCTAssertTrue(tools.runsExportWithoutMovie(misheard), misheard)
+        }
+        for named in ["Export the clip as Final", "Export this video", "Export the movie as Trailer", "export clips"] {
+            XCTAssertFalse(tools.exportsWithoutMovie(named), named)
+            XCTAssertFalse(tools.runsExportWithoutMovie(named), named)
+        }
+        for other in ["Draw clock", "zoom in 10 percent", "cancel export", "verify export"] {
+            XCTAssertFalse(tools.exportsWithoutMovie(other), other)
+            XCTAssertFalse(tools.runsExportWithoutMovie(other), other)
+        }
+        // The editor saves a photo or a clock for these, so they are no movie export to it.
+        for save in ["Export photo as Dog Corrected", "Save the clock and title it Morning"] {
+            XCTAssertTrue(tools.exportsWithoutMovie(save), save)
+            XCTAssertFalse(tools.runsExportWithoutMovie(save), save)
+        }
+        // The grammar is unchanged; only the routing asks for a movie.
+        XCTAssertTrue(EditingTools.accepts("Let's export this and title it I Love Me"))
+
+        let worker = Worker()
+        XCTAssertNil(ConversationTool("Export the diagram as JPEG.", current: worker, spoken: true))
+        guard case .editing? = ConversationTool("Export the clip as Final", current: worker, spoken: true) else {
+            return XCTFail("Expected an export that names the clip to reach the editor")
+        }
+    }
+
+    @MainActor
+    func testThePhotoAndClockSavesAreNoMovieExport() async throws {
+        let display = try testDesktop()
+        let worker = Worker()
+        worker.editor.outputDirectory = tempDir
+        func run(_ request: String) async throws -> String {
+            guard case .editing? = ConversationTool(request, current: worker, spoken: true) else {
+                XCTFail("Expected the editor to take \(request)")
+                return ""
+            }
+            return try await ConversationTool.editing.perform(request, worker: worker, display: display, config: Settings()).message ?? ""
+        }
+
+        // With a photo open, "export photo" saves the photo.
+        let source = try makeUnderexposedPhoto(name: "dog.png")
+        _ = try await worker.editor.perform("Edit photo \(source.path)", display: display)
+        XCTAssertEqual(worker.editor.activeDomain, .photo)
+        let saved = try await run("Export photo as Dog Corrected")
+        XCTAssertTrue(saved.contains("Dog Corrected.png"), saved)
+        let photo = tempDir.appendingPathComponent("Dog Corrected.png")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertEqual(worker.tools.lastSavedFile?.standardizedFileURL, photo.standardizedFileURL)
+
+        // With a clock open, "title it" does not make a save a movie export.
+        _ = try await run("Draw clock")
+        XCTAssertEqual(worker.editor.activeDomain, .vector)
+        let clock = try await run("Save the clock and title it Morning")
+        XCTAssertTrue(clock.hasPrefix("Saved "), clock)
+        XCTAssertEqual(worker.tools.lastSavedFile?.pathExtension, "svg")
+
+        // A misheard export is still no movie export while another editor is open.
+        XCTAssertNil(ConversationTool("Export the diagram as JPEG.", current: worker, spoken: true))
     }
 
     // MARK: - SD-34 & SD-36: Vector clock, timed repeated edits, cancellation & reopen

@@ -197,6 +197,9 @@ sealed partial class Bar : Window, IDisposable
         usage.Margin = new(0,4,0,0);
         usage.Visibility = Visibility.Collapsed;
         root.Children.Add(usage);
+        // Tooltips show on hover only. Keyboard focus on the mark would otherwise keep one over the status and reply.
+        ToolTipService.SetShowsToolTipOnKeyboardFocus(this,false);
+        ToolTipService.SetShowsToolTipOnKeyboardFocus(launcher,false);
         // A finished assistant does not close itself while the pointer is over its bar.
         MouseEnter += (_,_) => session.Hover(assistant,true);
         MouseLeave += (_,_) => session.Hover(assistant,false);

@@ -29,18 +29,22 @@ sealed class VoiceLoop
     public Func<string, bool>? ShouldIgnoreHeardInput { get; set; }
     /// Whether words still being spoken may be shown as status.
     public Func<bool>? ShowsPartial { get; set; }
+    /// Unfinished spoken words, held after a long quiet, for the command field. Nothing runs.
+    public Action<string>? OnDraft { get; set; }
+    /// Whether the session recognizes words as a command on its own, so they run without more words.
+    public Func<string, bool>? RecognizesCommand { get; set; }
 
     public TimeSpan IdleDelay = TimeSpan.FromMilliseconds(150);
     public TimeSpan Renewal = TimeSpan.FromSeconds(45);
-    /// When a spoken sentence ends.
+    /// When spoken words are judged, held and cut off.
     public VoiceEndpoint.Timing Timing { get => endpoint.Timings; set => endpoint.Timings = value; }
 
     Guid voiceTurn = Guid.NewGuid();
     CancellationTokenSource? voiceTask;
     CancellationTokenSource? silence;
     readonly VoiceEndpoint endpoint = new();
-    readonly SoundFloor room = new();
-    TimeSpan? lastLevel;
+    // The recognizer already started a fresh task after a final, so a submit need not start another.
+    bool freshTurn;
 
     /// Pass a Whisper model to listen with the local engine, and a voice file to hear it in place of the microphone.
     public VoiceLoop(Dictation speech, LocalSpeech localSpeech, SoundMonitor sounds,
@@ -52,6 +56,7 @@ sealed class VoiceLoop
         this.model = model;
         this.file = file;
         this.prepare = prepare ?? (token => LocalSpeech.Transcribe(new float[16000], 16000, model!, token));
+        endpoint.Recognizes = words => TaskCompleteness.IsStopPhrase(words) || (RecognizesCommand?.Invoke(words) ?? false);
     }
 
     public void ToggleMic()
@@ -83,7 +88,8 @@ sealed class VoiceLoop
                 await prepare(token);
                 token.ThrowIfCancellationRequested();
                 OnStatus?.Invoke("");
-                await localSpeech.Start(model, file, sounds, VoiceCommand, UpdateLevel, VoiceError, StopVoice, token);
+                // A decoded utterance goes through the endpoint like any final transcript.
+                await localSpeech.Start(model, file, sounds, words => Heard(words, true), UpdateLevel, VoiceError, EndOfVoice, token);
             }
             catch (Exception error)
             {
@@ -129,10 +135,7 @@ sealed class VoiceLoop
 
     void UpdateLevel(double input)
     {
-        var now = VoiceClock.Now;
-        double elapsed = lastLevel is { } last ? (now - last).TotalSeconds : 0;
-        lastLevel = now;
-        if (room.Hears(input, elapsed)) endpoint.HeardSound(now);
+        endpoint.HeardLevel(input, VoiceClock.Now);
         double next = Level + (input - Level) * (input > Level ? 0.48 : 0.16);
         if (Math.Abs(next - Level) <= 0.002) return;
         Level = next;
@@ -142,13 +145,28 @@ sealed class VoiceLoop
     void Heard(string words, bool final)
     {
         if (!Listening || Speaking) return;
-        if (string.IsNullOrWhiteSpace(words))
+        var now = VoiceClock.Now;
+        bool changed = endpoint.Heard(words, final, now);
+        if (TaskCompleteness.IsStopListening(words) && !(ShouldIgnoreHeardInput?.Invoke(words) ?? false))
         {
-            if (final && !endpoint.IsOpen) StartDictation(afterIdle: true);
+            StopVoice();
             return;
         }
-        if (!endpoint.Hear(words, VoiceClock.Now) && !final) return;
-        if (ShowsPartial?.Invoke() ?? true) OnStatus?.Invoke(endpoint.Text);
+        if (changed && (ShowsPartial?.Invoke() ?? true)) OnStatus?.Invoke(endpoint.Text);
+        if (final && model == null)
+        {
+            // A final ends the recognizer's task, not the request. Listening goes on in a new task.
+            bool open = endpoint.IsOpen || endpoint.Draft.Length > 0;
+            StartDictation(afterIdle: !open);
+            freshTurn = true;
+        }
+        else if (changed) freshTurn = false;
+        if (changed) WaitForEnd();
+    }
+
+    // Judges the words each time they stop changing, until they describe a task or are held as a draft.
+    void WaitForEnd()
+    {
         silence?.Cancel();
         var source = silence = new CancellationTokenSource();
         _ = Wait();
@@ -156,33 +174,64 @@ sealed class VoiceLoop
         async Task Wait()
         {
             var token = source.Token;
-            if (final) await Task.Yield();
-            else
+            try
             {
-                // The sentence ends on a real pause: no new words and no sound.
-                try
+                while (endpoint.Deadline is { } due)
                 {
-                    while (endpoint.Deadline is { } due && due - VoiceClock.Now is var wait && wait > TimeSpan.Zero)
+                    var wait = due - VoiceClock.Now;
+                    if (wait > TimeSpan.Zero)
+                    {
                         await Task.Delay(wait, token);
+                        continue;
+                    }
+                    if (token.IsCancellationRequested) return;
+                    if (Decide(endpoint.Evaluate(VoiceClock.Now))) return;
                 }
-                catch (OperationCanceledException) { return; }
             }
-            if (token.IsCancellationRequested || !endpoint.IsOpen) return;
-            VoiceCommand(endpoint.Finish());
-            if (Listening) StartDictation();
+            catch (OperationCanceledException) { }
         }
+    }
+
+    // Acts on a decision. Returns false while the words stay open.
+    bool Decide(VoiceEndpoint.Decision decision)
+    {
+        switch (decision)
+        {
+            case VoiceEndpoint.Decision.Submit submit:
+                VoiceCommand(submit.Text);
+                if (Listening && model == null && !freshTurn) StartDictation();
+                freshTurn = false;
+                return true;
+            case VoiceEndpoint.Decision.Drop:
+                if (ShowsPartial?.Invoke() ?? true) OnStatus?.Invoke("");
+                return true;
+            case VoiceEndpoint.Decision.Hold hold:
+                OnDraft?.Invoke(hold.Draft);
+                OnStatus?.Invoke("Finish the request by voice or typing");
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // A voice file ran out: what was heard is decided now, then listening ends.
+    void EndOfVoice()
+    {
+        silence?.Cancel();
+        if (Listening && endpoint.IsOpen) Decide(endpoint.Conclude());
+        StopVoice();
     }
 
     void VoiceCommand(string words)
     {
         if (ShouldIgnoreHeardInput?.Invoke(words) ?? false) return;
         string normalized = TrimPunctuation(words.ToLowerInvariant());
-        if (normalized is "stop listening" or "停止监听" or "停止聆听")
+        if (TaskCompleteness.StopListening.Contains(normalized))
         {
             StopVoice();
             return;
         }
-        if (normalized is "stop" or "disconnect" or "停止" or "取消")
+        if (TaskCompleteness.Stop.Contains(normalized))
         {
             OnStop?.Invoke();
             return;
@@ -209,9 +258,8 @@ sealed class VoiceLoop
     {
         voiceTurn = Guid.NewGuid();
         sounds.Stop();
-        endpoint.Cancel();
-        room.Reset();
-        lastLevel = null;
+        endpoint.Reset();
+        freshTurn = false;
         voiceTask?.Cancel();
         silence?.Cancel();
         speech.Stop();
@@ -229,10 +277,11 @@ sealed class VoiceLoop
         if (string.IsNullOrWhiteSpace(input) || !Listening) return;
         speech.NotifyTypedInput(input);
         localSpeech.NotifyTypedInput(input);
-        if (!endpoint.IsOpen) return;
+        if (!endpoint.IsOpen && endpoint.Draft.Length == 0) return;
         silence?.Cancel();
         endpoint.Cancel();
-        StartDictation();
+        // A fresh recognizer task, so words it already heard do not come back.
+        if (model == null) StartDictation();
     }
 
     public void SetLocale(Locale locale)

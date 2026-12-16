@@ -60,6 +60,9 @@ public class VoiceEditing
             Assert.True(session.Listening);
             Assert.Equal(0, mic.Stops);
             mic.Transcript?.Invoke(heard[index], true);
+            // A request runs once its words have stopped for the pause.
+            int expected = heard.Take(index + 1).Count(words => words.Length > 0 && words != "stop listening");
+            await VoiceTestThread.Until(() => commands.Count == expected);
         }
         await Task.Yield();
         Assert.False(session.Listening);
@@ -114,10 +117,10 @@ public class VoiceEditing
         session.GateMicrophone(false);
         await VoiceTestThread.Until(() => mic.Turns == 3);
         Assert.Equal(3, mic.Turns);
-        mic.Transcript!("Stop.", true);
         int stops = 0;
         session.OnStop = () => stops++;
-        await Task.Yield();
+        mic.Transcript!("Stop.", true);
+        await VoiceTestThread.Until(() => stops > 0);
         Assert.Equal(1, stops);
         session.StopVoice();
         Assert.False(session.Listening);

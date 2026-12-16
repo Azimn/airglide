@@ -125,18 +125,62 @@ public class ListeningTests
         Assert.True(session.Listening);
         session.StopVoice();
     });
+
+    [Fact]
+    public void TestStopListeningActsAtOnce() => VoiceTestThread.Run(async () =>
+    {
+        var (session, mic, commands) = await Listen();
+        mic.Partial("open the notes app and");
+        await mic.Sound(0.4, 100);
+        mic.Partial("Stop listening.");
+        Assert.False(session.Listening);
+        Assert.Empty(commands);
+    });
+
+    [Fact]
+    public void TestUnfinishedWordsBecomeADraft() => VoiceTestThread.Run(async () =>
+    {
+        var (session, mic, commands) = await Listen();
+        var drafts = new List<string>();
+        var statuses = new List<string>();
+        session.OnDraft = drafts.Add;
+        session.OnStatus = statuses.Add;
+        session.Timing = new VoiceEndpoint.Timing { Hold = TimeSpan.FromSeconds(1) };
+        mic.Partial("open the notes app and");
+        await mic.Sound(0.4, 200);
+        await mic.Sound(0.004, 2500);
+        Assert.Empty(commands);
+        Assert.Equal(new[] { "open the notes app and" }, drafts);
+        Assert.Equal("Finish the request by voice or typing", statuses.Last());
+        Assert.True(session.Listening);
+
+        // The next speech continues the draft.
+        mic.Partial("open the notes app and write hello");
+        await mic.Sound(0.4, 200);
+        await mic.Sound(0.004, 1500);
+        Assert.Equal(new[] { "open the notes app and write hello" }, commands);
+        session.StopVoice();
+    });
 }
 
-/// Plays levels and partial transcripts on a simulated clock, 20 ms at a time.
+/// Plays levels and transcripts on a simulated clock, 20 ms at a time, and acts on each decision.
 file sealed class Timeline
 {
-    public readonly VoiceEndpoint Endpoint = new();
-    public readonly SoundFloor Room = new();
+    public readonly VoiceEndpoint Endpoint = new()
+    {
+        // Stands in for the session, which recognizes an app to open and an edit to the reply.
+        Recognizes = words => words.Trim('.', '!').ToLowerInvariant() is "open notes" or "make it bigger"
+    };
     public readonly List<string> Commands = new();
+    public readonly List<TimeSpan> SubmittedAt = new();
+    public readonly List<string> Drafts = new();
+    public int Drops;
     public double Loudest;
     public TimeSpan Now = TimeSpan.FromHours(1);
 
-    public void Partial(string words) => Endpoint.Hear(words, Now);
+    public void Partial(string words) => Endpoint.Heard(words, false, Now);
+
+    public void Final(string words) => Endpoint.Heard(words, true, Now);
 
     public void Sound(double level, int milliseconds)
     {
@@ -144,8 +188,17 @@ file sealed class Timeline
         for (int step = 0; step < milliseconds / 20; step++)
         {
             Now += TimeSpan.FromMilliseconds(20);
-            if (Room.Hears(level, 0.02)) Endpoint.HeardSound(Now);
-            if (Endpoint.Deadline is { } due && Now >= due) Commands.Add(Endpoint.Finish());
+            Endpoint.HeardLevel(level, Now);
+            if (Endpoint.Deadline is not { } due || Now < due) continue;
+            switch (Endpoint.Evaluate(Now))
+            {
+                case VoiceEndpoint.Decision.Submit submit:
+                    Commands.Add(submit.Text);
+                    SubmittedAt.Add(Now);
+                    break;
+                case VoiceEndpoint.Decision.Hold hold: Drafts.Add(hold.Draft); break;
+                case VoiceEndpoint.Decision.Drop: Drops++; break;
+            }
         }
     }
 }
@@ -207,10 +260,102 @@ public class VoiceEndpointTests
         line.Partial("open the notes app");
         line.Sound(0.4, 400);
         line.Sound(0.01, 1500);
-        line.Partial("write hello");
+        line.Partial("write hello there");
         line.Sound(0.4, 400);
         line.Sound(0.01, 2000);
-        Assert.Equal(new[] { "open the notes app", "write hello" }, line.Commands);
+        Assert.Equal(new[] { "open the notes app", "write hello there" }, line.Commands);
+    }
+
+    [Fact]
+    public void TestPauseBeforeTheRestOfTheRequestKeepsListening()
+    {
+        var line = new Timeline();
+        line.Sound(0.004, 200);
+        line.Partial("can you");
+        line.Sound(0.03, 300);
+        line.Sound(0.004, 3000);
+        Assert.Empty(line.Commands);
+        // The recognizer carries on with the same transcript.
+        line.Partial("can you open notes");
+        line.Sound(0.03, 300);
+        line.Sound(0.004, 2000);
+        Assert.Equal(new[] { "can you open notes" }, line.Commands);
+
+        var fresh = new Timeline();
+        fresh.Partial("open notes and");
+        fresh.Sound(0.03, 300);
+        fresh.Sound(0.004, 2000);
+        Assert.Empty(fresh.Commands);
+        // A recognizer that starts a new transcript adds to the words kept.
+        fresh.Partial("write hello");
+        fresh.Sound(0.03, 300);
+        fresh.Sound(0.004, 2000);
+        Assert.Equal(new[] { "open notes and write hello" }, fresh.Commands);
+    }
+
+    [Fact]
+    public void TestFillerAloneIsDropped()
+    {
+        var line = new Timeline();
+        line.Partial("um");
+        line.Sound(0.03, 300);
+        line.Sound(0.004, 10000);
+        Assert.Empty(line.Commands);
+        Assert.Empty(line.Drafts);
+        Assert.Equal(1, line.Drops);
+        Assert.False(line.Endpoint.IsOpen);
+    }
+
+    [Fact]
+    public void TestUnfinishedRequestIsHeldAsADraft()
+    {
+        var line = new Timeline();
+        line.Partial("open the");
+        line.Sound(0.03, 300);
+        line.Sound(0.004, 7000);
+        Assert.Empty(line.Drafts);
+        line.Sound(0.004, 2000);
+        Assert.Empty(line.Commands);
+        Assert.Equal(new[] { "open the" }, line.Drafts);
+        Assert.False(line.Endpoint.IsOpen);
+
+        // The next speech continues the draft.
+        line.Partial("open the notes app");
+        line.Sound(0.03, 300);
+        line.Sound(0.004, 2000);
+        Assert.Equal(new[] { "open the notes app" }, line.Commands);
+        Assert.Equal("", line.Endpoint.Draft);
+    }
+
+    [Fact]
+    public void TestRecognizerFinalDoesNotEndTheRequest()
+    {
+        var line = new Timeline();
+        line.Partial("open");
+        line.Sound(0.03, 200);
+        line.Final("open the");
+        Assert.True(line.Endpoint.IsOpen);
+        line.Sound(0.004, 2000);
+        Assert.Empty(line.Commands);
+        line.Partial("notes app");
+        line.Sound(0.03, 300);
+        line.Final("notes app");
+        line.Sound(0.004, 2000);
+        Assert.Equal(new[] { "open the notes app" }, line.Commands);
+    }
+
+    [Fact]
+    public void TestRecognizedCommandRunsAfterThePause()
+    {
+        foreach (string words in new[] { "open notes", "make it bigger" })
+        {
+            var line = new Timeline();
+            line.Partial(words);
+            var spoken = line.Now;
+            line.Sound(0.004, 2000);
+            Assert.Equal(new[] { words }, line.Commands);
+            Assert.Equal(spoken + new VoiceEndpoint.Timing().Pause, line.SubmittedAt.Single());
+        }
     }
 
     [Fact]
@@ -221,16 +366,20 @@ public class VoiceEndpointTests
         var ms = TimeSpan.FromMilliseconds;
         var endpoint = new VoiceEndpoint();
         Assert.Null(endpoint.Deadline);
-        endpoint.Hear("open", start);
+        endpoint.HeardLevel(0.004, start);
+        endpoint.Heard("open", false, start);
         Assert.Equal(start + timing.Pause, endpoint.Deadline);
-        endpoint.HeardSound(start + ms(500));
+        Assert.True(endpoint.HeardLevel(0.4, start + ms(500)));
         Assert.Equal(start + ms(500) + timing.Pause, endpoint.Deadline);
-        endpoint.Hear("open the", start + ms(900));
+        endpoint.Heard("open the", false, start + ms(900));
         Assert.Equal(start + ms(900) + timing.Pause, endpoint.Deadline);
-        // The same words again do not hold the sentence open.
-        Assert.False(endpoint.Hear("open the", start + ms(1500)));
+        // The same words again do not hold the request open.
+        Assert.False(endpoint.Heard("open the", false, start + ms(1500)));
         Assert.Equal(start + ms(900) + timing.Pause, endpoint.Deadline);
-        Assert.Equal("open the", endpoint.Finish());
+        // Unfinished words wait for the hold, then become a draft.
+        Assert.IsType<VoiceEndpoint.Decision.KeepListening>(endpoint.Evaluate(start + ms(1700)));
+        Assert.Equal(start + ms(900) + timing.Hold, endpoint.Deadline);
+        Assert.Equal(new VoiceEndpoint.Decision.Hold("open the"), endpoint.Evaluate(start + ms(900) + timing.Hold));
         Assert.False(endpoint.IsOpen);
         Assert.Null(endpoint.Deadline);
     }
@@ -251,7 +400,7 @@ public class VoiceEndpointTests
     {
         var line = new Timeline();
         string words = "word";
-        for (int index = 0; index < 98; index++)
+        for (int index = 0; index < 199; index++)
         {
             line.Partial(words);
             line.Sound(0.4, 300);
@@ -272,16 +421,38 @@ public class VoiceEndpointTests
     {
         var start = TimeSpan.FromHours(1);
         var endpoint = new VoiceEndpoint();
-        endpoint.Hear("open the nodes", start);
-        endpoint.Hear("open the notes app", start);
+        endpoint.Heard("open the nodes", false, start);
+        endpoint.Heard("open the notes app", false, start);
         Assert.Equal("open the notes app", endpoint.Text);
-        endpoint.Hear("and", start);
-        endpoint.Hear("and write hello", start);
-        Assert.Equal("open the notes app and write hello", endpoint.Finish());
+        endpoint.Heard("and", false, start);
+        endpoint.Heard("and write hello", false, start);
+        Assert.Equal("open the notes app and write hello", endpoint.Text);
+        Assert.Equal(new VoiceEndpoint.Decision.Submit("open the notes app and write hello"),
+            endpoint.Evaluate(start + TimeSpan.FromSeconds(1)));
 
         Assert.False(VoiceEndpoint.StartsOver("I scream for", "ice cream"));
         Assert.False(VoiceEndpoint.StartsOver("open the notes app", "open"));
         Assert.False(VoiceEndpoint.StartsOver("open the", "and"));
+    }
+
+    [Fact]
+    public void TestTaskCompletenessJudgesTheWords()
+    {
+        static TaskCompleteness.Verdict Judge(string text) => TaskCompleteness.Judge(text, TaskCompleteness.IsStopPhrase);
+        Assert.Equal(TaskCompleteness.Verdict.Complete, Judge("Open the notes app."));
+        Assert.Equal(TaskCompleteness.Verdict.Complete, Judge("Stop."));
+        Assert.Equal(TaskCompleteness.Verdict.Complete, Judge("回车就可以了"));
+        Assert.Equal(TaskCompleteness.Verdict.Incomplete, Judge("Open the notes app and"));
+        Assert.Equal(TaskCompleteness.Verdict.Incomplete, Judge("Could you please"));
+        Assert.Equal(TaskCompleteness.Verdict.Incomplete, Judge("I’d like to"));
+        Assert.Equal(TaskCompleteness.Verdict.Incomplete, Judge("go ahead and"));
+        Assert.Equal(TaskCompleteness.Verdict.Incomplete, Judge("open notes"));
+        Assert.Equal(TaskCompleteness.Verdict.Filler, Judge("Um, okay."));
+        Assert.Equal(TaskCompleteness.Verdict.Filler, Judge("Hey Airglide"));
+        Assert.Equal(TaskCompleteness.Verdict.Filler, Judge(""));
+        Assert.Equal(TaskCompleteness.Verdict.Complete, TaskCompleteness.Judge("open notes", words => words == "open notes"));
+        Assert.True(TaskCompleteness.IsStopListening("Stop listening!"));
+        Assert.False(TaskCompleteness.IsStopListening("stop"));
     }
 
     [Fact]

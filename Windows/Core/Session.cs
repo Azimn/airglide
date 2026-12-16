@@ -101,22 +101,9 @@ sealed class Session
     public RuleStore RuleStore { get; }
     public IReadOnlyList<Rule> Rules { get; private set; }
     public Action OpenRules = () => { };
-    readonly Dictionary<Guid, Rule> sourceRules = new();
-
-    // What the session keeps for one worker beside its task state.
-    sealed class Extras
-    {
-        public readonly UsageAllowanceTracker Allowance = new();
-        public TaskCompletionSource<UsageRecoveryAction>? UsageResume;
-    }
-    readonly System.Runtime.CompilerServices.ConditionalWeakTable<Worker, Extras> extras = new();
-    /// How much of the provider's allowance this worker has seen used.
-    public UsageAllowanceTracker Allowance(Worker worker) => extras.GetOrCreateValue(worker).Allowance;
-    /// True while the worker waits for the person to continue after a usage warning.
-    public bool UsagePaused(Worker worker) => extras.TryGetValue(worker, out var kept) && kept.UsageResume != null;
     /// Continues a worker that paused on a usage warning. Returns false when none is waiting.
     public bool ResumeUsage(Worker worker, UsageRecoveryAction action) =>
-        extras.TryGetValue(worker, out var kept) && kept.UsageResume?.TrySetResult(action) == true;
+        worker.UsageResume?.TrySetResult(action) == true;
     DateTimeOffset nextAppTrigger = DateTimeOffset.MinValue;
     readonly LocalSpeech localSpeech;
     DateTimeOffset lastSound;
@@ -173,7 +160,7 @@ sealed class Session
         foreach (var id in audioTriggers.Keys.Where(id => !Rules.Any(rule => rule.Id == id && rule.Enabled)).ToArray())
             audioTriggers.Remove(id);
         foreach (var worker in Workers.Where(worker => worker.Running).ToArray())
-            if (sourceRules.TryGetValue(worker.Id, out var source) && !Rules.Contains(source)) CancelTask(worker);
+            if (worker.SourceRule is { } source && !Rules.Contains(source)) CancelTask(worker);
         Status = message;
         ListenForSounds();
     }
@@ -311,7 +298,6 @@ sealed class Session
         SilenceReply();
         team.StopAll(inputLane: inputLane);
         team = new WorkerCoordinator();
-        sourceRules.Clear();
         UpdatePanels();
         ResolveApproval(false);
         Draft = "";
@@ -775,8 +761,7 @@ sealed class Session
         team.Select(worker);
         worker.ClearCursor();
         ulong generation = worker.BeginTask(prompt);
-        if (sourceRule != null) sourceRules[worker.Id] = sourceRule;
-        else sourceRules.Remove(worker.Id);
+        worker.SourceRule = sourceRule;
         worker.Editing = movieMode;
         if (hearingCheck && !secondary)
         {
@@ -834,8 +819,7 @@ sealed class Session
     public async Task HandleUsage(ProviderLimitMetadata metadata, Worker worker, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var kept = extras.GetOrCreateValue(worker);
-        var tracker = kept.Allowance;
+        var tracker = worker.Allowance;
         if (metadata.HighestReportedUsage is { } usage && usage.Percent < 50 &&
             tracker.Snapshots.TryGetValue(usage.Bucket, out var previous) && previous.UsagePercent >= 50)
             tracker.RecordReset(usage.Bucket);
@@ -858,7 +842,7 @@ sealed class Session
         StopVoice();
         ulong generation = worker.Generation;
         var resume = new TaskCompletionSource<UsageRecoveryAction>(TaskCreationOptions.RunContinuationsAsynchronously);
-        kept.UsageResume = resume;
+        worker.UsageResume = resume;
         worker.SetStatus(WorkerStatus.Paused, $"{pause.Bucket.RawValue} at {pause.UsagePercent}% · Paused");
         Publish();
         // A worker that is stopped or redirected while it waits never resumes.
@@ -878,7 +862,7 @@ sealed class Session
         finally
         {
             worker.Changed -= Watch;
-            kept.UsageResume = null;
+            worker.UsageResume = null;
             tracker.Recover(UsageRecoveryAction.ContinueWork);
             Publish();
         }
@@ -930,7 +914,6 @@ sealed class Session
         }
         if (PendingWorker == worker) ResolveApproval(false);
         team.RemoveWorker(worker.Id, inputLane: inputLane);
-        sourceRules.Remove(worker.Id);
         UpdatePanels();
         Publish();
     }

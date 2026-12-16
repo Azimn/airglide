@@ -83,24 +83,24 @@ public class CommandRouting
             ["x-ratelimit-limit-requests"] = "100", ["x-ratelimit-remaining-requests"] = "40"
         }, Array.Empty<byte>(), Profile.Chat);
         var paused = session.HandleUsage(metadata, worker);
-        for (int i = 0; i < 40 && !session.UsagePaused(worker); i++) await Task.Delay(10);
-        Assert.True(session.UsagePaused(worker));
+        for (int i = 0; i < 40 && worker.UsageResume == null; i++) await Task.Delay(10);
+        Assert.NotNull(worker.UsageResume);
         Assert.Equal(WorkerStatus.Paused, worker.Status);
-        Assert.Equal(60, session.Allowance(worker).ActivePause?.UsagePercent);
+        Assert.Equal(60, worker.Allowance.ActivePause?.UsagePercent);
         worker.Draft = "Revised";
         Assert.True(session.ResumeUsage(worker, UsageRecoveryAction.ContinueWork));
         await paused;
         Assert.Equal("Revised", worker.Draft);
-        Assert.False(session.UsagePaused(worker));
-        Assert.Null(session.Allowance(worker).ActivePause);
+        Assert.Null(worker.UsageResume);
+        Assert.Null(worker.Allowance.ActivePause);
         Assert.Equal(WorkerStatus.Running, worker.Status);
         var second = new Worker();
         var stopped = session.HandleUsage(metadata, second);
-        for (int i = 0; i < 40 && !session.UsagePaused(second); i++) await Task.Delay(10);
+        for (int i = 0; i < 40 && second.UsageResume == null; i++) await Task.Delay(10);
         Assert.Equal(WorkerStatus.Paused, second.Status);
         second.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
-        Assert.False(session.UsagePaused(second));
+        Assert.Null(second.UsageResume);
         Assert.Equal(WorkerStatus.Running, worker.Status);
     });
 

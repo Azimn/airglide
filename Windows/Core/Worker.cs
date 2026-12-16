@@ -113,6 +113,14 @@ sealed partial class Worker
     public List<string> Previous = new();
     public bool Editing { get; set; }
     public List<string> FollowUps = new();
+    /// The rule that started the current task, so editing or removing it stops the task.
+    public Rule? SourceRule;
+    /// How much of the provider's allowance this worker has seen used.
+    public UsageAllowanceTracker Allowance { get; } = new();
+    /// Set while the worker waits for the person to continue after a usage warning.
+    public TaskCompletionSource<UsageRecoveryAction>? UsageResume;
+    /// What the planner remembers between this worker's requests.
+    public PlanContext Plan = new();
 
     public WorkerStatus Status { get; private set; } = WorkerStatus.Idle;
     public CorrectionTarget? CorrectionTarget { get => correctionTarget; set { correctionTarget = value; Publish(); } }

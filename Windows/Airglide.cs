@@ -451,7 +451,7 @@ sealed partial class Bar : Window, IDisposable
         }
         bool asking = session.PendingWorker == assistant && session.Pending != null;
         review.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
-        usage.Visibility = assistant.Status == WorkerStatus.Paused && session.UsagePaused(assistant)
+        usage.Visibility = assistant.Status == WorkerStatus.Paused && assistant.UsageResume != null
             ? Visibility.Visible : Visibility.Collapsed;
         Refresh();
     }

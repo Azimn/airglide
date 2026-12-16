@@ -89,7 +89,11 @@ sealed class WindowsMicrophone : LocalSpeechMicrophone
                 devices = new MMDeviceEnumerator();
                 devices.RegisterEndpointNotificationCallback(this);
             }
-            catch (Exception) { devices = null; }
+            catch (Exception)
+            {
+                devices?.Dispose();
+                devices = null;
+            }
         }
 
         static float[] Samples(byte[] bytes)
@@ -127,6 +131,7 @@ sealed class WindowsMicrophone : LocalSpeechMicrophone
             playing.Cancel();
             try { devices?.UnregisterEndpointNotificationCallback(this); }
             catch (Exception) { }
+            devices?.Dispose();
             devices = null;
             if (device == null) return;
             // Closing an input can wait on the driver. Keep that off the interface thread.
@@ -162,9 +167,12 @@ sealed partial class LocalSpeech
 
     /// The Whisper model to listen with: the one named by --whisper, or the bundled one when its
     /// decoder is installed too. Nothing means Whisper is not set up and the desktop recognizer listens.
+    /// The bundled English model is only a fallback for a computer with no desktop recognizer, so another
+    /// language keeps working wherever Windows can recognize it.
     public static string? Model()
     {
         if (CommandLine.Value("--whisper") is { } chosen) return chosen;
+        if (Speech.IsAvailable) return null;
         string bundled = Path.Combine(AppContext.BaseDirectory, "runtime", "ggml-base.en.bin");
         return File.Exists(bundled) && LocalProcess.Whisper.Executable() != null ? bundled : null;
     }

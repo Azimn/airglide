@@ -356,6 +356,8 @@ sealed partial class LocalSpeech
     public static async Task<string> Transcribe(float[] samples, double rate, string model, string? language,
                                                 CancellationToken token = default)
     {
+        // Writing the audio, finding the decoder and starting it all happen off the caller's thread.
+        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         string url = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".wav");
         try
         {

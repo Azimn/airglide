@@ -553,9 +553,12 @@ static class SessionPacing
                 bar.Submit("/demo");
                 await Task.Delay(300);
                 var spawn = await FramePacing.Measure(prebuild ? "second assistant, built ahead" : "second assistant, built then",
-                    1.2,() => bar.Submit("Meanwhile, can you hear me?"));
+                    1.2,() => bar.Submit("Meanwhile, can you hear me?"),4,() => { bar.StopAll(); bar.Submit("/demo"); });
                 lines.Add(spawn.Line);
-                var stop = await FramePacing.Measure(prebuild ? "stop, built ahead" : "stop, built then",0.6,bar.StopAll);
+                bar.Submit("Meanwhile, can you hear me?");
+                await Task.Delay(1200);
+                var stop = await FramePacing.Measure(prebuild ? "stop, built ahead" : "stop, built then",0.6,bar.StopAll,4,
+                    () => { bar.Submit("/demo"); bar.Submit("Meanwhile, can you hear me?"); });
                 lines.Add(stop.Line);
                 Checks.Check(bar.Team.Count == 1,"Stopping closes the second assistant's bar");
             }

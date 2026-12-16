@@ -43,6 +43,29 @@ sealed partial class AccessSetup : Window
         Render();
     }
 
+    static AccessSetup? presented;
+
+    /// Opens setup the way the app does at first launch and from the tray. When nothing is set up yet and no
+    /// model exists, `configure` runs after setup closes so the person goes straight on to the model page.
+    public static AccessSetup Present(Preferences models, Profile? launchSettings, Action configure,
+        UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null)
+    {
+        if (presented != null) { presented.Activate(); return presented; }
+        var store = defaults ?? UserDefaults.Standard;
+        bool connect = NeedsSetup(store) && models.Profiles.Count == 0 && launchSettings == null;
+        AccessSetup? window = null;
+        window = new AccessSetup(() =>
+        {
+            window!.Close();
+            if (connect) window.Dispatcher.BeginInvoke(configure);
+        },coordinator,store);
+        window.Closed += (_,_) => presented = null;
+        presented = window;
+        window.Show();
+        window.Activate();
+        return window;
+    }
+
     static TextBlock Words(string text,double size = 14,string color = "#171A20",FontWeight? weight = null) =>
         new() { Text = text, FontSize = size, Foreground = Ink(color), FontWeight = weight ?? FontWeights.Normal,
             TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
@@ -209,8 +232,12 @@ sealed partial class AccessSetup : Window
             actions.Add(Words("🔒  Restricted",14,"#5C6573"));
         else
         {
-            if (status.CanRevealApp) actions.Add(Push("Reveal App",coordinator.RevealAppInExplorer,
-                "Show Airglide in File Explorer to run it as administrator"));
+            if (status.CanRevealApp)
+            {
+                var reveal = Push("Reveal App",coordinator.RevealAppInExplorer);
+                reveal.ToolTip = "Show Airglide in File Explorer to run it as administrator";
+                actions.Add(reveal);
+            }
             Elevate();
             if (kind == PermissionKind.Shortcut)
                 actions.Add(Push("Try Again",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));

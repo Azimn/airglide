@@ -336,6 +336,9 @@ final class PlaybackTools {
         PlaybackCommand.parse(input) != nil
     }
 
+    /// Whether media this assistant opened is playing now. It stops when the assistant closes.
+    var playing: Bool { player.isPlaying }
+
     func cancelActiveOperation() {
         activeTask?.cancel()
         activeTask = nil

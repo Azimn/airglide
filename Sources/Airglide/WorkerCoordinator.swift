@@ -375,16 +375,23 @@ final class WorkerCoordinator: ObservableObject {
         return worker
     }
 
+    /// An extra assistant that may take an unrelated request at the limit: finished, with nothing waiting,
+    /// not under the pointer, not selected with words in its field, and showing nothing outside its panel.
+    func isFree(_ worker: Worker) -> Bool {
+        !Self.isBusy(worker) && worker.queue.isEmpty && !worker.hovered && !worker.hasLiveOutput
+            && !(worker.id == selectedID && !worker.draft.isEmpty)
+    }
+
     /// An assistant for a request with an explicit parallel cue: a new one while fewer than three
-    /// are open, otherwise the oldest finished extra one with nothing waiting, preferring one that
-    /// is not in use. Nil when none is free.
+    /// are open, otherwise the free extra one used longest ago that the caller does not count as
+    /// in use either. Nil when none is free, so nothing the person still uses is wiped.
     func parallelWorker(forking source: Worker? = nil, select: Bool = true,
                         inUse: (Worker) -> Bool = { _ in false }) -> (worker: Worker, spawned: Bool)? {
         if workers.count < Self.assistantLimit {
             return (worker: spawnWorker(forking: source, select: select), spawned: true)
         }
-        let free = workers.dropFirst().filter { !Self.isBusy($0) && $0.queue.isEmpty }
-        guard let idle = free.first(where: { !inUse($0) }) ?? free.first else {
+        let free = workers.dropFirst().filter { isFree($0) && !inUse($0) }
+        guard let idle = free.min(by: { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }) else {
             return nil
         }
         // A reused assistant starts with the same state as a new one forked from the same source.

@@ -99,7 +99,8 @@ final class Worker: Identifiable, ObservableObject {
     var tools = MacTools()
     var productivity = ProductivityTools()
     var visual = VisualTools()
-    let media = PlaybackTools()
+    /// The media this assistant opens and plays. Tests may give it a player of their own.
+    var media = PlaybackTools()
     let editor = EditingTools()
     var plan = PlanContext()
     var translation = LiveTranslationState()
@@ -272,10 +273,18 @@ final class Worker: Identifiable, ObservableObject {
         return queue.count > 1 ? "Next: \(next.preview) · \(queue.count) waiting" : "Next: \(next.preview)"
     }
 
+    /// True while something this assistant opened or started still shows or plays outside its panel:
+    /// a panel on the other screen, the movie editor, a clip playing in it or an export it runs, media it plays,
+    /// or live translation of what the person says. Closing the assistant would take these away, so it never
+    /// closes by itself while one lasts, and it is never reused for another request.
+    var hasLiveOutput: Bool {
+        side?.isOpen == true || editor.studio.isLive || media.playing || translation.active
+    }
+
     /// Readies a finished assistant for an unrelated request, as a new one forked from `source` would start:
     /// it closes what it had open and takes copies of the source's conversation and tools, or fresh ones
     /// without a source. Its history stays, so the task list still shows what it did. The next task sets
-    /// its title and status.
+    /// its title and status. Only an assistant without live output is reused, so nothing it shows is cut off.
     func startOver(forking source: Worker?, focusMode: FocusMode) {
         clearCursor()
         editor.close()
@@ -284,6 +293,7 @@ final class Worker: Identifiable, ObservableObject {
         self.focusMode = focusMode
         tools = source?.tools.fork() ?? MacTools()
         visual = source?.visual.fork() ?? VisualTools()
+        media = PlaybackTools()
         productivity = source?.productivity.fork() ?? ProductivityTools()
         translation = source?.translation ?? LiveTranslationState()
         plan = source?.plan.forked() ?? PlanContext()

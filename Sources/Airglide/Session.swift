@@ -81,8 +81,8 @@ final class Session: ObservableObject {
     private var closeTasks: [UUID: Task<Void, Never>] = [:]
     /// The assistant that shows the task list, updated in place for each new list.
     private var reportID: UUID?
-    /// The assistant whose reply was last sent to be read aloud.
-    private var speakingID: UUID?
+    /// Coaching from the task before a queued request, kept on screen until that request has its own reply.
+    private var keptCoaching: [UUID: [UUID]] = [:]
 
     init(desktop: Desktop, speech: (any Dictation)? = nil, ruleDefaults: UserDefaults = .standard) {
         self.desktop = desktop
@@ -257,6 +257,7 @@ final class Session: ObservableObject {
         closeTasks = [:]
         closeTimes = [:]
         reportID = nil
+        keptCoaching = [:]
         updatePanels()
         resolveApproval(false)
         draft = ""
@@ -576,7 +577,7 @@ final class Session: ObservableObject {
         let text = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if ["read that aloud", "read it aloud", "read last reply"].contains(text) {
             guard let reply else { status = "Choose a reply first."; return true }
-            if narration.speakSelected(reply.text) { speakingID = selected?.id } else { openVoice() }
+            if !narration.speakSelected(reply.text, owner: selected?.id) { openVoice() }
             return true
         }
         if let query = TaskListQuery.parse(input), FocusedEdit(input) == nil {
@@ -645,6 +646,7 @@ final class Session: ObservableObject {
 
     /// Stops the assistant's task. A stop also drops what waits on it, unless the caller keeps the queue.
     private func cancelTask(_ worker: Worker, keepingQueue: Bool = false) {
+        keptCoaching[worker.id] = nil
         annotations.dismiss(workerID: worker.id)
         if pendingWorker === worker { resolveApproval(false) }
         if selected === worker { silenceReply() }
@@ -766,7 +768,7 @@ final class Session: ObservableObject {
         // and keeps anything else until its task ends.
         if !request.parallel, let owner, owner.running {
             if hearingCheck && !placement.secondary {
-                answerHearingCheck(spoken: spoken)
+                answerHearingCheck(spoken: spoken, on: owner)
             } else if !owner.enqueue(QueuedRequest(input: input, spoken: spoken, sourceRule: sourceRule)) {
                 status = WorkerCoordinator.queueFullMessage
             }
@@ -812,8 +814,11 @@ final class Session: ObservableObject {
         // A new task keeps the assistant open, and only the task history keeps it the report assistant.
         cancelClose(worker)
         if history != nil { reportID = worker.id } else if reportID == worker.id { reportID = nil }
-        // The pointer and coaching of the task before stay too.
-        if !fromQueue {
+        // The pointer and coaching of the task before stay too, the coaching until this task has its own reply.
+        if fromQueue {
+            keptCoaching[worker.id] = annotations.annotations(for: worker.id).map(\.id)
+        } else {
+            keptCoaching[worker.id] = nil
             annotations.dismiss(workerID: worker.id)
             worker.clearCursor()
         }
@@ -887,6 +892,7 @@ final class Session: ObservableObject {
                 case .history, .recap:
                     // Keep private history out of model context and synthesized speech.
                     worker.localOnlyReply = true
+                    dropKeptCoaching(worker)
                     worker.complete(result: Reply(text: step.message ?? "").styled(step.style ?? ReplyStyle()),
                                     confirmedChange: "", generation: generation)
                     if step.dismiss == true { worker.result = nil }
@@ -908,10 +914,10 @@ final class Session: ObservableObject {
     }
 
     /// Answers "can you hear me" at once while the assistant works on something else.
-    private func answerHearingCheck(spoken: Bool) {
+    private func answerHearingCheck(spoken: Bool, on worker: Worker) {
         let message = spoken ? "Yes, I can hear you" : "I can read your message"
         status = message
-        narration.speakReply(message)
+        narration.speakReply(message, owner: worker.id)
     }
 
     /// Starts what waits on an assistant once its task has ended, or else lets it close by itself.
@@ -920,6 +926,11 @@ final class Session: ObservableObject {
             runRequest(next.input, spoken: next.spoken, sourceRule: next.sourceRule, on: worker, fromQueue: true)
         }
         if !worker.running { scheduleClose(worker) }
+    }
+
+    /// A queued request has its own reply, so the coaching kept from the reply before it goes.
+    private func dropKeptCoaching(_ worker: Worker) {
+        for id in keptCoaching.removeValue(forKey: worker.id) ?? [] { annotations.dismiss(id: id) }
     }
 
     private func performTool(_ tool: ConversationTool, worker: Worker, display: Desktop, config: Settings) async throws -> Action {
@@ -968,28 +979,46 @@ final class Session: ObservableObject {
         status = worker.error ?? ""
     }
 
+    /// Closes an assistant and everything it opened, as its × does.
     func remove(_ worker: Worker) {
+        remove(worker, byItself: false)
+    }
+
+    /// An assistant that closes by itself has nothing open elsewhere and nothing of its own being read,
+    /// so it takes nothing else with it: another assistant's reply keeps being read, and the status stays
+    /// unless it shows this assistant's own error. When it was selected, the first assistant that is not
+    /// busy takes the selection, or else the first one.
+    private func remove(_ worker: Worker, byItself: Bool) {
         cancelClose(worker)
         if reportID == worker.id { reportID = nil }
+        keptCoaching[worker.id] = nil
         annotations.dismiss(workerID: worker.id)
         worker.editor.close()
-        if selected === worker {
-            fold()
-            silenceReply()
-            status = ""
+        let wasSelected = selected === worker
+        if wasSelected {
+            if !byItself {
+                fold()
+                silenceReply()
+                status = ""
+            } else if let error = worker.error, status == error {
+                status = ""
+            }
         }
         if pendingWorker === worker {
             resolveApproval(false)
         }
         team.removeWorker(worker.id, inputLane: inputLane)
+        if byItself && wasSelected, let next = workers.first(where: { !WorkerCoordinator.isBusy($0) }) ?? workers.first {
+            team.select(next)
+        }
         updatePanels()
         objectWillChange.send()
     }
 
     /// An assistant for a parallel request or the task list: a new one below the limit of three,
-    /// otherwise a finished extra one, preferably one the user is not reading or typing into.
+    /// otherwise a free extra one, never one the user is still using or one that shows something elsewhere.
     private func parallelAssistant() -> (worker: Worker, spawned: Bool)? {
-        team.parallelWorker(select: false, inUse: { self.keepsOpen($0) })
+        team.parallelWorker(select: false, inUse: { self.inUse($0) })
     }
 
     /// The assistant showing the task list, while it has no other task.
@@ -1007,6 +1036,7 @@ final class Session: ObservableObject {
             return
         }
         reportID = report.id
+        keptCoaching[report.id] = nil
         annotations.dismiss(workerID: report.id)
         report.clearCursor()
         report.title = "Tasks"
@@ -1041,8 +1071,16 @@ final class Session: ObservableObject {
             && !worker.running && !worker.status.isActive && worker.queue.isEmpty
     }
 
-    /// True while the panel is still in use: under the pointer, reading its reply aloud,
-    /// waiting for a review, or selected with the command field open.
+    /// True while the assistant is still in use: under the pointer, waiting for a review, reading its reply
+    /// aloud, selected with the command field open, or showing something outside its panel that closing it
+    /// would take away. Asking changes nothing.
+    private func inUse(_ worker: Worker) -> Bool {
+        if worker.hovered || pointerOver(worker) == true || pendingWorker === worker { return true }
+        if narration.reads(for: worker.id) || (selected === worker && !compact) { return true }
+        return worker.hasLiveOutput || !annotations.annotations(for: worker.id).isEmpty
+    }
+
+    /// Whether a finished assistant has to stay open at its deadline.
     private func keepsOpen(_ worker: Worker) -> Bool {
         // The pointer itself decides while the panel is on screen: a panel that appears or moves
         // under a resting pointer gets no hover start, and one that hides or moves away gets no
@@ -1052,9 +1090,7 @@ final class Session: ObservableObject {
             worker.hovered = over ?? true
             return true
         }
-        if pendingWorker === worker { return true }
-        if speakingID == worker.id && (speaking || synthesizing) { return true }
-        return selected === worker && !compact
+        return inUse(worker)
     }
 
     private func scheduleClose(_ worker: Worker) {
@@ -1089,10 +1125,11 @@ final class Session: ObservableObject {
         if now < due {
             armClose(worker)
         } else if keepsOpen(worker) {
+            // Checked again a little later, so it closes soon after the last thing that keeps it open ends.
             closeTimes[worker.id] = now + Self.closeGrace
             armClose(worker)
         } else {
-            remove(worker)
+            remove(worker, byItself: true)
         }
     }
 
@@ -1117,8 +1154,9 @@ final class Session: ObservableObject {
 
     private func finish(_ worker: Worker, step: Action, last: Reply?) {
         let text = step.message ?? step.label
-        // The task's own result replaces any private reply kept on screen while it ran.
+        // The task's own result replaces any private reply kept on screen while it ran, and its coaching.
         worker.localOnlyReply = false
+        dropKeptCoaching(worker)
         if step.dismiss == true {
             worker.result = nil
         } else if step.restyle == true, let last {
@@ -1127,11 +1165,10 @@ final class Session: ObservableObject {
             let answer = Reply(text: text.isEmpty ? "Done" : text)
             worker.result = answer.styled(step.style ?? ReplyStyle())
             if selected === worker && !step.needsInput {
-                speakingID = worker.id
                 if CommentReadAloudRequest.parse(worker.title)?.speakAloud == true {
-                    if !narration.speakSelected(answer.text, source: .commentSummary) { openVoice() }
+                    if !narration.speakSelected(answer.text, source: .commentSummary, owner: worker.id) { openVoice() }
                 } else {
-                    narration.speakReply(answer.text)
+                    narration.speakReply(answer.text, owner: worker.id)
                 }
             }
         }

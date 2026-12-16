@@ -34,7 +34,7 @@ https://github.com/user-attachments/assets/65cf0de7-9e23-48e2-8612-95cf951802ec
 
 ## parallel assistants
 
-ask while airglide is busy and the request waits its turn on the same assistant. say "meanwhile…" or "in parallel…" to run something alongside in another assistant, up to three at once. a finished extra assistant closes by itself after a few seconds. hover over it to keep it open, or close it sooner with ×.
+ask while airglide is busy and the request waits its turn on the same assistant. say "meanwhile…" or "in parallel…" to run something alongside in another assistant, up to three at once. a finished extra assistant closes by itself after a few seconds, unless it still shows or plays something, like a panel on the other screen, the movie editor or music. hover over it to keep it open, or close it sooner with ×.
 
 ## download
 

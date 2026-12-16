@@ -45,6 +45,42 @@ private final class HandClock {
     }
 }
 
+/// A media player the test starts and stops by hand.
+@MainActor
+private final class HandPlayer: MediaPlayerBridge {
+    var isPlaying = false
+    let currentTargetID = "hand player"
+
+    private var state: PlaybackTrackState {
+        PlaybackTrackState(playerName: "Hand player", playlistName: nil, trackTitle: "Song", artist: nil,
+                           transport: isPlaying ? .playing : .paused, positionSeconds: 0, durationSeconds: 60,
+                           isMuted: false, hasAudioTrack: true, observedAt: Date())
+    }
+
+    func currentState() async throws -> PlaybackTrackState { state }
+    func startPlaylist(_ name: String) async throws -> PlaybackTrackState { isPlaying = true; return state }
+    func openMedia(_ url: URL) async throws -> PlaybackTrackState { state }
+    func pause() async throws -> PlaybackTrackState { isPlaying = false; return state }
+    func resume() async throws -> PlaybackTrackState { isPlaying = true; return state }
+    func stop() async throws -> PlaybackTrackState { isPlaying = false; return state }
+    func setMuted(_ muted: Bool) async throws -> PlaybackTrackState { state }
+    func seek(to seconds: Double, pause: Bool) async throws -> PlaybackTrackState { state }
+}
+
+/// A second display next to the main one, for a side desk that draws no panel.
+@MainActor
+private struct SecondDisplay: DisplayTopologyProviding, PrimaryFocusProbing {
+    static let primary = DisplayDescriptor(id: 100, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                           frame: CGRect(x: 0, y: 0, width: 1440, height: 900), isMain: true)
+    static let secondary = DisplayDescriptor(id: 200, bounds: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+                                             frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
+
+    func currentTopology() -> DisplayTopology { DisplayTopology(displays: [Self.primary, Self.secondary]) }
+    func frontmostApp() -> PrimaryFocusSnapshot {
+        PrimaryFocusSnapshot(pid: 4242, bundleIdentifier: "com.apple.TextEdit", localizedName: "TextEdit")
+    }
+}
+
 @MainActor
 final class ParallelAssistantsTests: XCTestCase {
     /// Exact calculations run locally without a model, so a queued request has a real task to run.
@@ -60,6 +96,17 @@ final class ParallelAssistantsTests: XCTestCase {
         session.closeClock = { clock.now }
         session.closeWait = { try await clock.sleep(until: $0) }
         return (session, clock)
+    }
+
+    /// Puts a panel on the other screen for the assistant, as "show that on the other screen" does.
+    private func showOnOtherScreen(_ worker: Worker) throws -> SideDesk {
+        let display = SecondDisplay()
+        let side = SideDesk(SecondDisplay.secondary.desktop, topologyProvider: display, focusProbe: display,
+                            renderPanel: false)
+        try side.show(MacCommand(action: .document, title: "Chart", text: "Sales by month"),
+                      host: SecondDisplay.primary.desktop)
+        worker.side = side
+        return side
     }
 
     private func waitUntil(_ seconds: Double = 3, _ done: () -> Bool) async throws {
@@ -311,11 +358,63 @@ final class ParallelAssistantsTests: XCTestCase {
         XCTAssertEqual(older.result?.text, "I can read your message")
         XCTAssertEqual(session.workers.count, 3)
 
-        // With every finished one in use, the oldest still takes it.
+        // With every finished one in use, none is wiped: the request is refused.
         session.hover(newer, true)
         session.submit("In parallel, can you hear me?")
+        XCTAssertEqual(session.status, "Three assistants are already working. Wait for one to finish or stop one.")
+        XCTAssertTrue(session.selected === newer)
+        XCTAssertEqual(older.history.count, 1)
+        XCTAssertEqual(newer.history.count, 2)
+        XCTAssertEqual(newer.result?.text, "7*6 = 42")
+        XCTAssertEqual(session.workers.count, 3)
+    }
+
+    func testParallelRequestAtTheLimitNeverTakesAnAssistantThatShowsSomething() async throws {
+        let session = try makeSession()
+        defer { session.stop() }
+        session.submit("Can you hear me?")
+        session.submit("Meanwhile, can you hear me?")
+        let older = try XCTUnwrap(session.selected)
+        session.submit("In parallel, can you hear me?")
+        let newer = try XCTUnwrap(session.selected)
+
+        // The older one shows a panel on the other screen; the newer one is selected with its field open.
+        let side = try showOnOtherScreen(older)
+        session.expand()
+        session.submit("Meanwhile, can you hear me?", spoken: true)
+        XCTAssertEqual(session.status, "Three assistants are already working. Wait for one to finish or stop one.")
+        XCTAssertTrue(side.isOpen, "Nothing it shows elsewhere is taken away.")
+        XCTAssertEqual(older.history.count, 1)
+        XCTAssertEqual(newer.history.count, 1)
+        XCTAssertEqual(session.workers.count, 3)
+
+        // Media it plays, the movie editor, coaching on screen and live translation count the same way.
+        side.close()
+        let player = HandPlayer()
+        older.media = PlaybackTools(player: player)
+        let clip = FileManager.default.temporaryDirectory.appendingPathComponent("Clip.mov")
+        let surfaces: [(show: () -> Void, end: () -> Void)] = [
+            ({ player.isPlaying = true }, { player.isPlaying = false }),
+            ({ older.editor.studio.load(clip, duration: 3, headless: true) }, { older.editor.close() }),
+            ({ _ = session.annotations.showCoaching(text: "Save", workerID: older.id) },
+             { _ = session.annotations.dismiss(workerID: older.id) }),
+            ({ older.translation.apply(.enable(targetLanguage: "French")) }, { older.translation.apply(.disable) }),
+        ]
+        for surface in surfaces {
+            surface.show()
+            session.submit("Meanwhile, can you hear me?", spoken: true)
+            XCTAssertEqual(session.status, "Three assistants are already working. Wait for one to finish or stop one.")
+            XCTAssertEqual(older.history.count, 1)
+            surface.end()
+        }
+
+        // Once nothing shows, it takes the request like a new assistant.
+        session.submit("Meanwhile, can you hear me?", spoken: true)
         XCTAssertTrue(session.selected === older)
         XCTAssertEqual(older.history.count, 2)
+        XCTAssertEqual(older.result?.text, "Yes, I can hear you")
+        XCTAssertFalse(older.media.player === player, "A reused assistant starts with fresh media.")
+        XCTAssertEqual(newer.history.count, 1)
         XCTAssertEqual(session.workers.count, 3)
     }
 
@@ -480,6 +579,113 @@ final class ParallelAssistantsTests: XCTestCase {
         await clock.advance(by: .seconds(3))
         try await waitUntil { session.workers.count == 1 }
         XCTAssertEqual(session.workers.count, 1)
+    }
+
+    /// Opens a finished extra assistant and gives it something that shows outside its panel. It outlives its
+    /// delay while that lasts, and closes at the next check, at most three seconds later, once it ends.
+    private func checkStaysOpen(_ session: Session, _ clock: HandClock,
+                                while show: (Worker) throws -> Void, until end: (Worker) -> Void,
+                                file: StaticString = #filePath, line: UInt = #line) async throws {
+        session.submit("Meanwhile, can you hear me?")
+        let extra = try XCTUnwrap(session.selected, file: file, line: line)
+        XCTAssertFalse(session.workers.first === extra, file: file, line: line)
+        try show(extra)
+        await clock.advance(by: .seconds(30))
+        XCTAssertTrue(session.workers.contains { $0 === extra }, "Closing it would take that away.", file: file, line: line)
+        end(extra)
+        await clock.advance(by: .seconds(2))
+        XCTAssertTrue(session.workers.contains { $0 === extra }, file: file, line: line)
+        await clock.advance(by: .seconds(1))
+        try await waitUntil { !session.workers.contains { $0 === extra } }
+        XCTAssertFalse(session.workers.contains { $0 === extra }, "It closes soon after that ends.", file: file, line: line)
+    }
+
+    func testOutputElsewhereKeepsAFinishedAssistantOpen() async throws {
+        let (session, clock) = try closingSession()
+        defer { session.stop() }
+        session.submit("Can you hear me?")
+        let primary = try XCTUnwrap(session.selected)
+
+        // A panel it put on the other screen, until the person closes that panel.
+        var side: SideDesk?
+        try await checkStaysOpen(session, clock, while: { side = try self.showOnOtherScreen($0) },
+                                 until: { _ in side?.close() })
+        XCTAssertFalse(side?.isOpen ?? true)
+
+        // Music it plays, until it stops.
+        let player = HandPlayer()
+        try await checkStaysOpen(session, clock, while: { extra in
+            extra.media = PlaybackTools(player: player)
+            player.isPlaying = true
+        }, until: { _ in player.isPlaying = false })
+
+        // The movie editor, until the person closes it.
+        let clip = FileManager.default.temporaryDirectory.appendingPathComponent("Clip.mov")
+        try await checkStaysOpen(session, clock, while: { $0.editor.studio.load(clip, duration: 3, headless: true) },
+                                 until: { $0.editor.close() })
+
+        // Coaching it shows on screen, until the person dismisses its reply.
+        try await checkStaysOpen(session, clock, while: { _ = session.annotations.showCoaching(text: "Save", workerID: $0.id) },
+                                 until: { session.dismissReply($0) })
+
+        // Live translation of what the person says, until it is turned off.
+        try await checkStaysOpen(session, clock, while: { $0.translation.apply(.enable(targetLanguage: "French")) },
+                                 until: { $0.translation.apply(.disable) })
+
+        XCTAssertEqual(session.workers.count, 1)
+        XCTAssertTrue(session.workers.first === primary)
+    }
+
+    func testCoachingKeptForAQueuedRequestGoesWithItsReply() async throws {
+        let (session, clock) = try closingSession()
+        defer { session.stop() }
+        let busy = try await busyAssistant(session)
+
+        // Coaching that the task in hand shows, as finding a control does, stays while the next request runs,
+        // and goes once that request has its own reply. It would otherwise keep the assistant open.
+        _ = session.annotations.showCoaching(text: "Save", workerID: busy.id)
+        session.submit("84*36")
+        session.approve()
+        try await waitUntil { busy.result?.text == "84*36 = 3024" }
+        XCTAssertEqual(busy.result?.text, "84*36 = 3024")
+        XCTAssertTrue(session.annotations.annotations(for: busy.id).isEmpty)
+        await clock.advance(by: .seconds(8))
+        try await waitUntil { session.workers.count == 1 }
+        XCTAssertFalse(session.workers.contains { $0 === busy })
+    }
+
+    func testClosingByItselfLeavesTheRestAlone() async throws {
+        let (session, clock) = try closingSession()
+        defer { session.stop() }
+        session.submit("Can you hear me?")
+        let primary = try XCTUnwrap(session.selected)
+        session.submit("Meanwhile, can you hear me?")
+        let busy = try XCTUnwrap(session.selected)
+        busy.task = Task { _ = try? await Task.sleep(for: .seconds(30)) }
+        session.submit("In parallel, can you hear me?")
+        let finished = try XCTUnwrap(session.selected)
+
+        // A status from something else stays, and the selection goes to the first assistant that is free,
+        // not to the busy one, so the next request runs at once.
+        session.status = "Saved · Dismiss the reply when I clap"
+        await clock.advance(by: .seconds(8))
+        try await waitUntil { !session.workers.contains { $0 === finished } }
+        XCTAssertFalse(session.workers.contains { $0 === finished })
+        XCTAssertTrue(session.workers.contains { $0 === busy })
+        XCTAssertTrue(session.selected === primary)
+        XCTAssertEqual(session.status, "Saved · Dismiss the reply when I clap")
+
+        // Its own error goes with it.
+        session.submit("Meanwhile, can you hear me?")
+        let failed = try XCTUnwrap(session.selected)
+        failed.error = "Couldn’t find that window."
+        session.status = "Couldn’t find that window."
+        await clock.advance(by: .seconds(8))
+        try await waitUntil { !session.workers.contains { $0 === failed } }
+        XCTAssertFalse(session.workers.contains { $0 === failed })
+        XCTAssertEqual(session.status, "")
+        XCTAssertTrue(session.selected === primary)
+        busy.task?.cancel()
     }
 
     func testClickOnTheMarkKeepsAFinishedAssistantOpen() async throws {

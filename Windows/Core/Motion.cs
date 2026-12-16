@@ -349,6 +349,9 @@ sealed class FrameProbe
         if (last == null || seconds > last) last = seconds;
     }
 
+    /// Starts a new run of frames, so the pause between two repetitions is not counted as an interval.
+    public void Gap() => last = null;
+
     /// Records how long the interface thread took to answer.
     public void Stall(double seconds) => LongestStall = Math.Max(LongestStall, seconds);
 

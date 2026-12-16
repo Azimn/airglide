@@ -169,6 +169,9 @@ public class MotionTests
         probe.Frame(t);
         for (int i = 0; i < 19; i++) probe.Frame(t += 1.0 / 60);
         probe.Frame(t += 0.1);
+        // The pause between two repetitions is not an interval.
+        probe.Gap();
+        probe.Frame(t += 3);
         probe.Stall(0.004);
         probe.Stall(0.031);
         probe.Stall(0.002);

@@ -987,7 +987,9 @@ static class NativeControlChecks
                 ? "A control under the open drop-down is not offered"
                 : "A control beside the open drop-down is still offered");
             await first[0].Press(pid);
-            Checks.Check(await Eventually(() => colors.SelectedIndex == 0), "An item of the drop-down is chosen through its pattern");
+            bool chosen = await Eventually(() => colors.SelectedIndex == 0);
+            Checks.Check(chosen, "An item of the drop-down is chosen through its pattern" + (chosen ? "" :
+                $" · action {first[0].PreferredAction}, selected {colors.SelectedIndex}, open {colors.IsDropDownOpen}, class {first[0].Subrole}, id {first[0].Identifier}"));
         }
         finally { window.Close(); }
     }

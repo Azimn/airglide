@@ -372,7 +372,7 @@ sealed partial class NativeControl
                 nodeID = Text(info.AutomationId);
                 nodeClass = Text(info.ClassName);
                 nodeTitle = Text(info.Name) ?? Text(info.HelpText);
-                mediaRole = MediaRole(info.LocalizedControlType);
+                mediaRole = MediaRole(node, info);
                 nodeBounds = info.BoundingRectangle;
             }
             catch (Exception e) when (IsProviderFailure(e)) { continue; }
@@ -611,15 +611,34 @@ sealed partial class NativeControl
             Element.LocalizedControlTypeProperty, Element.HelpTextProperty, Element.IsInvokePatternAvailableProperty,
             Element.IsTogglePatternAvailableProperty, Element.IsSelectionItemPatternAvailableProperty,
             Element.IsExpandCollapsePatternAvailableProperty }) cache.Add(property);
+        if (AriaRole != null) cache.Add(AriaRole);
         return cache;
+    }
+
+    // UI Automation's ARIA role, which the managed client knows only by its number.
+    static readonly AutomationProperty? AriaRole = Lookup(30101);
+    static AutomationProperty? Lookup(int id)
+    {
+        try { return AutomationProperty.LookupById(id); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return null; }
     }
 
     static string RoleName(Element element) => element.Cached.ControlType.ProgrammaticName.Split('.').Last();
     static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-    static string? MediaRole(string? localized) => localized?.Trim().ToLowerInvariant() switch
+    // The web's ARIA role, the automation id and the class name say what an element is in any language.
+    // The localized control type is only one more hint, since it is translated.
+    static string? MediaRole(Element node, Element.AutomationElementInformation info)
     {
-        "video" => "Video", "audio" or "media" => "Media", "movie" => "Movie", "canvas" => "Canvas", _ => null
-    };
+        string? aria = null;
+        try { if (AriaRole != null) aria = node.GetCachedPropertyValue(AriaRole) as string; }
+        catch (Exception e) when (IsProviderFailure(e)) { }
+        return new[] { aria, info.AutomationId, info.ClassName, info.LocalizedControlType }
+            .Select(hint => hint?.Trim().ToLowerInvariant() switch
+            {
+                "video" => "Video", "audio" or "media" => "Media", "movie" => "Movie", "canvas" => "Canvas", _ => null
+            })
+            .FirstOrDefault(role => role != null);
+    }
     static bool IsProviderFailure(Exception e) => e is ElementNotAvailableException or InvalidOperationException
         or COMException or ArgumentException or TimeoutException or UnauthorizedAccessException or NullReferenceException;
 
@@ -868,10 +887,34 @@ sealed partial class NativeControl
     }
 #endif
 
-    static bool IsCalculator(int pid, nint window) =>
-        string.Equals(ProcessName(pid), "CalculatorApp", StringComparison.OrdinalIgnoreCase)
-        || (string.Equals(ProcessName(pid), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
-            && WindowTitle(window) == "Calculator");
+    // Calculator runs as CalculatorApp, alone or hosted in an ApplicationFrameHost frame whose
+    // CoreWindow belongs to it. The title is translated, so it is never used.
+    static bool IsCalculator(int pid, nint window)
+    {
+        if (IsCalculatorProcess(pid)) return true;
+        if (!string.Equals(CachedProcessName(pid), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)) return false;
+        bool hosted = false;
+        EnumChildWindows(window, (child, _) =>
+        {
+            if (ClassName(child) == "Windows.UI.Core.CoreWindow" && IsCalculatorProcess(Pid(child))) hosted = true;
+            return !hosted;
+        }, 0);
+        return hosted;
+    }
+
+    static bool IsCalculatorProcess(int pid) =>
+        string.Equals(CachedProcessName(pid), "CalculatorApp", StringComparison.OrdinalIgnoreCase);
+
+    // Process names for the calculator test, remembered briefly so each scan does not open the process again.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string? Name, long At)> processNames = new();
+    static string? CachedProcessName(int pid)
+    {
+        long now = Environment.TickCount64;
+        if (processNames.TryGetValue(pid, out var known) && now - known.At < 10_000) return known.Name;
+        string? name = ProcessName(pid);
+        processNames[pid] = (name, now);
+        return name;
+    }
 
     static string? ProcessName(int pid)
     {
@@ -931,6 +974,7 @@ sealed partial class NativeControl
     [DllImport("user32")] static extern nint GetAncestor(nint window, int mode);
     [DllImport("user32")] static extern nint GetWindow(nint window, int relation);
     [DllImport("user32")] static extern bool EnumWindows(Visit visit, nint argument);
+    [DllImport("user32")] static extern bool EnumChildWindows(nint parent, Visit visit, nint argument);
     [DllImport("user32")] static extern nint GetWindowLongPtrW(nint window, int index);
     [DllImport("user32")] static extern bool GetLayeredWindowAttributes(nint window, out uint key, out byte alpha, out uint flags);
     delegate void WinEventProc(nint hook, uint type, nint window, int objectID, int childID, uint thread, uint time);

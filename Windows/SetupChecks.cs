@@ -64,6 +64,31 @@ static class SetupChecks
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
+    /// Whether every visible label, button and field has room and stays inside the window, with the first one that does not.
+    static (bool fits,string detail) Layout(Window window)
+    {
+        if (window.Content is not FrameworkElement view) return (false,"no content");
+        window.UpdateLayout();
+        int count = 0;
+        foreach (var element in All<FrameworkElement>(window))
+        {
+            if (element is not (TextBlock or Button or TextBox or PasswordBox or ComboBox or CheckBox) || !element.IsVisible) continue;
+            if (element is TextBlock { Text: "" }) continue;
+            count++;
+            string what = element.GetType().Name+" “"+(element is TextBlock block ? block.Text : AutomationProperties.GetName(element))+"”";
+            if (element.ActualWidth < 4 || element.ActualHeight < 4) return (false,what+" has no room");
+            var corner = element.TransformToAncestor(view).Transform(new Point(0,0));
+            if (corner.X < -1 || corner.X+element.ActualWidth > view.ActualWidth+1) return (false,what+" leaves the window");
+        }
+        return (count > 0,$"{count} parts within {view.ActualWidth:F0} wide");
+    }
+
+    static void CheckLayout(Window window,string what)
+    {
+        var (fits,detail) = Layout(window);
+        Checks.Check(fits,fits ? $"{what} lays out with room for everything ({detail})" : $"{what}: {detail}");
+    }
+
     /// Keeps a picture of a window with the check report, on runs that allow Airglide in captures.
     static void Snap(Window window,string name)
     {
@@ -223,6 +248,7 @@ static class SetupChecks
                 "Typed prompts are available before anything is granted");
             var automatic = All<CheckBox>(window).Single();
             Snap(window,"setup-first-run");
+            CheckLayout(window,"First-run setup");
             Checks.Check(automatic.IsChecked == false && !AccessSetup.Automatic(defaults),"Automatic desktop approval starts off");
 
             // One item at a time, with a refusal that says how to recover.
@@ -239,6 +265,7 @@ static class SetupChecks
             Checks.Check(Named(window,"Reveal App") != null && Named(window,"Run Airglide as administrator for Desktop Control") != null,
                 "Refused desktop control offers Reveal App and Run as Administrator");
             Snap(window,"setup-refused");
+            CheckLayout(window,"Setup with refusals");
             Click(window,"Run Airglide as administrator for Desktop Control");
             Checks.Check(client.Calls.Last() == "elevate","Run as Administrator asks the client to relaunch elevated");
 
@@ -250,6 +277,7 @@ static class SetupChecks
             Checks.Check(coordinator.SetupAll && coordinator.WaitingForSettings && Named(window,"Stop setup") != null &&
                 Named(window,"Next") != null && !client.Calls.Contains("screen"),"Set up all waits at desktop control with Stop and Next");
             Snap(window,"setup-guided");
+            CheckLayout(window,"Guided setup");
             client.Grants = true;
             client.Control = true;
             Checks.Check(await Until(() => !coordinator.SetupAll),"Set up all continues once desktop control answers");
@@ -264,6 +292,7 @@ static class SetupChecks
             Checks.Check(coordinator.Snapshot.AllGranted && Says(window,"All permissions enabled.") &&
                 Named(window,"Set up all") == null && Named(window,"Skip for now") == null,"Refresh picks up grants made outside Airglide");
             Snap(window,"setup-ready");
+            CheckLayout(window,"Finished setup");
             automatic = All<CheckBox>(window).Single();
             Checks.Check(automatic.IsChecked == false && !AccessSetup.Automatic(defaults),
                 "Granting every Windows gate leaves automatic approval off");
@@ -332,6 +361,7 @@ static class SetupChecks
             Checks.Check(Settings.NeedsModelSetup(prefs) && Says(window,"Set up your first model") && Named(window,"Skip for now") != null &&
                 Named(window,"Delete model") == null,"A fresh install opens on first model setup with a way to skip");
             Snap(window,"model-fresh");
+            CheckLayout(window,"The first model page");
             Checks.Check(Says(window,"Enter an API key to discover models or run commands."),"The key field says what a key is for");
 
             // Typing a key is enough: discovery starts by itself and fills in the model.
@@ -352,6 +382,7 @@ static class SetupChecks
             Checks.Check(await Until(() => window.Model.Probe is ProbeRunState.Succeeded) && Says(window,"(42 ms) · Verified probe"),
                 "The test request reports a verified answer and its latency");
             Snap(window,"model-discovered");
+            CheckLayout(window,"The model page after discovery");
             Checks.Check(keys.Count == 2 && keys.All(key => key == secret),"Discovery and the test request use the typed key");
 
             Click(window,"Save and Use");
@@ -376,6 +407,7 @@ static class SetupChecks
                 Says(edit,"Saved metadata: Verified probe") && Named(edit,"Skip for now") == null && Named(edit,"Delete model") != null,
                 "An existing profile opens for editing without asking for its key or model again");
             Snap(edit,"model-edit");
+            CheckLayout(edit,"The model page for a saved profile");
             Checks.Check(All<CheckBox>(edit).Any(box => box.Content as string == "Remove saved key" && Shown(box)),
                 "A saved key can be removed");
 
@@ -389,6 +421,7 @@ static class SetupChecks
             Checks.Check(edit.Model.Draft.Kind == Profile.Custom && Shown(header) && Says(edit,"Local endpoint — API key optional."),
                 "Custom JSON keeps manual entry with its adapter fields and no key");
             Snap(edit,"model-custom");
+            CheckLayout(edit,"The model page for Custom JSON");
             kind.SelectedItem = Profile.Chat;
             Checks.Check(!Shown(header),"The adapter fields leave with the custom provider");
             Click(edit,"Save and Use");

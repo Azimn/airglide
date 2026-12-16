@@ -125,7 +125,7 @@ public class AudioVisualTriggersTests
     {
         // 1. Controlled silence WAV file produces zero false positives through the real detector.
         Directory.CreateDirectory(AppPaths.Data);
-        string url = Path.Combine(AppPaths.Data, $"airglide-n11-silence-{Guid.NewGuid()}.wav");
+        string url = Path.Combine(AppPaths.Data, $"airglide-silence-{Guid.NewGuid()}.wav");
         try
         {
             double rate = 16000.0;

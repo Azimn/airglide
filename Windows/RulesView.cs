@@ -441,7 +441,7 @@ sealed partial class RulesView : Window
             : "Active only until Airglide restarts or session rules are cleared.";
         saveButton.Content = SaveTitle;
         saveButton.IsEnabled = CanSave;
-        saveButton.Opacity = CanSave ? 1 : .45;
+        saveButton.Foreground = CanSave ? Brushes.White : Ink("#8A93A0");
     }
 
     void Refresh()

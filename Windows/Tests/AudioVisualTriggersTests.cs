@@ -151,7 +151,7 @@ public class AudioVisualTriggersTests
 
         // 4. Denied/unavailable access statuses surface actionable messages.
         Assert.Null(AudioAccessStatus.Authorized.IssueMessage);
-        Assert.NotNull(AudioAccessStatus.Denied.IssueMessage);
+        Assert.Equal("Microphone access is denied. Enable Microphone in Airglide → Permissions.", AudioAccessStatus.Denied.IssueMessage);
         Assert.NotNull(AudioAccessStatus.Restricted.IssueMessage);
         Assert.NotNull(AudioAccessStatus.NoDevice.IssueMessage);
     }

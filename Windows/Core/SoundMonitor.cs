@@ -57,7 +57,7 @@ sealed class AudioAccessStatus
 {
     public static readonly AudioAccessStatus Authorized = new(null);
     public static readonly AudioAccessStatus Denied =
-        new("Microphone access is denied. Enable Microphone access in Settings → Privacy & security → Microphone.");
+        new("Microphone access is denied. Enable Microphone in Airglide → Permissions.");
     public static readonly AudioAccessStatus Restricted = new("Microphone access is restricted by system policy.");
     public static readonly AudioAccessStatus NotDetermined = new("Microphone permission has not been granted yet.");
     public static readonly AudioAccessStatus NoDevice = new("No microphone input device is available.");

@@ -444,6 +444,12 @@ static class RecursiveShareAnalyzer
     }
 }
 
+static partial class ControlGrounder
+{
+    static readonly HashSet<string> buttonRoles = new() { "Button", "SplitButton", "MenuItem", "Hyperlink" };
+    static readonly HashSet<string> passiveRoles = new() { "TabItem", "Text", "Group", "Pane", "Custom" };
+}
+
 sealed record TargetQuery(
     TargetQuery.IntentKind Intent,
     string? Label = null,
@@ -604,7 +610,7 @@ abstract record TargetResolution
     public sealed record AccessDenied(string Message) : TargetResolution;
 }
 
-static class ControlGrounder
+static partial class ControlGrounder
 {
     /// Windows needs no accessibility permission, but it does not let an app read the
     /// controls of another app that runs with higher privileges.
@@ -739,6 +745,10 @@ static class ControlGrounder
                 .Select(group => group.OrderByDescending(item => item.Control.Actions is { Count: > 0 })
                     .ThenBy(item => item.Control.Role == "Text" ? 1 : 0).First())
                 .ToList();
+        // A tab and a button can share a name, as a browser's "New Tab" does. The one button is meant.
+        if (liveOuter.Count > 1 && liveOuter.Count(item => buttonRoles.Contains(item.Control.Role)) == 1 &&
+            liveOuter.All(item => buttonRoles.Contains(item.Control.Role) || passiveRoles.Contains(item.Control.Role)))
+            liveOuter = liveOuter.Where(item => buttonRoles.Contains(item.Control.Role)).ToList();
         if (liveOuter.Count > 1 && query.SpatialHint is { } hint) liveOuter = new() { PickSpatial(liveOuter, hint) };
 
         if (liveOuter.Count == 1)

@@ -42,7 +42,7 @@ sealed class FakeDesktop : ISessionDesktop
     public readonly List<string> Calls = new();
     public TaskCompletionSource<Result>? Gate;
     public bool FullScreen;
-    public string? Front;
+    public string? Front { get; set; }
     public CGSize Size => new(1000, 800);
     public string? ActiveApp => Front;
     public bool MovieMode { get; set; }
@@ -65,8 +65,9 @@ sealed class FakeDesktop : ISessionDesktop
     public readonly List<FakeControl> Controls = new();
     public FakeSelection Field = new();
     public Desktop Display(Worker worker) => Screen;
+    public string Title = "";
     public Workspace Read(Desktop display) => new(FrontProcess, Front ?? "Notes", Front,
-        new[] { new AppWindowState(FrontProcess, 7, new CGRect(0, 0, 1000, 800)) });
+        new[] { new AppWindowState(FrontProcess, 7, new CGRect(0, 0, 1000, 800), Title) });
     public bool Unchanged(Desktop display) => true;
     public void ReleaseBar(Worker worker) { }
     public void SetBarVisible(Worker worker, bool visible) { }
@@ -530,6 +531,53 @@ public class SessionTests
         await Pass(1500);
         Assert.DoesNotContain(drafting, session.Workers);
         Assert.True(Session.CloseDelay(new Worker { Result = new Reply(new string('x', 1000)) }) == TimeSpan.FromSeconds(30));
+        session.Stop();
+    });
+
+    [Fact]
+    public void AnExportGoesToTheMovieOnlyWhenOneIsMeant() => MainActor.Run(() =>
+    {
+        var (session, _, _) = Sessions.Make(Profile.Local);
+        session.Answering();
+        session.Submit("Export diagram as PINGE.");
+        Assert.False(session.Current.Editing);
+        session.Stop();
+        session.Submit("Export the movie as Fixture");
+        Assert.True(session.Current.Editing);
+        session.Stop();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void ANamedAppMatchesItsWindowTitleOrName() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Controls.Add(new FakeControl { Name = "New Tab" });
+        desktop.Front = "msedge";
+        desktop.Title = "Start - Microsoft Edge";
+        session.Submit("Click New Tab in Microsoft Edge");
+        for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
+        Assert.NotNull(session.Pending);
+        session.Stop();
+        desktop.Title = "Start - Somewhere else";
+        session.Submit("Click New Tab in Microsoft Edge");
+        await session.Current.Finished();
+        Assert.Equal("Bring Microsoft Edge to the front, then try again.", session.Status);
+        session.Stop();
+    });
+
+    [Fact]
+    public void AnAppHeardAsAndAnAppIsReadAsInIt() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Controls.Add(new FakeControl { Name = "File" });
+        desktop.Front = "notepad";
+        session.Submit("Click File and Notepad.");
+        Assert.Equal("Click File in Notepad", session.Current.Title);
+        session.Stop();
+        session.Submit("click Save and close");
+        Assert.NotEqual("click Save in close", session.Current.Title);
+        await Task.Yield();
         session.Stop();
     });
 

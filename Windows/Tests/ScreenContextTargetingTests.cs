@@ -45,6 +45,22 @@ public class ScreenContextTargetingTests
             snapshot with { Controls = apart }, Policy));
     }
 
+    [Fact]
+    public void ABrowsersNewTabButtonIsPreferredToATabOfTheSameName()
+    {
+        var windowFrame = new CGRect(0, 0, 1200, 800);
+        var window = new WindowDescriptor(101, appPID, "Microsoft Edge", windowFrame, "msedge", "New Tab - Microsoft Edge", ZIndex: 0);
+        var controls = new[]
+        {
+            Node(1, "New Tab", "TabItem", new CGRect(10, 5, 220, 30), windowFrame, 101, "msedge", actions: new[] { "Select" }),
+            Node(2, "New Tab", "Button", new CGRect(240, 5, 30, 30), windowFrame, 101, "msedge", actions: new[] { "Invoke" })
+        };
+        var snapshot = new ScreenContextSnapshot(PrimaryDisplay, appPID, "Microsoft Edge", "msedge", window, new[] { window }, Controls: controls);
+        var resolved = Assert.IsType<TargetResolution.Resolved>(ControlGrounder.Resolve(
+            TargetQuery.Parse("Point to new tab in Microsoft Edge")!, snapshot, Policy));
+        Assert.Equal("Button", resolved.Match.Control.Role);
+    }
+
     // The first one: screen and app context
 
     [Fact]

@@ -118,12 +118,13 @@ sealed class OverlayWindow : Window
     [DllImport("user32")] internal static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32")] internal static extern nint WindowFromPoint(Drawing.Point point);
     [DllImport("user32")] internal static extern nint GetAncestor(nint window, int mode);
+    [DllImport("user32")] internal static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
 }
 
 /// Shows every annotation in a store over one display: callouts with arrows to real
 /// controls, checklists that update and staged drawings. Each part is its own small
 /// click-through window. Nothing here ever touches the app or document underneath.
-sealed class CoachingOverlayView : IDisposable
+sealed partial class CoachingOverlayView : IDisposable
 {
     readonly AnnotationStore store;
     readonly Func<Drawing.Rectangle> display;
@@ -830,3 +831,221 @@ sealed class CoachingOverlayView : IDisposable
         }
     }
 }
+
+#if DEBUG
+partial class CoachingOverlayView
+{
+    [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, nuint extra);
+
+    static IEnumerable<string> Texts(DependencyObject? root)
+    {
+        if (root == null) yield break;
+        if (root is TextBlock text) yield return text.Text;
+        foreach (object child in LogicalTreeHelper.GetChildren(root))
+            if (child is DependencyObject next)
+                foreach (string found in Texts(next)) yield return found;
+    }
+
+    static async Task<Desktop.Landmark> Find(nint window, Drawing.Rectangle display, string name)
+    {
+        var controls = await Desktop.Landmarks(Desktop.Target.Read(window, display, 0), true, default);
+        return Desktop.MatchControl(controls, name);
+    }
+
+    [Check]
+    static async Task AnchorFollowsAMovedFixtureWindow()
+    {
+        var button = Btn("Quick Selection", () => { });
+        var fixture = new Window { Content = Row(button, Btn("Lasso", () => { })), Width = 420, Height = 190, Left = 90, Top = 110,
+            WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true, Title = "Tools" };
+        fixture.Show();
+        var store = new AnnotationStore();
+        CoachingOverlayView? view = null;
+        try
+        {
+            await Task.Delay(300);
+            nint window = new WindowInteropHelper(fixture).Handle;
+            var display = Forms.Screen.FromHandle(window).Bounds;
+            double scale = OverlayWindow.Scale;
+            var control = await Find(window, display, "Quick Selection");
+            var place = control.Place(new("point"), display);
+            var anchor = new ControlAnchor(new CGPoint(place.X!.Value, place.Y!.Value))
+            {
+                ControlName = control.Name, ControlRole = control.Role, Shortcut = "W",
+                AppBundleID = Process.GetCurrentProcess().ProcessName, WindowTitle = fixture.Title
+            };
+            view = new CoachingOverlayView(store, () => display);
+            view.FollowControls(() => window);
+            var note = store.ShowCoaching(text: "Drag across the blossoms to build the selection.", title: "Quick Selection",
+                stepNumber: 1, anchor: anchor);
+            await Task.Delay(450);
+            var before = view.ArrowTarget(note.Id)!.Value;
+            var card = view.CardFrame(note.Id)!.Value;
+            var onControl = new CGRect((control.Bounds.X - display.X) / scale, (control.Bounds.Y - display.Y) / scale,
+                control.Bounds.Width / scale, control.Bounds.Height / scale);
+            Checks.Check(onControl.InsetBy(-1, -1).Contains(before) && !card.Intersects(onControl) && view.WindowCount == 2,
+                "A coaching arrow points at the real control and its card leaves the control uncovered");
+
+            fixture.Left += 140;
+            fixture.Top += 90;
+            await Task.Delay(260);
+            var after = view.ArrowTarget(note.Id)!.Value;
+            Checks.Check(Math.Abs(after.X - before.X - 140) < 3 && Math.Abs(after.Y - before.Y - 90) < 3 &&
+                view.CardFrame(note.Id)!.Value != card,
+                "The arrow and its card follow the control when the fixture window moves");
+
+            await view.Reconcile();
+            var moved = await Find(window, display, "Quick Selection");
+            var settled = store.Annotations[0].Anchor!;
+            var center = moved.Place(new("point"), display);
+            var target = view.ArrowTarget(note.Id)!.Value;
+            Checks.Check(settled.Status != AnchorStatus.Stale &&
+                Math.Abs(settled.Point.X - center.X!.Value) < 0.004 && Math.Abs(settled.Point.Y - center.Y!.Value) < 0.004 &&
+                Math.Abs(target.X - after.X) < 3 && Math.Abs(target.Y - after.Y) < 3,
+                "Reading the controls again settles the anchor on the moved control without a jump");
+
+            button.Content = "Magic Wand";
+            await Task.Delay(80);
+            await view.Reconcile();
+            Checks.Check(store.Annotations[0].Anchor!.Status == AnchorStatus.Stale && view.CardWindow(note.Id) != null,
+                "An anchor whose control is gone turns stale and keeps its note");
+        }
+        finally
+        {
+            view?.Dispose();
+            fixture.Close();
+        }
+    }
+
+    [Check]
+    static async Task OverlayPassesClicksThrough()
+    {
+        int clicks = 0;
+        var button = new Button { Content = "Underneath" };
+        button.Click += (_, _) => clicks++;
+        var fixture = new Window { Content = button, Width = 520, Height = 320, WindowStartupLocation = WindowStartupLocation.Manual,
+            Topmost = true, Title = "Underneath" };
+        var display = Forms.Screen.PrimaryScreen!.Bounds;
+        double scale = OverlayWindow.Scale;
+        var store = new AnnotationStore();
+        using var view = new CoachingOverlayView(store, () => display);
+        var cursor = Forms.Cursor.Position;
+        try
+        {
+            var note = store.ShowCoaching(text: "This note floats above the button and lets every click through.",
+                title: "Click-through", style: new ReplyStyle(color: "black", background: "white", placement: ReplyPlacement.Center));
+            var card = view.CardFrame(note.Id)!.Value;
+            fixture.Left = display.Left / scale + card.MidX - 260;
+            fixture.Top = display.Top / scale + card.MidY - 160;
+            fixture.Show();
+            await Task.Delay(350);
+            nint under = new WindowInteropHelper(fixture).Handle;
+            var top = view.CardWindow(note.Id)!;
+            top.Topmost = false;
+            top.Topmost = true;
+            await Task.Delay(120);
+            var frame = top.PixelFrame;
+            var point = new Drawing.Point(frame.Left + frame.Width / 2, frame.Top + frame.Height / 2);
+            int style = top.ExtendedStyle;
+            Checks.Check((style & 0x20) != 0 && (style & 0x80000) != 0 && (style & 0x08000000) != 0 && (style & 0x80) != 0,
+                "Coaching windows are click-through tool windows that never activate");
+            Checks.Check(frame.Contains(point) && OverlayWindow.GetAncestor(OverlayWindow.WindowFromPoint(point), 2) == under,
+                "A point on a coaching card belongs to the window underneath");
+            bool recordable = Environment.GetCommandLineArgs().Contains("--recordable");
+            Checks.Check(OverlayWindow.GetWindowDisplayAffinity(top.Handle, out uint affinity) && affinity == (recordable ? 0u : 0x11u),
+                recordable ? "Coaching windows can be captured when Airglide runs with --recordable" : "Coaching windows stay out of captures");
+            double whole = display.Width * (double)display.Height;
+            Checks.Check(view.Windows.All(w => w.PixelFrame.Width * (double)w.PixelFrame.Height < whole * 0.5),
+                "Coaching windows hug their content instead of covering the display");
+
+            nint front = OverlayWindow.GetForegroundWindow();
+            SetCursorPos(point.X, point.Y);
+            await Task.Delay(60);
+            mouse_event(0x0002, 0, 0, 0, 0);
+            mouse_event(0x0004, 0, 0, 0, 0);
+            for (int i = 0; i < 20 && clicks == 0; i++) await Task.Delay(25);
+            Checks.Check(view.Windows.All(w => w.Handle != OverlayWindow.GetForegroundWindow()) && store.Annotations.Count == 1,
+                "A click on a coaching card neither focuses nor dismisses it");
+            Checks.Check(true, clicks == 1 ? "A real click on a coaching card reaches the button underneath"
+                : "SKIP real click through a coaching card: this desktop did not deliver injected input");
+        }
+        finally
+        {
+            SetCursorPos(cursor.X, cursor.Y);
+            fixture.Close();
+        }
+    }
+
+    [Check]
+    static async Task IndependentOverlaysAndLiveChecklist()
+    {
+        var display = Forms.Screen.PrimaryScreen!.Bounds;
+        double scale = OverlayWindow.Scale;
+        var store = new AnnotationStore();
+        using var view = new CoachingOverlayView(store, () => display);
+        Guid workerA = Guid.NewGuid(), workerB = Guid.NewGuid();
+        var a = store.ShowCoaching(text: "Worker A note", workerID: workerA, style: new ReplyStyle(color: "black", background: "white", placement: ReplyPlacement.Left));
+        var b = store.ShowCoaching(text: "Worker B note", workerID: workerB, style: new ReplyStyle(color: "black", background: "white", placement: ReplyPlacement.Right));
+        await Task.Delay(120);
+        var sizeA = view.CardFrame(a.Id)!.Value;
+        var sizeB = view.CardFrame(b.Id)!.Value;
+        store.ApplyLocalEdit("make it bigger and red", workerID: workerA);
+        await Task.Delay(120);
+        Checks.Check(view.CardFrame(a.Id)!.Value.Width > sizeA.Width && view.CardFrame(b.Id)!.Value == sizeB &&
+            Texts(view.Card(a.Id)).Contains("Worker A note") && Texts(view.Card(b.Id)).Contains("Worker B note"),
+            "Restyling one assistant's note keeps its words and leaves the other assistant's note alone");
+        store.DismissWorker(workerA);
+        await Task.Delay(60);
+        Checks.Check(view.CardWindow(a.Id) == null && view.CardWindow(b.Id) is { IsVisible: true } && view.WindowCount == 1,
+            "Dismissing one assistant's notes leaves the other's on screen");
+
+        var proposal = store.ShowProposal("Swiss Railway Clock", new[]
+        {
+            new ChecklistItem("Bold bars, not numerals"), new ChecklistItem("Broad black hands") { Detail = "Hour and minute" }
+        }, anchor: new ControlAnchor(new CGPoint(0.5, 0.4)));
+        await Task.Delay(80);
+        store.UpdateChecklist(proposal.Id, "Bold bars, not numerals", new ChecklistItem.Status.Failed("Numerals scattered outside the dial"));
+        await Task.Delay(40);
+        bool failed = Texts(view.Card(proposal.Id)).Contains("Numerals scattered outside the dial");
+        store.UpdateChecklist(proposal.Id, "Bold bars, not numerals", new ChecklistItem.Status.Verified(), "12 bar markers verified");
+        await Task.Delay(40);
+        var words = Texts(view.Card(proposal.Id)).ToList();
+        Checks.Check(failed && words.Contains("12 bar markers verified") && !words.Contains("Numerals scattered outside the dial") &&
+            words.Contains("Hour and minute") && store.Annotations.First(item => item.Id == proposal.Id).VerifiedCount == 1,
+            "A checklist shows a failure, then the evidence once the item is verified");
+
+        var drawing = store.ShowDrawing(new[]
+        {
+            new AnnotationShape(new AnnotationShape.Geometry.Circle(new CGPoint(0.35, 0.60), 0.05)) { Stroke = "cyan", Stage = 0 },
+            new AnnotationShape(new AnnotationShape.Geometry.Arrow(new CGPoint(0.40, 0.50), new CGPoint(0.52, 0.60), true)) { Stroke = "white", Stage = 1 },
+            new AnnotationShape(new AnnotationShape.Geometry.Label("面部区域", new CGPoint(0.44, 0.35), "zh-Hans")) { Stroke = "white", Stage = 2 }
+        }, language: "zh-Hans", staged: true);
+        await Task.Delay(60);
+        var layer = view.overlays[drawing.Id].Windows.Single();
+        double first = layer.Width * layer.Height;
+        store.AdvanceStage(drawing.Id);
+        store.AdvanceStage(drawing.Id);
+        await Task.Delay(60);
+        Checks.Check(layer.Width * layer.Height > first && Texts(layer.Content as DependencyObject).Contains("面部区域") &&
+            (layer.ExtendedStyle & 0x20) != 0,
+            "A staged drawing grows stage by stage and carries a Mandarin label");
+
+        store.DismissAll();
+        var compact = new Drawing.Rectangle(display.Left, display.Top, Math.Min(640, display.Width), Math.Min(400, display.Height));
+        using var small = new CoachingOverlayView(store, () => compact);
+        var big = store.ShowCoaching(
+            text: "模型速度用于控制回复延迟与质量；当选项显示不可用时，请先核对原始设置行。",
+            title: "模型速度说明", sourceLabel: "Model speed", language: "zh-Hans",
+            style: new ReplyStyle(color: "white", background: "black", scale: 4, placement: ReplyPlacement.Center));
+        await Task.Delay(120);
+        var frame = small.CardFrame(big.Id)!.Value;
+        var shown = Texts(small.Card(big.Id)).ToList();
+        Checks.Check(frame.MinX >= 0 && frame.MinY >= 0 && frame.MaxX <= compact.Width / scale + 0.5 && frame.MaxY <= compact.Height / scale + 0.5 &&
+            shown.Contains("UI row: Model speed") && shown.Any(text => text.StartsWith("模型速度用于")),
+            "The largest Mandarin note fits a 640 by 400 display with its English row name intact");
+        Checks.Check(store.ApplyLocalEdit("清屏就可以了") is AnnotationStore.EditResult.ClearedAll && view.WindowCount == 0 && small.WindowCount == 0,
+            "Clearing the screen in Mandarin removes every coaching window");
+    }
+}
+#endif

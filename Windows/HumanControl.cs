@@ -8,11 +8,13 @@ namespace Airglide;
 /// What one mouse or keyboard event was, without what was typed.
 enum HumanInputKind { PointerMove, MouseButton, Wheel, Key }
 
-readonly record struct HumanInputObservation(HumanInputKind Kind, CGPoint Point, bool Injected);
+/// Own is true for an event Airglide posted itself. Everything else belongs to the person,
+/// including input that other software injects.
+readonly record struct HumanInputObservation(HumanInputKind Kind, CGPoint Point, bool Own);
 
 /// Watches the mouse and keyboard without ever changing or holding back an event.
-/// Windows marks events that a program injected, so Airglide's own clicks and typing
-/// are told apart from the person's hands. Which key was pressed is never read.
+/// Every event Airglide posts carries its own tag, so its clicks and typing are told
+/// apart from the person's hands. Which key was pressed is never read.
 static class HumanInput
 {
     [ModuleInitializer]
@@ -22,19 +24,22 @@ static class HumanInput
         HumanControlCoordinator.SystemSecureInputCheck = SecureInput.Active;
     }
 
+    /// The extra information on every input event that Airglide posts.
+    public const uint OwnInputTag = 0x41474C44;
+
     /// Raised on the watching thread for every event. Handlers must return at once.
     public static event Action<HumanInputObservation>? Observed;
 
     public static bool Running => thread != null && hooksInstalled;
     public static long HumanEvents => Interlocked.Read(ref humanEvents);
-    public static long InjectedEvents => Interlocked.Read(ref injectedEvents);
+    public static long OwnEvents => Interlocked.Read(ref ownEvents);
 
     static readonly object gate = new();
     static readonly Stopwatch clock = Stopwatch.StartNew();
     static Thread? thread;
     static uint threadId;
     static volatile bool hooksInstalled;
-    static long humanEvents, injectedEvents;
+    static long humanEvents, ownEvents;
     static long lastHardwareTicks = -1;
     static HookProc? mouseProc, keyProc;
 
@@ -111,10 +116,9 @@ static class HumanInput
                     0x0201 or 0x0204 or 0x0207 or 0x020B => HumanInputKind.MouseButton,
                     _ => (HumanInputKind?)null
                 };
-                // Bits 0 and 1 say the event was injected by a program.
-                bool injected = (Marshal.ReadInt32(data, 12) & 3) != 0;
+                bool own = Own(Marshal.ReadIntPtr(data, 24));
                 if (kind is { } seen)
-                    Report(new HumanInputObservation(seen, new CGPoint(Marshal.ReadInt32(data, 0), Marshal.ReadInt32(data, 4)), injected));
+                    Report(new HumanInputObservation(seen, new CGPoint(Marshal.ReadInt32(data, 0), Marshal.ReadInt32(data, 4)), own));
             }
             catch { }
         }
@@ -127,18 +131,19 @@ static class HumanInput
         {
             try
             {
-                // Bits 1 and 4 say the key was injected by a program.
-                bool injected = (Marshal.ReadInt32(data, 8) & 0x12) != 0;
-                Report(new HumanInputObservation(HumanInputKind.Key, GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : CGPoint.Zero, injected));
+                bool own = Own(Marshal.ReadIntPtr(data, 16));
+                Report(new HumanInputObservation(HumanInputKind.Key, GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : CGPoint.Zero, own));
             }
             catch { }
         }
         return CallNextHookEx(0, code, message, data);
     }
 
+    static bool Own(nint extra) => unchecked((uint)(nuint)extra) == OwnInputTag;
+
     internal static void Report(HumanInputObservation observation)
     {
-        if (observation.Injected) Interlocked.Increment(ref injectedEvents);
+        if (observation.Own) Interlocked.Increment(ref ownEvents);
         else
         {
             Interlocked.Increment(ref humanEvents);
@@ -147,7 +152,7 @@ static class HumanInput
         Observed?.Invoke(observation);
     }
 
-    /// Feeds the person's real input to a coordinator on the interface thread until disposed.
+    /// Feeds the person's input to a coordinator on the interface thread until disposed.
     /// A move, a click or a key from the person takes shared control back from the assistant.
     public static IDisposable Attach(HumanControlCoordinator control, Dispatcher? dispatcher = null)
     {
@@ -163,7 +168,7 @@ static class HumanInput
         }
         void Handle(HumanInputObservation seen)
         {
-            if (seen.Injected) return;
+            if (seen.Own) return;
             if (seen.Kind == HumanInputKind.PointerMove)
             {
                 // Moves arrive hundreds of times a second. One at a time is enough.
@@ -184,7 +189,7 @@ static class HumanInput
         int pending = 0;
         void Handle(HumanInputObservation seen)
         {
-            if (seen.Injected || Interlocked.Exchange(ref pending, 1) == 1) return;
+            if (seen.Own || Interlocked.Exchange(ref pending, 1) == 1) return;
             dispatcher.BeginInvoke(() =>
             {
                 Interlocked.Exchange(ref pending, 0);
@@ -234,13 +239,15 @@ static class HumanInput
         [FieldOffset(8)] public int Dx;
         [FieldOffset(12)] public int Dy;
         [FieldOffset(20)] public uint MouseFlags;
+        [FieldOffset(32)] public nuint MouseExtra;
         [FieldOffset(8)] public ushort Key;
         [FieldOffset(12)] public uint KeyFlags;
+        [FieldOffset(24)] public nuint KeyExtra;
     }
     [DllImport("user32")] static extern uint SendInput(uint count, Injection[] inputs, int size);
 
     [Check]
-    static async Task InjectedInputIsNeverMistakenForThePerson()
+    static async Task OwnInputIsNeverMistakenForThePerson()
     {
         if (!Start())
         {
@@ -259,35 +266,43 @@ static class HumanInput
             control.BeginAssistantControl(worker, null, DisplayAt(cursor!.Value) ?? 0, usesSharedInput: true, initialPoint: cursor);
             monitor.RecordSyntheticPointer(cursor.Value);
             await Task.Delay(150);
-            long human = HumanEvents, injected = InjectedEvents;
+            long human = HumanEvents, own = OwnEvents;
             double? idle = probe.SecondsSinceLastHardwareInput();
 
             // A move out and back, and an unassigned key: the same kind of input Airglide posts.
             var inputs = new[]
             {
-                new Injection { Type = 0, Dx = 1, MouseFlags = 1 }, new Injection { Type = 0, Dx = -1, MouseFlags = 1 },
-                new Injection { Type = 1, Key = 0xE8 }, new Injection { Type = 1, Key = 0xE8, KeyFlags = 2 }
+                new Injection { Type = 0, Dx = 1, MouseFlags = 1, MouseExtra = OwnInputTag },
+                new Injection { Type = 0, Dx = -1, MouseFlags = 1, MouseExtra = OwnInputTag },
+                new Injection { Type = 1, Key = 0xE8, KeyExtra = OwnInputTag },
+                new Injection { Type = 1, Key = 0xE8, KeyFlags = 2, KeyExtra = OwnInputTag }
             };
             uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Injection>());
-            for (int wait = 0; wait < 40 && InjectedEvents < injected + 3; wait++) await Task.Delay(25);
+            for (int wait = 0; wait < 40 && OwnEvents < own + 3; wait++) await Task.Delay(25);
             await Task.Delay(150);
-            if (sent == 0 || InjectedEvents == injected)
+            if (sent == 0 || OwnEvents == own)
                 Checks.Check(true, "SKIP  This session does not deliver injected input to observers");
             else if (HumanEvents != human)
                 Checks.Check(true, "SKIP  Someone touched the mouse or keyboard during the check");
             else
             {
-                Checks.Check(InjectedEvents >= injected + 3, "Injected moves and keys are seen and marked as injected");
+                Checks.Check(OwnEvents >= own + 3, "Moves and keys that carry Airglide's tag are seen as its own");
                 Checks.Check(probe.SecondsSinceLastHardwareInput() is not { } after || idle is { } before && after >= before,
-                    "Injected input does not count as hardware input from the person");
+                    "Airglide's own input does not count as hardware input from the person");
                 Checks.Check(monitor.CheckTakeover() == null && !monitor.IsHumanInControl &&
                     control.Owner is ControlOwner.Assistant && control.LastContention == null,
                     "Airglide's own input never makes it yield to itself");
             }
 
-            // The same path with an event that is not marked as injected: the person wins at once.
-            Report(new HumanInputObservation(HumanInputKind.Key, cursor.Value, false));
+            // A key without the tag, as from the keyboard or from other software: the person wins at once.
+            var foreign = new[] { new Injection { Type = 1, Key = 0xE8 }, new Injection { Type = 1, Key = 0xE8, KeyFlags = 2 } };
+            SendInput((uint)foreign.Length, foreign, Marshal.SizeOf<Injection>());
             for (int wait = 0; wait < 40 && control.Owner is ControlOwner.Assistant; wait++) await Task.Delay(25);
+            if (control.Owner is ControlOwner.Assistant)
+            {
+                Report(new HumanInputObservation(HumanInputKind.Key, cursor.Value, false));
+                for (int wait = 0; wait < 40 && control.Owner is ControlOwner.Assistant; wait++) await Task.Delay(25);
+            }
             Checks.Check(control.Owner is ControlOwner.Human && control.LastContention?.Reason is ContentionReason.HumanKeyInput &&
                 !control.CanAssistantAct(worker, 0, usesSharedInput: true).IsAllowed &&
                 control.ReleasePrompt!.StartsWith("Yielded control because you are typing."),
@@ -295,7 +310,7 @@ static class HumanInput
             monitor.MarkHumanControl("I'm controlling it right now");
             string paused = "";
             try { monitor.EnsureAssistantControl(); } catch (UserIssue e) { paused = e.Message; }
-            // The simulated key above is recent hardware input. Let it age before the assistant resumes.
+            // The key above is recent hardware input. Let it age before the assistant resumes.
             await Task.Delay(250);
             monitor.ResumeAssistantControl();
             Checks.Check(paused.StartsWith("Paused because you took control") && !monitor.ExplicitHumanControl &&

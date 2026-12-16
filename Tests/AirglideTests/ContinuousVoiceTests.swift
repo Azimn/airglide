@@ -515,9 +515,9 @@ final class ContinuousVoiceTests: XCTestCase {
         let wavURL = try AudioFixture.writeWav(segments: [
             .init(durationSeconds: 0.15, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 1 (Mandarin)
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 2 (Duplicate Mandarin -> deduped)
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 3 (Revised Mandarin)
             .init(durationSeconds: 0.45, amplitude: 0)
         ])
@@ -699,7 +699,7 @@ final class ContinuousVoiceTests: XCTestCase {
         let wavURL = try AudioFixture.writeWav(segments: [
             .init(durationSeconds: 0.1, amplitude: 0),
             .init(durationSeconds: 0.3, amplitude: 0.35), // Echo of host read-aloud -> suppressed
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.3, amplitude: 0.35), // Distinct new Mandarin command -> allowed
             .init(durationSeconds: 0.45, amplitude: 0)
         ])

@@ -210,10 +210,12 @@ final class VoiceEditing: XCTestCase {
     func testUtteranceUsesSilenceAndResets() {
         var detector = Utterance()
         let chunk = [Float](repeating: 0.08, count: 1600)
-        for level in [0.0, 0.8, 0.8, 0, 0, 0, 0.9, 0, 0, 0] {
+        // Half a second of quiet inside a sentence does not end it.
+        for level in [0.0, 0.8, 0.8, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0] {
             XCTAssertNil(detector.append(chunk, rate: 16000, level: level))
         }
-        XCTAssertNotNil(detector.append(chunk, rate: 16000, level: 0))
+        let ended = (0..<3).compactMap { _ in detector.append(chunk, rate: 16000, level: 0) }
+        XCTAssertEqual(ended.count, 1)
         XCTAssertNil(detector.append(chunk, rate: 16000, level: 0))
     }
 

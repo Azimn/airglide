@@ -433,8 +433,12 @@ final class ContinuousVoiceTests: XCTestCase {
             backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 1101))
             try await Task.sleep(for: .milliseconds(45))
         }
+        // Retries back off; a slow runner needs longer than the fixed sleeps above.
+        for _ in 0..<100 where errors.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertEqual(errors.count, 1)
-        XCTAssertTrue(errors[0].contains("repeated errors"))
+        XCTAssertTrue(errors.first?.contains("repeated errors") == true)
     }
 
     @MainActor
@@ -692,6 +696,9 @@ final class ContinuousVoiceTests: XCTestCase {
         XCTAssertEqual(speech.state, .pausedForPlayback(.assistantSpeech))
         speech.setHostPlayback(.inactive)
         try await Task.sleep(for: .milliseconds(80))
+        for _ in 0..<100 where backend.audioMuted || speech.state != .listening {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertFalse(backend.audioMuted)
         XCTAssertEqual(speech.state, .listening)
 

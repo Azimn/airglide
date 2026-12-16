@@ -702,7 +702,14 @@ sealed partial class NativeControl
     static bool HitMatches(Drawing.Point point, string runtime, string role, string name, Rect bounds)
     {
         Element? hit;
-        try { hit = Element.FromPoint(new Point(point.X, point.Y)).GetUpdatedCache(hitRequest); }
+        try
+        {
+            hit = Element.FromPoint(new Point(point.X, point.Y)).GetUpdatedCache(hitRequest);
+            // Airglide's own bar is click-through, so the pointer reaches the app below it, but UI Automation
+            // still hits the bar. The app's own element at that point is found from its window instead.
+            if ((int)hit.GetCachedPropertyValue(Element.ProcessIdProperty) == Environment.ProcessId)
+                hit = Below(point);
+        }
         catch (Exception e) when (IsProviderFailure(e)) { return false; }
         for (int depth = 0; hit != null && depth < 8; depth++)
         {
@@ -724,8 +731,29 @@ sealed partial class NativeControl
     {
         var cache = new CacheRequest { TreeFilter = Automation.RawViewCondition };
         foreach (var property in new[] { Element.RuntimeIdProperty, Element.ControlTypeProperty, Element.IsPasswordProperty,
-            Element.BoundingRectangleProperty, Element.NameProperty }) cache.Add(property);
+            Element.BoundingRectangleProperty, Element.NameProperty, Element.ProcessIdProperty }) cache.Add(property);
         return cache;
+    }
+
+    // The deepest element of the window under the point, ignoring Airglide's click-through windows:
+    // at each level the last child that holds the point, as the one drawn on top.
+    static Element? Below(Drawing.Point point)
+    {
+        nint root = GetAncestor(WindowFromPoint(point), 2);
+        if (root == 0 || Pid(root) == Environment.ProcessId) return null;
+        var at = new Point(point.X, point.Y);
+        var node = Element.FromHandle(root).GetUpdatedCache(hitRequest);
+        for (int depth = 0; depth < 40; depth++)
+        {
+            Element? next = null;
+            int read = 0;
+            for (var child = TreeWalker.ControlViewWalker.GetFirstChild(node, hitRequest); child != null && read++ < MaximumChildren;
+                 child = TreeWalker.ControlViewWalker.GetNextSibling(child, hitRequest))
+                if (child.Cached.BoundingRectangle.Contains(at)) next = child;
+            if (next == null) return node;
+            node = next;
+        }
+        return node;
     }
 
     /// Refuses a pointer position that is not inside the front window of `pid`.

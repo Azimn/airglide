@@ -429,13 +429,14 @@ final class ContinuousVoiceTests: XCTestCase {
             onLevel: { _ in },
             onError: { errors.append($0) }
         )
+        // Each error lands on a live recognition task: wait for the retry to restart one first,
+        // since an error sent while the retry is still backing off has nowhere to go.
         for _ in 0..<3 {
+            let starts = backend.recognitionStarts
             backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 1101))
-            try await Task.sleep(for: .milliseconds(45))
-        }
-        // Retries back off; a slow runner needs longer than the fixed sleeps above.
-        for _ in 0..<100 where errors.isEmpty {
-            try await Task.sleep(for: .milliseconds(20))
+            for _ in 0..<100 where backend.recognitionStarts == starts && errors.isEmpty {
+                try await Task.sleep(for: .milliseconds(20))
+            }
         }
         XCTAssertEqual(errors.count, 1)
         XCTAssertTrue(errors.first?.contains("repeated errors") == true)

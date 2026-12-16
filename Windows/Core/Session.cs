@@ -173,6 +173,8 @@ sealed class Session
     public HumanTakeoverMonitor Takeover => takeover;
     readonly ReviewGate reviewGate = new();
     public ReviewGate ReviewGate => reviewGate;
+    /// The coaching callouts and drawings the assistants put over other apps.
+    public AnnotationStore Annotations { get; } = new();
 
     /// Raised after anything the bars show has changed.
     public event Action? Changed;
@@ -359,6 +361,7 @@ sealed class Session
     {
         StopVoice();
         SilenceReply();
+        Annotations.DismissAll();
         team.StopAll(inputLane: inputLane);
         team = new WorkerCoordinator();
         UpdatePanels();
@@ -724,6 +727,7 @@ sealed class Session
     {
         if (PendingWorker == worker) ResolveApproval(false);
         if (Selected == worker) SilenceReply();
+        Annotations.DismissWorker(worker.Id);
         team.CancelWorker(worker.Id, "Stopped by user", inputLane);
         worker.Progress = "Stopped";
         Publish();
@@ -760,13 +764,14 @@ sealed class Session
             return;
         }
 
-        if (!secondary && !request.Parallel && Reply is { } shown && LocalEdit(prompt) is { } edited)
+        if (!secondary && !request.Parallel && Reply is { } shown && shown.Edit(prompt) is { } edited)
         {
-            if (edited.dismiss) DismissReply(Current);
+            Annotations.ApplyLocalEdit(prompt, workerID: Current.Id);
+            if (edited.Dismiss == true) DismissReply(Current);
             else
             {
                 Current.ClearCursor();
-                Current.Result = shown with { Style = shown.Style.Apply(edited.style!) };
+                Current.Result = shown.Styled(edited.Style ?? new ReplyStyle());
             }
             return;
         }
@@ -847,6 +852,7 @@ sealed class Session
         if (secondary && !Compact) Fold();
         if (!Compact && worker != Selected) Fold();
         team.Select(worker);
+        Annotations.DismissWorker(worker.Id);
         worker.ClearCursor();
         ulong generation = worker.BeginTask(prompt);
         worker.SourceRule = sourceRule;
@@ -986,15 +992,6 @@ sealed class Session
 
     static string Prefix(string text) => text.Length > 800 ? text[..800] : text;
 
-    // The local wording that restyles or dismisses the reply on screen.
-    static (bool dismiss, ReplyStyle? style)? LocalEdit(string prompt)
-    {
-        string words = Regex.Replace(prompt.ToLowerInvariant(), @"[,!?]", "").Trim(' ', '.');
-        if (Regex.IsMatch(words, @"^(?:(?:okay|ok|nice|um|please)[. ]+)*(get rid of that|dismiss( it| that)?|clear( it| that)?|remove (it|that))$"))
-            return (true, null);
-        return ReplyStyle.Edit(words) is { } style ? (false, style) : null;
-    }
-
     async Task<Result> Preview(Worker worker, CancellationToken token)
     {
         await Sleep(550, token);
@@ -1038,6 +1035,8 @@ sealed class Session
 
     public void Remove(Worker worker)
     {
+        Annotations.DismissWorker(worker.Id);
+        if (worker.HasEditor) worker.Editor.Close();
         if (Selected == worker)
         {
             Fold();
@@ -1159,6 +1158,9 @@ sealed class Session
         var click = control.Click(display.Bounds);
         if (!state.Matches(Desktop.Read(display), click, display.Bounds) || click.X is not { } x || click.Y is not { } y)
             throw new UserIssue("Target moved. Try again.");
+        var anchor = new ControlAnchor(new CGPoint(x, y))
+            { ControlName = control.Name, ControlRole = control.Role, AppBundleID = state.FrontBundle };
+        Annotations.ShowCoaching(control.Name, state.FrontName, anchor: anchor, workerID: worker.Id);
         var point = new Step("point", $"Located {control.Name}", x, y);
         worker.Fly(point, display.Bounds.Size, 5);
         return point;
@@ -1324,6 +1326,7 @@ sealed class Session
 
     public void DismissReply(Worker worker)
     {
+        Annotations.DismissWorker(worker.Id);
         if (worker == Selected) SilenceReply();
         worker.ClearCursor();
         worker.Result = null;

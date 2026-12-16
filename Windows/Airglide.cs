@@ -230,6 +230,8 @@ sealed partial class Bar : Window, IDisposable
         session.OpenSettings = () => Configure();
         session.OpenVoice = () => Configure(true);
         session.OpenRules = ShowRules;
+        coaching = new CoachingOverlayView(session.Annotations,() => desktop.Screen,
+            id => session.Annotations.Dismiss(id));
         session.Changed += () =>
         {
             // The older settings window and the speaker button read the voice from the preferences.
@@ -475,6 +477,8 @@ sealed partial class Bar : Window, IDisposable
         rules?.Close();
         if (registered) UnregisterHotKey(handle,1);
         tray?.Dispose();
+        coaching?.Dispose();
         studio.Dispose();
     }
+    CoachingOverlayView? coaching;
 }

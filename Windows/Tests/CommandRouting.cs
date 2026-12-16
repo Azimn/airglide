@@ -129,7 +129,7 @@ public class CommandRouting
         Assert.Null(session.Pending);
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
         session.Submit("Write that in red");
-        Assert.Equal("#FF334F", session.Reply?.Style.Color);
+        Assert.Equal("red", session.Reply?.Style.Color);
         session.Submit("Make it way bigger");
         Assert.True(session.Reply?.Style.Scale > 1);
         session.Submit("Get rid of that");

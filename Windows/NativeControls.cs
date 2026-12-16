@@ -721,6 +721,21 @@ sealed partial class NativeControl
         return list;
     }
 
+#if DEBUG
+    /// What the desktop checks print when a popup was not recognized.
+    internal static string Trace(nint window, int pid)
+    {
+        var lines = new List<string>();
+        EnumWindows((handle, _) =>
+        {
+            if (handle != window && IsWindowVisible(handle) && Pid(handle) == pid)
+                lines.Add($"{ClassName(handle)} owner {(GetWindow(handle, 4) == window ? "front" : GetWindow(handle, 4) == 0 ? "none" : "other")}");
+            return true;
+        }, 0);
+        return $"[{string.Join(", ", lines)}] owned {OwnedPopups(window, pid).Count}";
+    }
+#endif
+
     static bool IsCalculator(int pid, nint window) =>
         string.Equals(ProcessName(pid), "CalculatorApp", StringComparison.OrdinalIgnoreCase)
         || (string.Equals(ProcessName(pid), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
@@ -950,9 +965,12 @@ static class NativeControlChecks
             await Task.Delay(300);
             var first = await NativeControl.Scan(pid, display, "the first one", handle, open);
             var third = await NativeControl.Scan(pid, display, "third option", handle, open);
-            Checks.Check(first.Count == 1 && first[0] is { Name: "Red", Role: "ListItem", OrderIndex: 0, ContainerRole: "ComboBox" }
-                && third.Count == 1 && third[0].Name == "Blue",
-                "The first one resolves against the open drop-down, which is a window of its own");
+            bool resolved = first.Count == 1 && first[0] is { Name: "Red", Role: "ListItem", OrderIndex: 0, ContainerRole: "ComboBox" }
+                && third.Count == 1 && third[0].Name == "Blue";
+            string seen = resolved ? "" : $" · open {colors.IsDropDownOpen}, popups {NativeControl.Trace(handle, pid)}, controls " +
+                string.Join("; ", (await NativeControl.CaptureSnapshot(display, pid, handle, open)).Controls.Select(control =>
+                    $"{control.Role} {control.Name} #{control.OrderIndex} in {control.ContainerRole} {control.Surface}"));
+            Checks.Check(resolved, "The first one resolves against the open drop-down, which is a window of its own" + seen);
             var covered = await NativeControl.Scan(pid, display, "Apply", handle, open);
             var center = below.PointToScreen(new Point(below.ActualWidth / 2, below.ActualHeight / 2));
             bool under = center.Y > first[0].Frame.MinY && center.Y < third[0].Frame.MaxY

@@ -95,15 +95,15 @@ public class VisualSceneTests
     }
 
     [Fact]
-    public void RecorderRefusesBadDurationsFramesAndCaptureAccess()
+    public async Task RecorderRefusesBadDurationsFramesAndCaptureAccess()
     {
         var denied = new LiveRegionVideoRecorder(new MissingScreenCaptureProvider());
         var display = new DisplayTarget("display", new CGRect(0, 0, 100, 100));
         var half = new CGRect(0.1, 0.1, 0.5, 0.5);
         string file = Path.Combine(Path.GetTempPath(), "airglide-clip-" + Guid.NewGuid().ToString("N")[..8] + ".avi");
-        Assert.Contains("between 0.5 and 30", Assert.ThrowsAsync<UserIssue>(() => denied.RecordRegion(half, 0.2, display, file, default)).Result.Message);
-        Assert.Contains("between 0.5 and 30", Assert.ThrowsAsync<UserIssue>(() => denied.RecordRegion(half, 31, display, file, default)).Result.Message);
-        Assert.Contains("screen capture", Assert.ThrowsAsync<UserIssue>(() => denied.RecordRegion(half, 1, display, file, default)).Result.Message);
+        Assert.Contains("between 0.5 and 30", (await Assert.ThrowsAsync<UserIssue>(() => denied.RecordRegion(half, 0.2, display, file, default))).Message);
+        Assert.Contains("between 0.5 and 30", (await Assert.ThrowsAsync<UserIssue>(() => denied.RecordRegion(half, 31, display, file, default))).Message);
+        Assert.Contains("screen capture", (await Assert.ThrowsAsync<UserIssue>(() => denied.RecordRegion(half, 1, display, file, default))).Message);
         Assert.False(File.Exists(file));
         Assert.Equal(new CGRect(10, 20, 50, 25), VisualGeometry.CropPixels(new CGRect(0.1, 0.4, 0.5, 0.5), 100, 50));
         Assert.Equal(64, VisualGeometry.Sha256Hex(new byte[] { 1 }).Length);

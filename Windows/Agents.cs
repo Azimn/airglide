@@ -50,6 +50,23 @@ partial class Bar
         }
     }
 
+    // A request for review grows out of its top edge like the status strip.
+    void AnimateReview()
+    {
+        review.RenderTransformOrigin = new(.5,0);
+        review.RenderTransform = approvalScale;
+        review.IsVisibleChanged += (_,_) =>
+        {
+            Refresh();
+            if (!review.IsVisible) return;
+            // A request for review grows out of its top edge like the status strip.
+            Glide(review,OpacityProperty,1,Motion.Panel,0);
+            foreach (var axis in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
+                if (Reduce) Settle(approvalScale,axis,1);
+                else Glide(approvalScale,axis,1,Motion.Panel,Motion.BadgeScale);
+        };
+    }
+
     double Scale() => IsLoaded ? VisualTreeHelper.GetDpi(this).DpiScaleX :
         Forms.Screen.PrimaryScreen!.Bounds.Width / SystemParameters.PrimaryScreenWidth;
 
@@ -140,18 +157,6 @@ partial class Bar
             MotionChanged -= UpdatePointer;
             Circle(false);
             FrameClock.Remove(Carry);
-        };
-        review.RenderTransformOrigin = new(.5,0);
-        review.RenderTransform = approvalScale;
-        review.IsVisibleChanged += (_,_) =>
-        {
-            Refresh();
-            if (!review.IsVisible) return;
-            // A request for review grows out of its top edge like the status strip.
-            Glide(review,OpacityProperty,1,Motion.Panel,0);
-            foreach (var axis in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
-                if (Reduce) Settle(approvalScale,axis,1);
-                else Glide(approvalScale,axis,1,Motion.Panel,Motion.BadgeScale);
         };
         desktop.FlightChanged = UpdatePointer;
         desktop.Origin = () => new Point(Left+Width/2+31,Top+49);

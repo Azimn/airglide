@@ -186,6 +186,7 @@ sealed partial class Bar : Window, IDisposable
         // Every bar can show the one open review. Only the bar of the worker that asked does.
         review = new Border { Child = new ReviewPanel(session.ReviewGate), Visibility = Visibility.Collapsed };
         root.Children.Add(review);
+        AnimateReview();
         usage = Pill(Row(
             Btn("Continue",() => session.ResumeUsage(assistant,UsageRecoveryAction.ContinueWork)),
             Btn("Continue with voice",() => session.ResumeUsage(assistant,UsageRecoveryAction.ResumeVoice))));

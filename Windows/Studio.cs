@@ -357,7 +357,8 @@ sealed class MovieDesk : IMovieDesk
     internal string RevealText => reveal.Visibility == Visibility.Visible ? reveal.Content as string ?? "" : "";
     internal string InspectorText(Adjustment key) => inspector[key].value.Text;
 #if DEBUG
-    internal BitmapSource Picture() => EditingPictures.Render((FrameworkElement)window!.Content, window.Background);
+    /// The whole client area: the window's own visual child, so the panel's margins are inside the picture.
+    internal BitmapSource Picture() => EditingPictures.Render((FrameworkElement)VisualTreeHelper.GetChild(window!, 0), window!.Background);
 #endif
     internal void PressCancel() => ((Button)exporting.Children[2]).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 #endif

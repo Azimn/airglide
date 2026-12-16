@@ -113,6 +113,10 @@ struct Controls: View {
 
     private var motion: Animation { reduce ? .linear(duration: 0.1) : .spring(duration: 0.30, bounce: 0.06) }
 
+    static let markSize: CGFloat = 62
+    static let closeOffset: CGFloat = -17
+    static let markRowWidth: CGFloat = 110
+
     private var showCloseAffordance: Bool {
         if team { return !worker.running && pending == nil }
         return hoveringMark && !isDragging
@@ -130,7 +134,7 @@ struct Controls: View {
                 }
             } label: {
                 AnimatedMark(meter: session.meter, state: presentation.state, phaseOffset: worker.phase, listening: selected && session.listening)
-                    .frame(width: 62, height: 62)
+                    .frame(width: Self.markSize, height: Self.markSize)
                     .scaleEffect(folded || reduce ? 1 : 0.76, anchor: .top)
                     .scaleEffect(hoveringMark && !isDragging && !reduce ? 1.04 : 1.0)
                     .contentShape(Rectangle())
@@ -160,13 +164,15 @@ struct Controls: View {
                             .foregroundStyle(.white, .black).font(.system(size: 16))
                             .frame(width: 24, height: 24)
                     }
-                    .offset(x: -17, y: 13)
+                    .offset(x: Self.closeOffset, y: 13)
                     .help(team ? "Close \(worker.title)" : (folded ? "Minimize Airglide" : "Collapse Airglide"))
                     .accessibilityLabel(team ? "Close " + worker.title : (folded ? "Minimize Airglide" : "Collapse Airglide"))
                     .transition(reduce ? .opacity : .scale(scale: 0.7).combined(with: .opacity))
                 }
             }
-            .frame(width: (team || showCloseAffordance) ? 110 : 62)
+            // The row keeps one width whether or not the close affordance shows, so hovering
+            // never resizes or moves the panel under the pointer.
+            .frame(width: Self.markRowWidth)
             .onHover { hovering in
                 withAnimation(reduce ? nil : .easeOut(duration: 0.14)) {
                     hoveringMark = hovering

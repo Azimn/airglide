@@ -17,12 +17,19 @@ sealed partial class SelectionImport
 sealed class FocusedSelection : SelectionSource
 {
     readonly nint window;
+    readonly bool ownWindows;
 
     /// Reads from the given window, or from the foreground window when none is given.
     public FocusedSelection(nint window = 0) => this.window = window != 0 ? window : GetForegroundWindow();
 
+    // Airglide's own windows are never a source for the person's selection. The checks read
+    // their fixture windows this way to prove the table and password paths.
+    internal FocusedSelection(nint window, bool ownWindows) : this(window) => this.ownWindows = ownWindows;
+
     public async Task<string> SelectedText(CancellationToken token)
     {
+        GetWindowThreadProcessId(window, out int owner);
+        if (owner == Environment.ProcessId && !ownWindows) return SelectionImport.Verify("");
         string text;
         // UI Automation calls run on a worker thread and are abandoned when an app does not answer.
         try { text = await Task.Run(Read, token).WaitAsync(TimeSpan.FromSeconds(3), token); }
@@ -130,7 +137,7 @@ static class SelectionImportChecks
     {
         window.Show();
         await Task.Delay(400);
-        return await new FocusedSelection(new System.Windows.Interop.WindowInteropHelper(window).Handle).SelectedText(default);
+        return await new FocusedSelection(new System.Windows.Interop.WindowInteropHelper(window).Handle, true).SelectedText(default);
     }
 
     [Check]
@@ -176,6 +183,20 @@ static class SelectionImportChecks
             string reply = await SelectionImport.From("use selected contacts")!.Load(selection, tools, _ => Task.FromResult(""));
             Checks.Check(reply == "Loaded 2 local rows for this task." && tools.Contacts[1].Email == "leah.brooks@example.test",
                 "Contacts selected in another app become local contacts");
+
+            await Task.Run(() =>
+            {
+                var editor = Element.FromHandle(window).FindFirst(TreeScope.Subtree,
+                    new PropertyCondition(Element.IsTextPatternAvailableProperty, true));
+                var caret = ((TextPattern)editor.GetCurrentPattern(TextPattern.Pattern)).DocumentRange;
+                caret.MoveEndpointByRange(System.Windows.Automation.Text.TextPatternRangeEndpoint.End, caret,
+                    System.Windows.Automation.Text.TextPatternRangeEndpoint.Start);
+                caret.Select();
+            }).WaitAsync(TimeSpan.FromSeconds(5));
+            string empty = "";
+            try { await new FocusedSelection(window).SelectedText(default); }
+            catch (UserIssue issue) { empty = issue.Message; }
+            Checks.Check(empty == "Select between 1 and 200,000 characters in an editable document.", "An empty selection is refused");
         }
         finally
         {
@@ -186,32 +207,21 @@ static class SelectionImportChecks
     }
 
     [Check]
-    static async Task SelectedTextIsReadAndLoadedLocally()
+    static async Task AirglideWindowsAreNotASelectionSource()
     {
-        UnhandledExceptionEventHandler crash = (_, e) => Checks.Check(true, "TRACE crash " + e.ExceptionObject);
-        AppDomain.CurrentDomain.UnhandledException += crash;
-        Checks.Check(true, "TRACE start");
         var box = new TextBox { Text = Rows, AcceptsReturn = true, AcceptsTab = true };
         var window = new Window { Content = box, Width = 420, Height = 200, Topmost = true, ShowActivated = false,
             WindowStartupLocation = WindowStartupLocation.CenterScreen };
         try
         {
             box.SelectAll();
-            Checks.Check(true, "TRACE selected");
-            string selection = await Read(window);
-            Checks.Check(true, "TRACE read");
-            bool read = selection.ReplaceLineEndings("\n") == Rows;
-            Checks.Check(read, "Selected text is read from a window that does not have focus" + (read ? "" : ": " + selection));
-            var tools = new ProductivityTools(Path.Combine(Path.GetTempPath(), "airglide-selection-" + Guid.NewGuid().ToString("N")));
-            string reply = await SelectionImport.From("use selected contacts")!.Load(selection, tools, _ => Task.FromResult(""));
-            Checks.Check(reply == "Loaded 2 local rows for this task." && tools.Contacts[1].Email == "leah.brooks@example.test",
-                "Selected contacts become local contacts");
-
-            box.Select(0, 0);
-            string empty = "";
+            window.Show();
+            await Task.Delay(200);
+            string refused = "";
             try { await new FocusedSelection(new System.Windows.Interop.WindowInteropHelper(window).Handle).SelectedText(default); }
-            catch (UserIssue issue) { empty = issue.Message; }
-            Checks.Check(empty == "Select between 1 and 200,000 characters in an editable document.", "An empty selection is refused");
+            catch (UserIssue issue) { refused = issue.Message; }
+            Checks.Check(refused == "Select between 1 and 200,000 characters in an editable document.",
+                "Text selected in Airglide itself is not taken as the selection");
         }
         finally { window.Close(); }
     }

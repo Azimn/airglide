@@ -404,6 +404,20 @@ sealed class ShellAppIndex : AppIndex
         public bool Has(string bundle) => byBundle.ContainsKey(bundle);
         public bool HasFamily(string bundle) => Entries.Any(e => AppIdentity.Family(e.Bundle) == AppIdentity.Family(bundle));
 
+        // The Start Menu folder a shortcut sits in, for telling apart shortcuts of one name.
+        readonly Dictionary<string, string> folders = new(StringComparer.OrdinalIgnoreCase);
+        static readonly HashSet<string> plainFolders = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "Programs", "Accessories", "Accessibility", "System Tools", "Administrative Tools", "Windows Accessories",
+            "Windows System", "Windows Administrative Tools", "Windows Ease of Access", "Windows PowerShell", "Startup"
+        };
+
+        public void AddShortcut(string name, string bundle, Uri url, string folder, string alias)
+        {
+            if (!Has(bundle) && !plainFolders.Contains(folder)) folders[bundle] = folder;
+            Add(name, bundle, url, alias);
+        }
+
         public void Add(string name, string bundle, Uri? url, params string[] aliases)
         {
             name = name.Trim();
@@ -428,6 +442,16 @@ sealed class ShellAppIndex : AppIndex
         /// The package is the one Windows opens, so it stays and takes the other's names.
         public List<AppEntry> Merged()
         {
+            // Two apps can carry one name, such as an app's own "Settings" shortcut beside
+            // Windows Settings. The one in an app's Start Menu folder takes the folder's name.
+            foreach (var group in Entries.GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToList())
+                foreach (var entry in group)
+                {
+                    if (!folders.TryGetValue(entry.Bundle, out var folder) || folder.Length == 0 ||
+                        entry.Name.Contains(folder, StringComparison.OrdinalIgnoreCase)) continue;
+                    Entries[Entries.IndexOf(entry)] = new AppEntry($"{folder} {entry.Name}", entry.Bundle, entry.Url,
+                        Names("", entry.Aliases.Append(entry.Name)));
+                }
             var result = new List<AppEntry>();
             foreach (var group in Entries.GroupBy(e => (AppIdentity.Family(e.Bundle), e.Name.ToLowerInvariant())))
             {
@@ -490,7 +514,8 @@ sealed class ShellAppIndex : AppIndex
                 string bundle = arguments.Trim().Length == 0 ? target
                     : updater.Success ? Path.Combine(Path.GetDirectoryName(target) ?? "", updater.Groups[1].Value)
                     : link;
-                found.Add(name, bundle, new Uri(link), AppIdentity.IsShortcut(bundle) ? "" : AppIdentity.Stem(bundle));
+                found.AddShortcut(name, bundle, new Uri(link), Path.GetFileName(Path.GetDirectoryName(link)) ?? "",
+                    AppIdentity.IsShortcut(bundle) ? "" : AppIdentity.Stem(bundle));
                 count++;
             }
         }

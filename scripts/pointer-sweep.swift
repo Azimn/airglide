@@ -371,6 +371,12 @@ func runTasks() {
     }
     capture("t5-review")
     check("a pending review")
+    // The field folded when the command was sent, so the panel is no longer the key window.
+    // A click on the review text under the mark makes it key without pressing anything.
+    if let center = markCenters().first {
+        click(CGPoint(x: center.x, y: center.y + 62))
+        usleep(300_000)
+    }
     key(53)  // Stops the task waiting for review.
     usleep(400_000)
     describePanels("stopping the review")

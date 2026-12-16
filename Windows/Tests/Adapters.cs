@@ -104,4 +104,43 @@ public class Adapters
         Assert.Contains("Summarize", wire);
         Assert.DoesNotContain("image_url", wire);
     }
+
+    [Fact]
+    public void TestLocalCalculationWithoutAccessibility()
+    {
+        Assert.Equal("84*36 = 3024", Calculator.Evaluate("84 * 36"));
+        Assert.Equal("5-3*4+1/2 = -6.5", Calculator.Evaluate("5-3*4+1/2"));
+        Assert.Equal("Cannot divide by zero.", Assert.Throws<UserIssue>(() => Calculator.Evaluate("1/0")).Message);
+        Assert.Equal("Cannot divide by zero.", Assert.Throws<UserIssue>(() => Tools.Calculate("1/0")).Message);
+        Assert.Throws<UserIssue>(() => Calculator.Evaluate("not arithmetic"));
+        Assert.Equal("See You!", Tools.Direct("Write a note saying See You!")?.Text);
+    }
+
+    [Fact]
+    public void TestChartEditsReuseData()
+    {
+        var source = new ChartData(new Step("bar", Title: "Attendance", Labels: new[] { "May", "June" }, Values: new[] { 32d, 45d }), null);
+        var donut = new ChartData(new Step("donut"), source);
+        Assert.Equal(source.Values, donut.Values);
+        Assert.Equal(source.Title, donut.Title);
+        Assert.ThrowsAny<Exception>(() => new ChartData(new Step("bar", Values: new[] { 1d }), source));
+        Assert.ThrowsAny<Exception>(() => new ChartData(new Step("bar", Values: new[] { -2d, 7d }), source));
+    }
+
+    [Fact]
+    public void TestCalculatorAllowsOnlyArithmetic()
+    {
+        Assert.Equal("97*12", Tools.Expression("97 * 12"));
+        Assert.Throws<UserIssue>(() => Tools.Expression("1+2=3"));
+        Assert.Throws<UserIssue>(() => Tools.Expression("open"));
+    }
+
+    [Fact]
+    public void TestMotionEndsAtTarget()
+    {
+        var flight = new Flight(new CGPoint(800, 50), new CGPoint(220, 750));
+        Assert.Equal(flight.Origin, flight.Point(0));
+        Assert.Equal(flight.Target, flight.Point(1));
+        Assert.True(flight.Point(0.5).Y < 400);
+    }
 }

@@ -903,26 +903,29 @@ partial class CoachingOverlayView
             var card = view.CardFrame(note.Id)!.Value;
             var onControl = new CGRect((control.Bounds.X - display.X) / scale, (control.Bounds.Y - display.Y) / scale,
                 control.Bounds.Width / scale, control.Bounds.Height / scale);
-            Checks.Check(onControl.InsetBy(-1, -1).Contains(before) && !card.Intersects(onControl) && view.WindowCount == 2,
-                "A coaching arrow points at the real control and its card leaves the control uncovered");
+            bool pointed = onControl.InsetBy(-1, -1).Contains(before) && !card.Intersects(onControl) && view.WindowCount == 2;
+            Checks.Check(pointed, "A coaching arrow points at the real control and its card leaves the control uncovered" +
+                (pointed ? "" : $": target {before}, control {onControl}, card {card}, windows {view.WindowCount}, scale {scale}"));
 
             fixture.Left += 140;
             fixture.Top += 90;
             await Task.Delay(260);
             var after = view.ArrowTarget(note.Id)!.Value;
-            Checks.Check(Math.Abs(after.X - before.X - 140) < 3 && Math.Abs(after.Y - before.Y - 90) < 3 &&
-                view.CardFrame(note.Id)!.Value != card,
-                "The arrow and its card follow the control when the fixture window moves");
+            bool followed = Math.Abs(after.X - before.X - 140) < 3 && Math.Abs(after.Y - before.Y - 90) < 3 &&
+                view.CardFrame(note.Id)!.Value != card;
+            Checks.Check(followed, "The arrow and its card follow the control when the fixture window moves" +
+                (followed ? "" : $": target {before} to {after}, card {card} to {view.CardFrame(note.Id)}"));
 
             await view.Reconcile();
             var moved = await Find(window, display, "Quick Selection");
             var settled = store.Annotations[0].Anchor!;
             var center = moved.Place(new("point"), display);
             var target = view.ArrowTarget(note.Id)!.Value;
-            Checks.Check(settled.Status != AnchorStatus.Stale &&
+            bool steady = settled.Status != AnchorStatus.Stale &&
                 Math.Abs(settled.Point.X - center.X!.Value) < 0.004 && Math.Abs(settled.Point.Y - center.Y!.Value) < 0.004 &&
-                Math.Abs(target.X - after.X) < 3 && Math.Abs(target.Y - after.Y) < 3,
-                "Reading the controls again settles the anchor on the moved control without a jump");
+                Math.Abs(target.X - after.X) < 3 && Math.Abs(target.Y - after.Y) < 3;
+            Checks.Check(steady, "Reading the controls again settles the anchor on the moved control without a jump" +
+                (steady ? "" : $": {settled.Status} at {settled.Point}, control at {center.X},{center.Y}, target {after} to {target}"));
 
             button.Content = "Magic Wand";
             await Task.Delay(80);

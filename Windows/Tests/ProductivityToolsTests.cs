@@ -480,6 +480,95 @@ public sealed class ProductivityToolsTests : IDisposable
         Assert.Empty(defaultTools.InboxMessages);
     }
 
+    [Fact]
+    public void UnsentDraftFilesCarryFormattingAndAttachments()
+    {
+        var draft = new EmailDraft
+        {
+            Recipient = new MailContact("Zoë \"Zed\" Ray", "zoe.ray@example.test", null),
+            Subject = "Résumé\r\nBcc: other@example.test",
+            Greeting = "Hi Zoë,",
+            Paragraphs = new[] { new DraftParagraph("Skydive <plan> & skydive notes", "Georgia", 15, new[] { "skydive" }) }
+        };
+        string eml = Encoding.ASCII.GetString(draft.RenderedEML(new[] { new DraftAttachment("chart.png", "image/png", new byte[] { 1, 2, 3 }) }));
+        string[] headers = eml[..eml.IndexOf("\r\n\r\n", StringComparison.Ordinal)].Split("\r\n");
+        Assert.Contains("X-Unsent: 1", headers);
+        Assert.Contains("X-Airglide-Review-Required: true", headers);
+        Assert.Contains("MIME-Version: 1.0", headers);
+        Assert.Contains(headers, line => line.StartsWith("To: =?utf-8?B?") && line.EndsWith(" <zoe.ray@example.test>"));
+        Assert.DoesNotContain(headers, line => line.StartsWith("Bcc"));
+        Assert.DoesNotContain(headers, line => line.StartsWith("From"));
+        Assert.Contains("Content-Type: multipart/mixed;", eml);
+        Assert.Contains("Content-Disposition: attachment; filename=\"chart.png\"", eml);
+        Assert.Contains("\r\nAQID\r\n", eml);
+        Assert.All(eml.Split("\r\n"), line => Assert.True(line.Length <= 84));
+        var longSubject = Encoding.ASCII.GetString((draft with { Subject = string.Concat(Enumerable.Repeat("Résumé ", 30)) }).RenderedEML());
+        Assert.All(longSubject.Split("\r\n"), line => Assert.True(line.Length <= 84));
+
+        string Part(string type)
+        {
+            int at = eml.IndexOf($"Content-Type: {type}; charset=utf-8", StringComparison.Ordinal);
+            int start = eml.IndexOf("\r\n\r\n", at, StringComparison.Ordinal) + 4;
+            return Encoding.UTF8.GetString(Convert.FromBase64String(eml[start..eml.IndexOf("\r\n--", start, StringComparison.Ordinal)]));
+        }
+        Assert.Equal(draft.PlainBody().Replace("\n", "\r\n"), Part("text/plain"));
+        Assert.Contains("<u>Skydive</u> &lt;plan&gt; &amp; <u>skydive</u> notes", Part("text/html"));
+        Assert.Contains("font-family:'Georgia',sans-serif;font-size:15pt", Part("text/html"));
+
+        string plain = Encoding.ASCII.GetString((draft with { Recipient = null }).RenderedEML());
+        Assert.DoesNotContain("To:", plain);
+        Assert.StartsWith("Subject: =?utf-8?B?", plain);
+        Assert.Contains("Content-Type: multipart/alternative;", plain);
+        Assert.DoesNotContain("multipart/mixed", plain);
+
+        string rtf = Encoding.ASCII.GetString(draft.RenderedRTF());
+        Assert.Contains("Zo\\u235?", rtf);
+        Assert.Contains("\\f1\\fs30", rtf);
+        Assert.Equal(draft, Json.Decode<EmailDraft>(Json.Encode(draft)));
+    }
+
+    [Fact]
+    public void CalendarExportIsAValidLocalEventFile()
+    {
+        var crit = new CalendarEventItem("evt-crit", "Crit; design, review", WeekdayColumn.Friday, 23 * 60, 60, "orange",
+            new[] { "team@example.test" }, "");
+        // Wednesday 16 December 2026: the Friday of that week is the 18th.
+        string ics = ProductivityTools.RenderICS(new[] { crit }, new DateTimeOffset(2026, 12, 16, 10, 0, 0, TimeSpan.FromHours(-8)));
+        string[] lines = ics.Split("\r\n");
+        Assert.Equal("BEGIN:VCALENDAR", lines[0]);
+        Assert.Contains("UID:evt-crit@airglide.local", lines);
+        Assert.Contains("DTSTAMP:20261216T180000Z", lines);
+        Assert.Contains("DTSTART:20261218T230000", lines);
+        Assert.Contains("DTEND:20261219T000000", lines);
+        Assert.Contains("SUMMARY:Crit\\; design\\, review", lines);
+        Assert.DoesNotContain("ATTENDEE", ics);
+        Assert.DoesNotContain("METHOD", ics);
+        Assert.All(lines, line => Assert.True(Encoding.UTF8.GetByteCount(line) <= 75));
+        Assert.Contains("notifications not sent", ics.Replace("\r\n ", ""));
+        Assert.EndsWith("END:VCALENDAR\r\n", ics);
+
+        string sunday = ProductivityTools.RenderICS(new[] { crit with { Day = WeekdayColumn.Monday } },
+            new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero));
+        Assert.Contains("DTSTART:20261214T230000", sunday);
+        Assert.All(Json.Decode<WeekdayColumn[]>("[4,\"thu\"]")!, day => Assert.Equal(WeekdayColumn.Thursday, day));
+        Assert.Equal("5", Json.Encode(WeekdayColumn.Friday));
+    }
+
+    [Fact]
+    public void ExportedTablesNeutralizeFormulasAndKeepCommas()
+    {
+        string csv = ProductivityTools.RenderCSV(new[]
+        {
+            new AnalyticsRow("a", "2026-12-11", "=SUM(A1:A9)", 12, "https://example.test/a"),
+            new AnalyticsRow("b", "2026-12-12", "Launch, \"final\" cut", 7, "https://example.test/b")
+        });
+        Assert.Equal("date,title,impressions,link\n2026-12-11,'=SUM(A1:A9),12,https://example.test/a\n" +
+            "2026-12-12,\"Launch, \"\"final\"\" cut\",7,https://example.test/b\n", csv);
+        Assert.Equal("A, B, and C or D, E, or F", ProductivityTools.InsertOxfordCommas("A, B and C or D, E or F"));
+        Assert.Equal("A, B, and C", ProductivityTools.InsertOxfordCommas("A, B, and C"));
+        Assert.Equal("Hi, plan the demo.", ProductivityTools.StripHesitations("Hi, um, uh,  plan the demo ."));
+    }
+
     // On the Mac this test drives the live host. Here it covers the guards the
     // Windows host inherits; the windows themselves are covered by the desktop checks.
     [Fact]

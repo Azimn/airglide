@@ -90,8 +90,25 @@ sealed class ConsequenceCategory
 /// Identifies what an approval was given for: the process, its app, the window and the control.
 /// AppBundle carries the app's process name or path, WindowID the window handle.
 sealed record TargetFingerprint(int Pid, string? AppBundle = null, long? WindowID = null,
-    string? ControlName = null, CGRect? ControlFrame = null)
+    string? ControlName = null, [property: JsonConverter(typeof(TargetFingerprint.FrameConverter))] CGRect? ControlFrame = null)
 {
+    // A frame travels as x, y, width and height.
+    internal sealed class FrameConverter : JsonConverter<CGRect>
+    {
+        public override CGRect Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            double[] parts = JsonSerializer.Deserialize<double[]>(ref reader, options) ?? Array.Empty<double>();
+            if (parts.Length != 4) throw new JsonException("A frame needs four numbers.");
+            return new CGRect(parts[0], parts[1], parts[2], parts[3]);
+        }
+        public override void Write(Utf8JsonWriter writer, CGRect value, JsonSerializerOptions options)
+        {
+            writer.WriteStartArray();
+            foreach (double part in new[] { value.X, value.Y, value.Width, value.Height }) writer.WriteNumberValue(part);
+            writer.WriteEndArray();
+        }
+    }
+
     /// Parts that either side does not know are not compared.
     public bool Matches(TargetFingerprint current)
     {

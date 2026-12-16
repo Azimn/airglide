@@ -17,6 +17,10 @@ static class MotionReport
     // a missed frame but not a habit of them. The last two catch a frozen interface.
     public const double MedianLimit = 0.020, P95Limit = 0.050, WorstLimit = 0.250, StallLimit = 0.250;
 
+    [DllImport("user32")] static extern nint GetDC(nint window);
+    [DllImport("user32")] static extern int ReleaseDC(nint window, nint dc);
+    [DllImport("gdi32")] static extern bool BitBlt(nint target, int x, int y, int width, int height, nint source, int sourceX, int sourceY, uint operation);
+
     static readonly List<string> lines = new();
     static string Report => Program.Option("--test") ?? "checks.txt";
     public static string Folder
@@ -69,7 +73,17 @@ static class MotionReport
         pixels.Intersect(Forms.SystemInformation.VirtualScreen);
         if (pixels.Width < 1 || pixels.Height < 1) pixels = new(0, 0, 1, 1);
         var bitmap = new Drawing.Bitmap(pixels.Width, pixels.Height);
-        using (var g = Drawing.Graphics.FromImage(bitmap)) g.CopyFromScreen(pixels.Location, Drawing.Point.Empty, pixels.Size, Drawing.CopyPixelOperation.SourceCopy | Drawing.CopyPixelOperation.CaptureBlt);
+        using (var g = Drawing.Graphics.FromImage(bitmap))
+        {
+            // Copy with layered windows included, which is how Airglide's own windows are drawn.
+            nint screen = GetDC(0), target = g.GetHdc();
+            try { BitBlt(target, 0, 0, pixels.Width, pixels.Height, screen, pixels.Left, pixels.Top, 0x00CC0020 | 0x40000000); }
+            finally
+            {
+                g.ReleaseHdc(target);
+                ReleaseDC(0, screen);
+            }
+        }
         if (name != null) bitmap.Save(Path.Combine(Folder, name + ".png"), Drawing.Imaging.ImageFormat.Png);
         return bitmap;
     }

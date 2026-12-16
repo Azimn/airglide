@@ -87,6 +87,13 @@ sealed class FakeDesktop : ISessionDesktop
     public ISessionSelection Selection(int pid, Desktop display) => Field;
     public Task<Result> Perform(Step command, Worker worker, Desktop display, CancellationToken token) =>
         Work("direct " + worker.Title)(worker, token);
+    public DesktopDisplay Placement(Desktop display) => new(display.Id, display.Bounds, display.Frame);
+    public string Selected = "";
+    public Task<string> SelectedText(Desktop display, CancellationToken token) => Task.FromResult(Selected);
+    public readonly List<string> Revealed = new();
+    public void Reveal(string path) => Revealed.Add(path);
+    public Task<TranslationResult> Translate(string text, string language, Profile? config, CancellationToken token) =>
+        Task.FromResult(new TranslationResult(text, "English", language + ": " + text, null, null));
 
     public int FrontProcess = 42;
     public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null) =>

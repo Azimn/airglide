@@ -93,6 +93,17 @@ partial class Bar
         public Task<Result> Perform(Step command, Airglide.Worker worker, Desktop display, CancellationToken token) =>
             worker.Tools.Perform(command,display,token);
 
+        public DesktopDisplay Placement(Desktop display) => SystemDisplays.Host(display.Screen);
+
+        public Task<string> SelectedText(Desktop display, CancellationToken token) =>
+            new FocusedSelection(display.FrontWindow).SelectedText(token);
+
+        public void Reveal(string path) => Tools.RevealFile(path);
+
+        public Task<TranslationResult> Translate(string text, string language, Profile? config, CancellationToken token) =>
+            config == null ? throw new UserIssue("Choose a model in Settings to translate.")
+                : TranslationHandoff.Handoff(text,language,config,token: token);
+
         // A field that only takes typed text gets it as reviewed keyboard input on its display.
         sealed class Field : ISessionSelection
         {

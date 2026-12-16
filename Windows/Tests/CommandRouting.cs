@@ -73,6 +73,96 @@ public class CommandRouting
     });
 
     [Fact]
+    public void TestSelectedRowsImportedAtomicallyIntoOneWorker() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        async Task Import(string request, string rows)
+        {
+            desktop.Selected = rows;
+            session.Submit(request);
+            for (int i = 0; i < 100 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
+            Assert.Equal("Read the selected text and use it locally · " + request, session.Pending?.Message);
+            session.Approve();
+            await session.Current.Finished();
+        }
+        await Import("use selected calendar", "Review\tMonday\t09:30\t60");
+        var worker = session.Current;
+        await Import("use selected calendar", "Trip\tWed\t06:00\t30\nBad\tFri\t25:22\t10");
+        Assert.Same(worker, session.Current);
+        Assert.Equal(WorkerStatus.Failed, worker.Status);
+        Assert.Equal(new[] { "Review" }, worker.Productivity.CalendarEvents.Select(item => item.Title));
+        Assert.Equal(570, worker.Productivity.CalendarEvents[0].StartMinute);
+        await Import("use selected inbox", "Alex\talex@example.invalid\tPlan\thttps://example.invalid\t90");
+        Assert.Equal(new[] { "https://example.invalid" }, worker.Productivity.InboxMessages[0].Links);
+        await Import("use selected analytics", "2026-01-01\tReport\t15\thttps://example.invalid");
+        Assert.Equal(15, worker.Productivity.AnalyticsRows[0].Impressions);
+        await Import("use selected contacts", "Alex\talex@example.invalid");
+        Assert.Equal("Alex", worker.Productivity.Contacts[0].Name);
+        Assert.Empty(new Worker().Productivity.CalendarEvents);
+
+        // A selection that changes while the review is open is never used.
+        desktop.Selected = "Other\talex@example.invalid";
+        session.Submit("use selected contacts");
+        for (int i = 0; i < 100 && session.Pending == null; i++) await Task.Delay(1);
+        desktop.Selected = "Changed\tsomeone@example.invalid";
+        session.Approve();
+        await session.Current.Finished();
+        Assert.Equal("The selection changed. Check the document and try again.", session.Status);
+        Assert.Equal(new[] { "Alex" }, worker.Productivity.Contacts.Select(contact => contact.Name));
+        session.Stop();
+    });
+
+    [Fact]
+    public void TestCorrectionSupersedesReviewAndLateApproval() => MainActor.Run(async () =>
+    {
+        var (session, _, _) = Sessions.Make();
+        session.Submit("record a 3-second video of the animation for Kate");
+        var first = session.Current;
+        var oldTask = first.Task;
+        for (int i = 0; i < 100 && session.Pending == null; i++) await Task.Delay(1);
+        Assert.NotNull(session.Pending);
+        session.Submit("Actually, can you hear me?", true);
+        session.Approve();
+        if (oldTask != null) await Task.WhenAny(oldTask.Value, Task.Delay(1000));
+        Assert.Same(first, session.Current);
+        Assert.Equal(WorkerStatus.Cancelled, first.History[0].Status);
+        Assert.Null(session.Pending);
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        session.Submit("Write that in red");
+        Assert.Equal("#FF334F", session.Reply?.Style.Color);
+        session.Submit("Make it way bigger");
+        Assert.True(session.Reply?.Style.Scale > 1);
+        session.Submit("Get rid of that");
+        Assert.Null(session.Reply);
+    });
+
+    [Fact]
+    public void TestConversationToolsRespectWorkerAndReviewBoundaries() => MainActor.Run(async () =>
+    {
+        var (session, _, _) = Sessions.Make();
+        session.Submit("draw what we talk about in a graphical way, live");
+        await session.Current.Finished();
+        Assert.Null(session.Current.Error);
+        var first = session.Current;
+        session.Submit("add to diagram: Network under Speed", true);
+        await first.Finished();
+        Assert.True(session.Reply?.Text.Contains("Updated live diagram") == true, session.Status);
+        session.Submit("Meanwhile, can you hear me?");
+        Assert.NotSame(first, session.Current);
+        Assert.Empty(session.Current.Visual.Diagram.Nodes);
+        session.Submit("record a 3-second video of the animation for Kate");
+        var recording = session.Current;
+        for (int i = 0; i < 100 && session.Pending == null; i++) await Task.Delay(1);
+        Assert.NotNull(session.Pending);
+        session.DenyReview();
+        await recording.Finished();
+        Assert.Null(session.Pending);
+        Assert.NotEmpty(first.Visual.Diagram.Nodes);
+        Assert.Null(session.Current.Result);
+        session.Stop();
+    });
+
+    [Fact]
     public void TestProviderUsagePausesOnlyAffectedWorkerAndPreservesNewDraft() => MainActor.Run(async () =>
     {
         var (session, _, _) = Sessions.Make();

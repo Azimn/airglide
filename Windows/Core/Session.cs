@@ -80,6 +80,14 @@ interface ISessionDesktop
     ISessionSelection Selection(int pid, Desktop display);
     /// Runs one local tool command for a worker on a display.
     Task<Result> Perform(Step command, Worker worker, Desktop display, CancellationToken token);
+    /// The display as the conversation tools place their windows on it.
+    DesktopDisplay Placement(Desktop display);
+    /// The text selected in the app in front of a display.
+    Task<string> SelectedText(Desktop display, CancellationToken token);
+    /// Shows a saved file in the file manager.
+    void Reveal(string path);
+    /// Translates one utterance with the model in use.
+    Task<TranslationResult> Translate(string text, string language, Profile? config, CancellationToken token);
     SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display);
     SessionWork? Edit(string prompt);
     /// Returns false when the front window was already in that state.
@@ -745,6 +753,12 @@ sealed class Session
         if (!Running) SilenceReply();
         Status = "";
         bool preview = prompt.ToLowerInvariant() == "/demo";
+        if (!request.Parallel && Selected is { Running: true, HasEditor: true } exporting &&
+            Edit.Parse(prompt, exporting.Editor.Studio.State.Last) == Edit.CancelExport)
+        {
+            Status = exporting.Editor.Studio.CancelExport() ?? "No export in progress.";
+            return;
+        }
 
         if (!secondary && !request.Parallel && Reply is { } shown && LocalEdit(prompt) is { } edited)
         {
@@ -779,7 +793,13 @@ sealed class Session
         var click = secondary || preview ? null : NamedClick.Parse(prompt);
         var controlQuery = secondary || preview ? null : TargetQuery.Parse(prompt);
         bool locate = controlQuery?.Intent == TargetQuery.IntentKind.Locate && Desktop.CanControl;
-        ConversationTool? tool = history != null ? new ConversationTool.History(history) : null;
+        var conversation = request.Parallel ? Standby : Current;
+        var tool = secondary || preview || click != null || edit != null || hearingCheck ? null
+            : ConversationTool.From(prompt, conversation, spoken);
+        if (history != null) tool = new ConversationTool.History(history);
+        if (tool is ConversationTool.Editing && (!conversation.HasEditor || conversation.Editor.ActiveDomain == null) &&
+            !prompt.Contains('/') && Edit.ParseSequence(prompt, conversation.HasEditor ? conversation.Editor.Studio.State.Last : null) is { Count: 1 } &&
+            Edit.Parse(prompt, conversation.HasEditor ? conversation.Editor.Studio.State.Last : null) != null) tool = null;
         // An explicit app name is a local request. It needs neither a screenshot
         // nor a model's permission to synthesize keyboard input.
         AppTarget? target;
@@ -795,8 +815,8 @@ sealed class Session
         }
         var movie = tool == null && !secondary && !preview && !hearingCheck && target == null && direct == null && click == null
             ? Desktop.Edit(prompt) : null;
-        bool movieMode = movie != null || local && Desktop.MovieMode && tool == null && !secondary && !preview &&
-            !hearingCheck && target == null && direct == null && click == null;
+        bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
+            direct == null && (Desktop.MovieMode || movie != null);
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
             direct != null || target != null || click != null || edit != null))
         {
@@ -851,7 +871,9 @@ sealed class Session
                     step = Done(await Desktop.OnSide(prompt, last, config, side)(worker, token));
                 }
                 else if (preview) step = Done(await Preview(worker, token));
-                else if (tool != null) step = Done(await PerformTool(tool, worker, token));
+                else if (tool is ConversationTool.Translation)
+                    step = await tool.Perform(prompt, worker, display, Desktop, config, token: token);
+                else if (tool != null) step = await PerformTool(tool, worker, display, config, token);
                 else if (edit != null) step = await InsertText(edit, worker, display, token);
                 else if (click != null) step = await ClickControl(click, worker, display, !nativeActions, token);
                 else if (target != null) step = Done(await OpenApp(target, worker, display, token));
@@ -864,7 +886,7 @@ sealed class Session
                 else step = await RunVision(worker, config!, display, last, token);
                 token.ThrowIfCancellationRequested();
                 if (!worker.IsCurrent(generation)) return;
-                if (tool is ConversationTool.History)
+                if (tool is { LocalOnly: true })
                 {
                     // Keep private history out of model context and synthesized speech.
                     worker.LocalOnlyReply = true;
@@ -981,13 +1003,29 @@ sealed class Session
         return new("Ready when you are");
     }
 
-    Task<Result> PerformTool(ConversationTool tool, Worker worker, CancellationToken token) =>
+    Task<Step> PerformTool(ConversationTool tool, Worker worker, Desktop display, Profile? config, CancellationToken token) =>
         inputLane.Run(worker.Id, async () =>
         {
             if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
+            // The selection is read before the review and must be the same once it is allowed.
+            string? selection = tool.ReadsSelection ? await Desktop.SelectedText(display, token) : null;
             if (tool.Review is { } label)
                 await Confirm(new("done", label + " · " + worker.Title), worker, token, required: true);
-            return tool.Perform(worker.Title, worker);
+            if (!Desktop.Unchanged(display)) throw new UserIssue("Display changed. Try again.");
+            try
+            {
+                string text = "";
+                if (selection != null)
+                {
+                    if (await Desktop.SelectedText(display, token) != selection)
+                        throw new UserIssue("The selection changed. Check the document and try again.");
+                    if (selection.Length is < 1 or > 200_000)
+                        throw new UserIssue("Select between 1 and 200,000 characters in an editable document.");
+                    text = selection;
+                }
+                return await tool.Perform(worker.Title, worker, display, Desktop, config, text, token);
+            }
+            finally { inputLane.DidChangeDesktop(worker.Id); }
         }, token);
 
     public void Select(Worker worker)
@@ -1021,7 +1059,14 @@ sealed class Session
         {
             var answer = new Reply(text.Length == 0 ? "Done" : text) { Style = new ReplyStyle().Apply(step.Style ?? new()) };
             worker.Result = answer;
-            if (Selected == worker && !step.NeedsInput) narration.SpeakReply(answer.Text);
+            if (Selected == worker && !step.NeedsInput)
+            {
+                if (CommentReadAloudRequest.Parse(worker.Title)?.SpeakAloud == true)
+                {
+                    if (!narration.SpeakSelected(answer.Text, SpeechSource.CommentSummary)) OpenVoice();
+                }
+                else narration.SpeakReply(answer.Text);
+            }
         }
         worker.Complete(worker.Result, worker.Generation, "");
         string reply = worker.Result?.Text ?? "";

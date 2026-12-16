@@ -146,12 +146,16 @@ static class SetupChecks
         Checks.Check(snapshot.InputDevice == device && snapshot.Microphone == consent,
             "Microphone status comes from the Windows consent store and the connected devices");
         if (!device)
+        {
             Checks.Check(consent != PermissionGrant.Granted && snapshot.Status(PermissionKind.Microphone).RecoveryHint != null &&
-                snapshot.CanTypeCommands,"SKIP microphone capture: no input device here, reported with a fix while typed prompts stay available");
+                snapshot.CanTypeCommands,"A missing microphone is reported with a fix while typed prompts stay available");
+            Checks.Skip("Opening a microphone: no input device on this machine");
+        }
 
         bool files = LivePermissionClient.HasTranscriber() && LivePermissionClient.HasSpeechModel();
         Checks.Check(snapshot.SpeechRecognition == (files ? PermissionGrant.Granted : PermissionGrant.NotDetermined),
-            files ? "Speech runtime files are installed" : "SKIP speech runtime: files not installed, reported as not set up");
+            files ? "Speech runtime files are installed" : "Missing speech files are reported as not set up");
+        if (!files) Checks.Skip("Speech runtime present: the Whisper files are not installed on this machine");
         Checks.Check(snapshot.CanUseVoice == (consent.IsGranted && files),"Voice needs the microphone and the speech files together");
 
         var before = LivePermissionClient.ShortcutRegistered;
@@ -360,7 +364,7 @@ static class SetupChecks
             await Task.Delay(150);
             Checks.Check(Settings.NeedsModelSetup(prefs) && Says(window,"Set up your first model") && Named(window,"Skip for now") != null &&
                 Named(window,"Delete model") == null,"A fresh install opens on first model setup with a way to skip");
-            Snap(window,"model-fresh");
+            Snap(window,"setup-model-fresh");
             CheckLayout(window,"The first model page");
             Checks.Check(Says(window,"Enter an API key to discover models or run commands."),"The key field says what a key is for");
 
@@ -381,7 +385,7 @@ static class SetupChecks
             Click(window,"Test request");
             Checks.Check(await Until(() => window.Model.Probe is ProbeRunState.Succeeded) && Says(window,"(42 ms) · Verified probe"),
                 "The test request reports a verified answer and its latency");
-            Snap(window,"model-discovered");
+            Snap(window,"setup-model-discovered");
             CheckLayout(window,"The model page after discovery");
             Checks.Check(keys.Count == 2 && keys.All(key => key == secret),"Discovery and the test request use the typed key");
 
@@ -406,7 +410,7 @@ static class SetupChecks
             Checks.Check(Says(edit,"Edit model") && Says(edit,"blank keeps saved key") && Says(edit,"Using saved Credential Manager key.") &&
                 Says(edit,"Saved metadata: Verified probe") && Named(edit,"Skip for now") == null && Named(edit,"Delete model") != null,
                 "An existing profile opens for editing without asking for its key or model again");
-            Snap(edit,"model-edit");
+            Snap(edit,"setup-model-edit");
             CheckLayout(edit,"The model page for a saved profile");
             Checks.Check(All<CheckBox>(edit).Any(box => box.Content as string == "Remove saved key" && Shown(box)),
                 "A saved key can be removed");
@@ -420,7 +424,7 @@ static class SetupChecks
             var header = All<TextBox>(edit).Single(box => AutomationProperties.GetName(box) == "Authentication header");
             Checks.Check(edit.Model.Draft.Kind == Profile.Custom && Shown(header) && Says(edit,"Local endpoint — API key optional."),
                 "Custom JSON keeps manual entry with its adapter fields and no key");
-            Snap(edit,"model-custom");
+            Snap(edit,"setup-model-custom");
             CheckLayout(edit,"The model page for Custom JSON");
             kind.SelectedItem = Profile.Chat;
             Checks.Check(!Shown(header),"The adapter fields leave with the custom provider");

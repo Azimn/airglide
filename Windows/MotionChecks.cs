@@ -264,8 +264,15 @@ partial class Bar
         return new(s.Left + (int)(x * s.Width) - reach, s.Top + (int)(y * s.Height) - reach, reach * 2, reach * 2);
     }
 
+    // The bar the base suite opened is still on screen. Checks that read pixels need the display to themselves.
+    static void Alone()
+    {
+        foreach (var other in Application.Current.Windows.OfType<Bar>().Where(bar => bar.IsVisible).ToList()) other.Hide();
+    }
+
     static async Task<Bar> Opened()
     {
+        Alone();
         var bar = new Bar(new());
         bar.Open(expand: false);
         await Task.Delay(700);
@@ -283,6 +290,7 @@ partial class Bar
     [Check(Order = 100)]
     static async Task MotionPacingAcrossTransitions()
     {
+        Alone();
         var bar = new Bar(new());
         try
         {
@@ -310,6 +318,18 @@ partial class Bar
             bar.logo.Level = 0;
             bar.logo.State = null;
 
+            // How long the interface thread spends starting each kind of flight.
+            foreach (var step in new Step[] { new("click", "", .5, .5), new("highlight", "", .3, .4, .2, .15), new("point", "Look here", .6, .5) })
+            {
+                var clock = Stopwatch.StartNew();
+                bar.desktop.Show(step);
+                double shown = clock.Elapsed.TotalMilliseconds;
+                await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                MotionReport.Note(FormattableString.Invariant($"start a {step.Action} flight: {shown:F1} ms to build, {clock.Elapsed.TotalMilliseconds:F1} ms until its first frame is laid out and drawn"));
+                await Task.Delay(300);
+                bar.desktop.Clear();
+                await Task.Delay(300);
+            }
             MotionReport.Add(await FramePacing.Measure("act: pointer to a highlight", 1.1,
                 () => bar.desktop.Show(new("highlight", "", .3, .4, .2, .15)), 3, bar.desktop.Clear));
             MotionReport.Add(await FramePacing.Measure("act: pointer to a note", 1.2,

@@ -37,7 +37,7 @@ class Program
 
 // One bar window draws one assistant. The session behind it owns the requests,
 // the team, the models and the microphone.
-sealed partial class Bar : Window, IDisposable, ISessionView
+sealed partial class Bar : Window, IDisposable
 {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(nint h, int id, uint mod, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint h, int id);
@@ -67,37 +67,47 @@ sealed partial class Bar : Window, IDisposable, ISessionView
     readonly Border composer, status;
     readonly Button speak;
     readonly Session session;
-    readonly Session.Assistant assistant;
+    // The worker this bar draws. The first bar follows the first assistant of the session.
+    Airglide.Worker assistant;
+    readonly Shown worker;
     readonly Preferences prefs;
     readonly Voice voice;
     readonly Studio studio;
     readonly Desktop desktop;
-    readonly BarDesktop work;
     readonly Bar primary;
     readonly List<Bar> agents;
-    Worker worker => ((BarWorker)assistant.Worker).State;
-    Profile? profile => assistant.Profile;
-    CancellationTokenSource? mic => assistant.Mic;
-    string notice { get => assistant.Notice; set => assistant.Notice = value; }
+    readonly TextBlock reviewLabel = new() { FontWeight = FontWeights.SemiBold, FontSize = 14, TextWrapping = TextWrapping.Wrap,
+        Margin = new(7,0,6,0), VerticalAlignment = VerticalAlignment.Center };
+    readonly Border review;
+    Profile? profile => session.Settings;
+    object? mic => session.Listening && session.Current == assistant ? session : null;
+    string notice
+    {
+        get => session.Current == assistant ? session.Status : "";
+        set => session.Status = value;
+    }
+    Reply? shownReply;
+    Flight? shownFlight;
+    bool syncing, released;
     Settings? settings;
+    RulesView? rules;
     nint handle;
     bool registered;
     public Session Session => session;
 
-    public Bar(Preferences prefs, Profile? launch = null) :
-        this(new Session(prefs,new BarSpeech(new Voice()),launch),null,null) { }
+    public Bar(Preferences prefs, Profile? launch = null) : this(null,null,prefs,launch) { }
 
-    Bar(Session session, Bar? source, Session.Assistant? forked)
+    Bar(Bar? source, Airglide.Worker? forked, Preferences prefs, Profile? launch = null)
     {
-        this.session = session;
-        prefs = session.Models;
+        this.prefs = prefs;
         primary = source?.primary ?? this;
         agents = source?.agents ?? new();
-        voice = ((BarSpeech)session.Speech).Voice;
+        voice = source?.voice ?? new();
         studio = source?.studio ?? new();
         desktop = source?.desktop.Fork() ?? new();
-        work = new(desktop,studio);
-        assistant = forked ?? session.Attach(this);
+        session = source?.session ?? new Session(new Host(this),new BarSpeech(voice),prefs) { LaunchSettings = launch };
+        assistant = forked ?? session.Current;
+        worker = new(this);
         ShowActivated = source == null;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -114,7 +124,11 @@ sealed partial class Bar : Window, IDisposable, ISessionView
         field.Children.Add(draft);
         field.Children.Add(hint);
         AutomationProperties.SetName(draft,"Ask Airglide");
-        draft.TextChanged += (_,_) => hint.Visibility = draft.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        draft.TextChanged += (_,_) =>
+        {
+            hint.Visibility = draft.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+            if (!syncing) assistant.Draft = draft.Text;
+        };
         speak = Glyph("\uE767",ToggleVoice,"Toggle spoken replies");
         var models = Glyph("\uE8A9",Menu,"Switch models and settings");
         composer = Pill(Row(new Border { Width=32 },field,Glyph("\uE720",Listen,"Listen · Ctrl+D"),speak,models,
@@ -127,7 +141,13 @@ sealed partial class Bar : Window, IDisposable, ISessionView
         launcher.Content = new Border { Child=logo, Background=Ink("#01000000") };
         launcher.IsKeyboardFocusedChanged += (_,_) => logo.ShowFocus(launcher.IsKeyboardFocused);
         launcher.RenderTransform = new TransformGroup { Children = { logoScale, logoSlide } };
-        launcher.Click += (_,_) => SetExpanded(!expanded);
+        launcher.Click += (_,_) =>
+        {
+            if (expanded) { session.Fold(); return; }
+            session.Select(assistant);
+            session.Expand();
+            SetExpanded(true);
+        };
         AutomationProperties.SetName(launcher,"Open Airglide composer");
         if (source == null) AutomationProperties.SetAcceleratorKey(launcher,"Ctrl+Alt+G");
         var header = new Grid();
@@ -140,6 +160,12 @@ sealed partial class Bar : Window, IDisposable, ISessionView
         root.Children.Add(header);
         root.Children.Add(status);
         root.Children.Add(answer);
+        var allow = Btn("Allow once",session.Approve,"Allow this once");
+        AutomationProperties.SetName(allow,"Allow once");
+        review = Pill(Row(reviewLabel,allow,Glyph("\uE71A",session.DenyReview,"Stop")));
+        review.Margin = new(0,4,0,0);
+        review.Visibility = Visibility.Collapsed;
+        root.Children.Add(review);
         root.Children.Add(desktop.Approval);
         PreviewKeyDown += (_,e) =>
         {
@@ -147,15 +173,10 @@ sealed partial class Bar : Window, IDisposable, ISessionView
             else if (e.Key == Key.D && Keyboard.Modifiers == ModifierKeys.Control) Listen();
             else if (e.Key == Key.Escape)
             {
-                if (expanded) SetExpanded(false);
+                if (expanded) session.Fold();
                 else if (worker.Busy || mic != null) StopSelected();
                 else if (this != primary) Close();
-                else if (answer.Words.Length > 0 || badge.Text.Length > 0)
-                {
-                    answer.Write("");
-                    desktop.Clear();
-                    StopSelected();
-                }
+                else if (answer.Words.Length > 0 || badge.Text.Length > 0) StopSelected();
                 else if (agents.Count==1) Toggle();
             }
             else return;
@@ -173,16 +194,32 @@ sealed partial class Bar : Window, IDisposable, ISessionView
             Desktop.Exclude(handle);
         };
         agents.Add(this);
+        assistant.Changed += Redraw;
         if (source != null)
         {
             Closed += (_,_) =>
             {
                 agents.Remove(this);
-                session.Remove(assistant);
-                if (!session.Resetting) primary.ArrangeAgents();
+                assistant.Changed -= Redraw;
+                desktop.Clear();
+                if (released) return;
+                if (session.Workers.Contains(assistant)) session.Remove(assistant);
+                primary.ArrangeAgents();
             };
             return;
         }
+        WatchApps();
+        session.UpdatePanels = LayoutPanels;
+        session.ReleaseBar = () => { foreach (var agent in agents.ToArray()) agent.SetExpanded(false); };
+        session.FocusBar = () => agents.Find(agent => agent.assistant == session.Current)?.SetExpanded(true);
+        session.OpenSettings = () => Configure();
+        session.OpenVoice = () => Configure(true);
+        session.OpenRules = ShowRules;
+        session.Changed += () => { foreach (var agent in agents.ToArray()) agent.Redraw(); };
+        session.Meter.Changed += () =>
+        {
+            foreach (var agent in agents) agent.logo.Level = agent.mic != null ? session.Meter.Level : 0;
+        };
         tray = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
             Text = "Airglide · Ctrl+Alt+G", Visible = true };
         Closing += (_,e) => { if (tray?.Visible == true) { e.Cancel = true; HideSession(); } };
@@ -196,10 +233,12 @@ sealed partial class Bar : Window, IDisposable, ISessionView
             items.Add("Models and voice…",null,(_,_)=>Configure());
             foreach (var p in prefs.Profiles.Prepend(Profile.Offline))
                 items.Add((p == profile || profile == null && p == Profile.Offline ? "✓  " : "    ")+p.Title,null,(_,_)=>Switch(p));
+            items.Add("Stop All",null,(_,_)=>ResetSession());
+            items.Add("Rules…",null,(_,_)=>ShowRules());
             items.Add("Preview",null,(_,_)=>{ Open(); Submit("/demo"); });
             items.Add("Quit",null,(_,_)=>{ tray.Visible = false; Application.Current.Shutdown(); });
         };
-        voice.Failure = msg => { notice = msg; Refresh(); };
+        voice.Failure = msg => notice = msg;
     }
 
     nint Hook(nint hwnd, int msg, nint wParam,nint lParam, ref bool handled)
@@ -225,7 +264,13 @@ sealed partial class Bar : Window, IDisposable, ISessionView
         Show();
         Refresh();
         Activate();
-        if (expand) { SetExpanded(true); draft.Focus(); }
+        if (expand)
+        {
+            session.Select(assistant);
+            session.Expand();
+            SetExpanded(true);
+            draft.Focus();
+        }
         else launcher.Focus();
     }
 
@@ -258,26 +303,57 @@ sealed partial class Bar : Window, IDisposable, ISessionView
                 if (IsVisible) ArrangeAgents();
             }
             settings = null;
-            foreach (var agent in agents) agent.Refresh();
+            foreach (var agent in agents.ToArray()) agent.Refresh();
         };
         settings.Show();
     }
 
-    void Switch(Profile p)
+    void ShowRules()
     {
-        try
-        {
-            session.SwitchModel(assistant,p);
-            if (!IsVisible) Open();
-            Refresh();
-        }
-        catch (Exception e) { MessageBox.Show(e.Message); }
+        if (rules != null) { rules.Activate(); return; }
+        rules = new RulesView(session.RuleStore,saveRule: session.SaveRule,removeRule: session.RemoveRule);
+        rules.Closed += (_,_) => rules = null;
+        rules.Show();
+        rules.Activate();
     }
 
-    void ToggleVoice() => session.ToggleOutput(assistant);
-    void Listen() => session.ToggleMic(assistant);
-    void StopSelected() => session.StopSelected(assistant);
-    void Reset() => session.Reset(assistant);
+    void Switch(Profile p)
+    {
+        session.SwitchModel(p == Profile.Offline ? null : p);
+        if (!primary.IsVisible) primary.Open();
+        Refresh();
+    }
+
+    void ToggleVoice() => session.ToggleOutput();
+
+    void Listen()
+    {
+        session.Select(assistant);
+        session.ToggleMic();
+    }
+
+    // Stops this bar's task. When it is idle, stops listening, and when it is not
+    // listening either, dismisses its reply or closes its bar.
+    void StopSelected()
+    {
+        if (assistant.Running) session.CancelTask(assistant);
+        else if (mic != null) session.StopVoice();
+        else if (this != primary) Close();
+        else
+        {
+            session.DismissReply(assistant);
+            assistant.Error = null;
+            assistant.Progress = "";
+            session.Status = "";
+            desktop.Clear();
+        }
+    }
+
+    void Reset()
+    {
+        if (this == primary) session.Stop();
+        else Close();
+    }
 
     void ResetSession()
     {
@@ -285,31 +361,95 @@ sealed partial class Bar : Window, IDisposable, ISessionView
         if (IsVisible) ArrangeAgents();
     }
 
-    public static (bool parallel,string text) Assignment(string request) => Session.Assignment(request);
-
-    public void Submit(string input, bool spoken = false) => session.Submit(assistant,input,spoken);
-
-    ISessionDesktop ISessionView.Desktop => work;
-    ISessionWorker ISessionView.NewWorker() => new BarWorker(new Worker());
-    ISessionView ISessionView.Spawn(Session.Assistant forked)
+    public static (bool parallel,string text) Assignment(string request)
     {
-        var clone = new Bar(session,this,forked);
-        primary.ArrangeAgents();
-        clone.Show();
-        clone.Appear();
-        return clone;
+        var assignment = new Assignment(request);
+        return (assignment.Parallel,assignment.Prompt);
     }
-    void ISessionView.ClearDraft() => draft.Clear();
-    void ISessionView.Fold() => SetExpanded(false);
-    void ISessionView.Write(string words, ReplyStyle? style) => answer.Write(words,style);
-    void ISessionView.Level(double level) => logo.Level = level;
-    void ISessionView.Refresh() => Refresh();
-    void ISessionView.OpenVoice() => Configure(true);
+
+    public void Submit(string input, bool spoken = false)
+    {
+        session.Select(assistant);
+        session.Submit(input,spoken);
+    }
+
+    // Keeps one bar per assistant: the first bar follows the first assistant and every
+    // other assistant gets a bar of its own for as long as it lives.
+    void LayoutPanels()
+    {
+        var live = session.Assistants;
+        bool changed = false;
+        foreach (var clone in agents.Skip(1).ToArray())
+        {
+            if (live.Skip(1).Contains(clone.assistant)) continue;
+            clone.released = true;
+            clone.Close();
+            changed = true;
+        }
+        if (assistant != live[0]) Bind(live[0]);
+        var added = new List<Bar>();
+        foreach (var next in live.Skip(1))
+            if (!agents.Exists(agent => agent.assistant == next))
+                added.Add(new Bar(agents.Find(agent => agent.assistant == session.Selected) ?? this,next,prefs));
+        if (added.Count == 0 && !changed) return;
+        ArrangeAgents();
+        foreach (var clone in added)
+        {
+            clone.Show();
+            clone.Appear();
+        }
+    }
+
+    void Bind(Airglide.Worker next)
+    {
+        assistant.Changed -= Redraw;
+        assistant = next;
+        assistant.Changed += Redraw;
+        Redraw();
+    }
+
+    // Draws whatever changed in this bar's worker or in the session.
+    void Redraw()
+    {
+        if (!ReferenceEquals(shownReply,assistant.Result))
+        {
+            shownReply = assistant.Result;
+            answer.Write(shownReply?.Text ?? "",shownReply?.Style);
+        }
+        if (!ReferenceEquals(shownFlight,assistant.Flight))
+        {
+            shownFlight = assistant.Flight;
+            if (shownFlight == null) desktop.Clear();
+            else desktop.Show(Guide(shownFlight));
+        }
+        if (draft.Text != assistant.Draft)
+        {
+            syncing = true;
+            draft.Text = assistant.Draft;
+            syncing = false;
+        }
+        bool asking = session.PendingWorker == assistant && session.Pending != null;
+        if (asking) reviewLabel.Text = session.Pending!.Message;
+        review.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
+        Refresh();
+    }
+
+    // A worker's pointer in the fractions of the display the overlay draws with.
+    Step Guide(Flight flight)
+    {
+        double width = Math.Max(1,desktop.Screen.Width), height = Math.Max(1,desktop.Screen.Height);
+        double x = Math.Clamp(flight.Target.X/width,0,1), y = Math.Clamp(flight.Target.Y/height,0,1);
+        if (flight.Highlight is { } area)
+            return new("highlight",flight.Callout ?? "",x,y,Math.Min(1-x,area.Width/width),Math.Min(1-y,area.Height/height));
+        return new("point",flight.Callout ?? "",x,y);
+    }
 
     public void Dispose()
     {
         if (this != primary) { Close(); return; }
         ResetSession();
+        UnwatchApps();
+        rules?.Close();
         if (registered) UnregisterHotKey(handle,1);
         tray?.Dispose();
         studio.Dispose();

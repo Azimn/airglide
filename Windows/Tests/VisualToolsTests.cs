@@ -109,6 +109,8 @@ public sealed class VisualToolsTests : IDisposable
         Assert.Equal(new VisualIntent.AddAnnotation("Pose approved", CanvasAnnotation.AnnotationKind.Transcript),
             VisualIntent.Parse("Transcribe to canvas, Pose approved"));
         Assert.Equal(new VisualIntent.StartLiveDiagram("Roadmap"), VisualIntent.Parse("Start live diagram, Roadmap"));
+        Assert.Equal(new VisualIntent.StartLiveDiagram("Roadmap"), VisualIntent.Parse("open live diagram , Roadmap"));
+        Assert.Equal(new VisualIntent.StartLiveDiagram(null), VisualIntent.Parse("draw what we talk about in a graphical way, live"));
         foreach (string spoken in new[] { "Annotate paused frame: Speaker", "Annotate paused frame, Speaker", "annotate paused frame Speaker" })
             Assert.Equal(new PlaybackCommand.AddFieldMarking("text", "Speaker"), PlaybackCommand.Parse(spoken));
     }

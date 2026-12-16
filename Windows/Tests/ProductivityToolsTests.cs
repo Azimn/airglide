@@ -225,6 +225,40 @@ public sealed class ProductivityToolsTests : IDisposable
     }
 
     [Fact]
+    public void TestRescheduleTimesAreReadTheWaySpeechIsWritten()
+    {
+        static ProductivityIntent Move(string title, int? minute) => new ProductivityIntent.RescheduleCalendarEvent(title, "friday", minute);
+        foreach (string spoken in new[] { "Move the crit to Friday at 10:30", "Move the crit to Friday at 10.30", "move the crit to friday at 10 30",
+                     "Move the crit to Friday at 1030", "Move the crit to Friday at 10.30am.", "Move the crit to Friday at 10:30 a.m." })
+            Assert.Equal(Move("crit", 630), ProductivityIntent.Parse(spoken));
+        Assert.Equal(Move("crit", 870), ProductivityIntent.Parse("Move the crit to Friday at 2.30 p.m."));
+        Assert.Equal(Move("crit", 570), ProductivityIntent.Parse("Move the crit to Friday at 930"));
+        Assert.Equal(Move("crit", 180), ProductivityIntent.Parse("Move the crit to Friday at 3"));
+        Assert.Equal(Move("crit", null), ProductivityIntent.Parse("Move the crit to Friday at 25"));
+        Assert.Equal(Move("crit", 600), ProductivityIntent.Parse("Move the crit to Friday at 10:75"));
+        foreach (string spoken in new[] { "Move the crit to Friday at 1075", "Move the crit to Friday at 10.75", "Move the crit to Friday at noon" })
+            Assert.Null(ProductivityIntent.Parse(spoken));
+    }
+
+    [Fact]
+    public async Task TestSpokenRescheduleTimesMoveTheEvent()
+    {
+        var host = new MockProductivityHost();
+        var tools = ProductivityFixtures.SampleProductivityTools(tempDir, host);
+        foreach (var (spoken, minute) in new[] { ("Move the crit to Friday at 2.30 pm", 870), ("move the crit to friday at 1400", 840),
+                     ("Move the crit to Friday at 3 15 pm", 915), ("Move the crit to Friday at 4:45 p.m.", 1005) })
+        {
+            Assert.True(ProductivityTools.Accepts(spoken), spoken);
+            await tools.Perform(spoken, desktop);
+            var receipt = tools.LastCalendarMove!;
+            Assert.Equal(WeekdayColumn.Friday, receipt.NewDay);
+            Assert.Equal(minute, receipt.NewStartMinute);
+            Assert.Empty(receipt.ResolvedConflictWith);
+        }
+        Assert.False(ProductivityTools.Accepts("Move the crit to Friday at 1075"));
+    }
+
+    [Fact]
     public async Task TestCalendarReadingDisambiguationRescheduleConflictPersistenceAndUndo()
     {
         var host = new MockProductivityHost();

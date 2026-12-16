@@ -250,7 +250,7 @@ static class VisualChecks
         string folder = Scratch();
         var screen = Forms.Screen.PrimaryScreen!;
         var desktop = new Desktop { Screen = screen.Bounds };
-        double dpi = VisualTreeHelper.GetDpi(desktop.Approval).DpiScaleX;
+        double dpi = OverlayWindow.Scale;
         var swatch = new Window { Tag = Tools.Content, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Topmost = true,
             ShowActivated = false, ShowInTaskbar = false, Background = Ink("#FF00C8"),
             Left = (screen.Bounds.Left + screen.Bounds.Width * 0.30) / dpi, Top = (screen.Bounds.Top + screen.Bounds.Height * 0.30) / dpi,

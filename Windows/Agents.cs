@@ -41,7 +41,7 @@ partial class Bar
             agent.Top = top;
             agent.draft.Width = Math.Clamp(agent.Width-235,80,340);
             agent.answer.MaxWidth = Math.Max(100,agent.Width-92);
-            agent.desktop.Approval.MaxWidth = Math.Min(500,agent.Width-20);
+            agent.review.MaxWidth = Math.Min(500,agent.Width-20);
             agent.Compose();
             if (!agent.IsVisible || agent.reserved) { if (agent == primary) agent.Appear(); }
             else if (oldCenter != center)
@@ -141,14 +141,14 @@ partial class Bar
             Circle(false);
             FrameClock.Remove(Carry);
         };
-        desktop.Approval.RenderTransformOrigin = new(.5,0);
-        desktop.Approval.RenderTransform = approvalScale;
-        desktop.Approval.IsVisibleChanged += (_,_) =>
+        review.RenderTransformOrigin = new(.5,0);
+        review.RenderTransform = approvalScale;
+        review.IsVisibleChanged += (_,_) =>
         {
             Refresh();
-            if (!desktop.Approval.IsVisible) return;
+            if (!review.IsVisible) return;
             // A request for review grows out of its top edge like the status strip.
-            Glide(desktop.Approval,OpacityProperty,1,Motion.Panel,0);
+            Glide(review,OpacityProperty,1,Motion.Panel,0);
             foreach (var axis in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
                 if (Reduce) Settle(approvalScale,axis,1);
                 else Glide(approvalScale,axis,1,Motion.Panel,Motion.BadgeScale);
@@ -193,7 +193,7 @@ partial class Bar
         get
         {
             if (expanded || !IsVisible) return false;
-            if (agents.Count > 1) return !worker.Busy && !desktop.Approval.IsVisible;
+            if (agents.Count > 1) return !worker.Busy && !review.IsVisible;
             return (launcher.IsMouseOver || close.IsMouseOver) && !dragging;
         }
     }
@@ -216,7 +216,7 @@ partial class Bar
     // What the close button does: dismiss an idle teammate, or put the lone mark away.
     void Minimize()
     {
-        if (agents.Count > 1 && !worker.Busy && !desktop.Approval.IsVisible) StopSelected();
+        if (agents.Count > 1 && !worker.Busy && !review.IsVisible) StopSelected();
         else if (expanded) SetExpanded(false);
         else if (Actions.OnMinimize is { } minimize) minimize();
         UpdateClose();
@@ -453,7 +453,7 @@ partial class Bar
         selected: true,
         team: agents.Count > 1,
         folded: !expanded,
-        pending: desktop.Approval.IsVisible ? new Step("click") : null,
+        pending: review.IsVisible ? new Step("click") : null,
         listening: mic != null,
         speaking: mic != null && voice.Playing,
         synthesizing: false,

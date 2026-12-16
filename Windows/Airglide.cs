@@ -192,7 +192,6 @@ sealed partial class Bar : Window, IDisposable
         usage.Margin = new(0,4,0,0);
         usage.Visibility = Visibility.Collapsed;
         root.Children.Add(usage);
-        root.Children.Add(desktop.Approval);
         PreviewKeyDown += (_,e) =>
         {
             if (e.Key == Key.Enter && draft.IsKeyboardFocused) Submit(draft.Text);

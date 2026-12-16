@@ -239,6 +239,20 @@ public sealed class PlaybackMediaTests
             File.WriteAllBytes(Path.Combine(folder, "marked.png"), marked);
             vault.Authorize(LocalMediaVault.FileUrl(folder));
             Assert.Equal(new MediaResolution(640, 360), (await vault.Inspect(LocalMediaVault.FileUrl(Path.Combine(folder, "marked.png")))).Resolution);
+
+            // Where ffmpeg is installed, it reads the picture too: the field, the ring and the dark text box.
+            if (FfmpegMediaDecoder.IsInstalled)
+            {
+                var read = await new FfmpegMediaDecoder().Frame(Path.Combine(folder, "marked.png"), 0, 640, 360);
+                Assert.NotNull(read);
+                (int, int, int) At(int x, int y) => (read!.Rgb[(y * 640 + x) * 3], read.Rgb[(y * 640 + x) * 3 + 1], read.Rgb[(y * 640 + x) * 3 + 2]);
+                Assert.Equal((0, 0, 0), At(20, 20));
+                var ring = At(392, 180);
+                Assert.True(ring is ( > 230, > 190, < 60), ring.ToString());
+                Assert.Equal((0, 0, 0), At(320, 316));
+                var edge = At(320, 296);
+                Assert.True(edge is ( > 150, > 150, > 150), edge.ToString());
+            }
         }
         finally { Directory.Delete(folder, true); }
     }

@@ -8,7 +8,7 @@ namespace Airglide;
 
 /// The reply bubble. It writes itself on from the left behind a moving dot, keeps its
 /// text through every restyle and scales as one surface so letters never clip mid-zoom.
-sealed class Bubble : Grid
+sealed partial class Bubble : Grid
 {
     readonly Border body = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     readonly TextBlock label = new() { TextWrapping = TextWrapping.Wrap, FontFamily = new("Segoe UI") };
@@ -334,3 +334,144 @@ sealed class ReplyOverlay
         Bubble.Clear();
     }
 }
+
+#if DEBUG
+partial class Bubble
+{
+    const string sample = "Yes, I can hear you. The quarterly numbers are ready whenever you want to go through them together.";
+
+    // Where the pill is drawn right now inside its window, zoom included.
+    Rect Drawn(Window window) => body.TransformToAncestor(window).TransformBounds(new Rect(body.RenderSize));
+
+    static bool Within(Rect inner, Window window) =>
+        inner.Left >= -0.5 && inner.Top >= -0.5 && inner.Right <= window.ActualWidth + 0.5 && inner.Bottom <= window.ActualHeight + 0.5;
+
+    // Every line is either in view or can be scrolled to, and no line is wider than the pill.
+    bool Legible => label.ActualWidth <= scroll.ViewportWidth + 1 &&
+        (label.ActualHeight <= scroll.ViewportHeight + 1 || scroll.ScrollableHeight > 0);
+
+    static bool OnDisplay(ReplyOverlay overlay, Drawing.Rectangle display)
+    {
+        double scale = OverlayWindow.Scale;
+        var frame = overlay.Frame;
+        return frame.MinX >= 0 && frame.MinY >= 0 && frame.MaxX <= display.Width / scale + 0.5 && frame.MaxY <= display.Height / scale + 0.5;
+    }
+
+    [Check]
+    static async Task EnlargeWithoutClipping()
+    {
+        var display = Forms.Screen.PrimaryScreen!.Bounds;
+        var overlay = new ReplyOverlay();
+        try
+        {
+            var reply = new Reply(sample);
+            overlay.Show(reply, display);
+            await Task.Delay(120);
+            var window = Window.GetWindow(overlay.Bubble)!;
+            bool midway = true;
+            foreach (string request in new[] { "Can you make it way bigger?", "make it bigger", "make it smaller" })
+            {
+                reply = reply.Styled(reply.Edit(request)!.Style!);
+                overlay.Show(reply, display);
+                await Task.Delay(150);
+                window.UpdateLayout();
+                midway &= Within(overlay.Bubble.Drawn(window), window);
+                await Task.Delay(420);
+                if (request == "make it bigger")
+                {
+                    Checks.Check(reply.Style.Size == 4 && overlay.Bubble.Words == sample && overlay.Bubble.zoom.ScaleX == 1,
+                        "Two enlargements reach the largest size and keep the words");
+                    Checks.Check(OnDisplay(overlay, display) && Within(overlay.Bubble.Drawn(window), window) && overlay.Bubble.Legible,
+                        "The largest reply stays on the test display with every line in reach");
+                }
+            }
+            Checks.Check(midway, "A reply is never cut by its window while it grows or shrinks");
+            var compact = new Drawing.Rectangle(display.Left, display.Top, Math.Min(640, display.Width), Math.Min(400, display.Height));
+            reply = reply.Styled(new ReplyStyle(scale: 4));
+            overlay.Show(reply, compact);
+            await Task.Delay(520);
+            window.UpdateLayout();
+            Checks.Check(OnDisplay(overlay, compact) && Within(overlay.Bubble.Drawn(window), window) && overlay.Bubble.Legible,
+                "The largest reply also fits a 640 by 400 display");
+            double area = window.ActualWidth * window.ActualHeight, whole = display.Width * display.Height / Math.Pow(OverlayWindow.Scale, 2);
+            Checks.Check(area < whole && (overlay.Bubble.Surface.Width + 64 >= window.ActualWidth - 1),
+                "The reply window hugs the bubble instead of covering the display");
+        }
+        finally { overlay.Close(); }
+    }
+
+    [Check]
+    static async Task RestyleKeepsText()
+    {
+        var display = Forms.Screen.PrimaryScreen!.Bounds;
+        var overlay = new ReplyOverlay();
+        try
+        {
+            var reply = new Reply("Yes, I can hear you");
+            overlay.Show(reply, display);
+            await Task.Delay(80);
+            var top = overlay.Frame;
+            var red = reply.Styled(reply.Edit("Write that in red")!.Style!);
+            overlay.Show(red, display);
+            await Task.Delay(520);
+            var bubble = overlay.Bubble;
+            Checks.Check(bubble.Words == reply.Text && bubble.label.Text == reply.Text && red.Reveal != reply.Reveal &&
+                ((SolidColorBrush)bubble.label.Foreground).Color == Tint(0xFF334F) && bubble.body.Clip == null,
+                "Writing a reply in red keeps its words and writes them on again");
+            var green = red.Styled(red.Edit("change the background to green")!.Style!);
+            overlay.Show(green, display);
+            await Task.Delay(80);
+            double contrast = Math.Abs(ReplyStyle.Brightness(green.Style.Ink) - ReplyStyle.Brightness(green.Style.Fill));
+            Checks.Check(bubble.label.Text == reply.Text && ((SolidColorBrush)bubble.body.Background).Color == Tint(0x38DB79) &&
+                ((SolidColorBrush)bubble.label.Foreground).Color == Tint(green.Style.Ink) && contrast >= 55,
+                "A new background keeps the words and readable contrast");
+            var low = green.Styled(green.Edit("Put the text on the bottom")!.Style!);
+            overlay.Show(low, display);
+            await Task.Delay(80);
+            Checks.Check(bubble.label.Text == reply.Text && low.Reveal == green.Reveal &&
+                overlay.Frame.MinY > top.MaxY && OnDisplay(overlay, display),
+                "Moving a reply to the bottom keeps its words and style");
+            int style = Window.GetWindow(bubble) is OverlayWindow host ? host.ExtendedStyle : 0;
+            Checks.Check((style & 0x08000000) != 0 && (style & 0x80) != 0 && OverlayWindow.GetForegroundWindow() != overlay.Handle,
+                "The reply window never takes focus");
+        }
+        finally { overlay.Close(); }
+    }
+
+    [Check]
+    static async Task DismissRemovesOnlyTheReply()
+    {
+        var display = Forms.Screen.PrimaryScreen!.Bounds;
+        const string document = "Controlled scratch document content";
+        var page = new TextBox { Text = document, AcceptsReturn = true };
+        var fixture = new Window { Content = page, Width = 360, Height = 180, Left = 80, Top = 300, ShowActivated = false,
+            WindowStartupLocation = WindowStartupLocation.Manual, Title = "Scratch document" };
+        var store = new AnnotationStore();
+        var overlay = new ReplyOverlay();
+        using var coaching = new CoachingOverlayView(store, () => display);
+        fixture.Show();
+        try
+        {
+            var note = store.ShowCoaching(text: "Worker note", title: "Scratch document");
+            var reply = new Reply("Yes, I can hear you");
+            int dismissed = 0;
+            overlay.Dismissed += () => dismissed++;
+            overlay.Show(reply, display);
+            await Task.Delay(150);
+            Checks.Check(reply.Edit("Okay, nice. Um, get rid of that.")?.Dismiss == true && overlay.IsOpen && coaching.WindowCount == 1,
+                "A whole dismissal follow-up is recognized while the reply and a note are on screen");
+            overlay.Bubble.Dismiss();
+            await Task.Delay(120);
+            Checks.Check(!overlay.IsOpen && dismissed == 1 && overlay.Reply == null &&
+                store.Annotations.Count == 1 && coaching.CardWindow(note.Id) is { IsVisible: true } &&
+                page.Text == document && fixture.IsVisible,
+                "Dismissing removes only the reply: the note, the document and its window stay");
+        }
+        finally
+        {
+            overlay.Close();
+            fixture.Close();
+        }
+    }
+}
+#endif

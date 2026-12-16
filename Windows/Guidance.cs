@@ -354,7 +354,7 @@ sealed partial class Desktop
     sealed class Overlay
     {
         const int Keep = 6;
-        static readonly Stack<Overlay> pool = new();
+        static readonly List<Overlay> pool = new();
         /// Lets the desktop compositor blend the window on the graphics card instead of
         /// copying its pixels through memory on every frame. Opt-in until proven on more hardware.
         public static bool Composited = Environment.GetCommandLineArgs().Contains("--composited");
@@ -401,10 +401,15 @@ sealed partial class Desktop
         public static Overlay Rent(UIElement content, CGRect pixels)
         {
             Overlay? overlay = null;
-            while (pool.Count > 0 && overlay == null)
+            foreach (var stale in pool.Where(o => o.composited != Composited).ToList()) stale.window.Close();
+            pool.RemoveAll(o => o.composited != Composited);
+            // Prefer a window that already has the right size: moving one is free, resizing one redraws it.
+            int match = pool.FindLastIndex(o => o.Placed.Size == pixels.Size);
+            if (match < 0) match = pool.Count - 1;
+            if (match >= 0)
             {
-                overlay = pool.Pop();
-                if (overlay.composited != Composited) { overlay.window.Close(); overlay = null; }
+                overlay = pool[match];
+                pool.RemoveAt(match);
             }
             // A window that could not get its transparent frame is replaced by a layered one.
             while (overlay == null)
@@ -425,7 +430,7 @@ sealed partial class Desktop
             {
                 if (pool.Count >= 3) { Rehearse(); return; }
                 var overlay = new Overlay();
-                if (overlay.composited == Composited) pool.Push(overlay);
+                if (overlay.composited == Composited) pool.Add(overlay);
                 else overlay.window.Close();
                 Warm();
             });
@@ -483,8 +488,9 @@ sealed partial class Desktop
             {
                 timer.Stop();
                 if (!released) return;
-                Place(Away);
-                if (pool.Count < Keep && composited == Composited) pool.Push(this);
+                // Park it at its current size, ready for the next pointer, highlight or note of that size.
+                Place(new CGRect(Away.X, Away.Y, Placed.Width, Placed.Height));
+                if (pool.Count < Keep && composited == Composited) pool.Add(this);
                 else window.Close();
             };
             timer.Start();

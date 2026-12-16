@@ -295,6 +295,8 @@ static class HumanInput
             monitor.MarkHumanControl("I'm controlling it right now");
             string paused = "";
             try { monitor.EnsureAssistantControl(); } catch (UserIssue e) { paused = e.Message; }
+            // The simulated key above is recent hardware input. Let it age before the assistant resumes.
+            await Task.Delay(250);
             monitor.ResumeAssistantControl();
             Checks.Check(paused.StartsWith("Paused because you took control") && !monitor.ExplicitHumanControl &&
                 monitor.CheckTakeover() == null, "Explicit hand-back holds until the person says to take control again");

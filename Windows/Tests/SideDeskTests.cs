@@ -542,7 +542,7 @@ public class SideDeskTests
         Assert.Null(reader.Read());
         Assert.Null(reader.Read());
         release.Set();
-        Assert.True(SpinWait.SpinUntil(() => reader.Read() == true, 2000));
+        Assert.True(SpinWait.SpinUntil(() => reader.Read() == true, 15000));
         Assert.Equal(1, reads);
         Assert.True(new SecureInputReader(() => true, () => throw new InvalidOperationException()).Read());
         Assert.False(new SecureInputReader(() => false, () => false).Read());

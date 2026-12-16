@@ -13,9 +13,21 @@ static class VisualChecks
     {
         try
         {
-            string folder = Path.Combine(Environment.CurrentDirectory, "artifacts", "visual");
+            string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
             Directory.CreateDirectory(folder);
-            File.WriteAllBytes(Path.Combine(folder, name), data);
+            File.WriteAllBytes(Path.Combine(folder, "visual-" + name), data);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// Measurements a reviewer may want to read, one per line.
+    static void Note(string line)
+    {
+        try
+        {
+            string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "visual-measurements.txt"), line + "\n");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
@@ -37,7 +49,8 @@ static class VisualChecks
         Checks.Check(ChartArtRenderer.Platform != null, "Charts are painted by the Windows renderer");
         var bar = new ChartArt(Sample("bar"));
         var rendered = ChartArtRenderer.RenderPNG(bar);
-        Keep("bar.png", rendered.Data);
+        Keep("chart-bar.png", rendered.Data);
+        Note($"Bar chart {rendered.Size.Width}x{rendered.Size.Height}, bars {string.Join(" ", bar.Bars().Select(b => $"{b.Width:0}x{b.Height:0.#}"))}");
         var image = Png.Decode(rendered.Data);
         var tallest = bar.Bars()[1];
         Checks.Check(rendered.Size == new CGSize(1560, 930) && (image.Width, image.Height) == (1560, 930) &&
@@ -51,7 +64,8 @@ static class VisualChecks
 
         var donut = new ChartArt(Sample("donut"));
         rendered = ChartArtRenderer.RenderPNG(donut);
-        Keep("donut.png", rendered.Data);
+        Keep("chart-donut.png", rendered.Data);
+        Note($"Donut chart {rendered.Size.Width}x{rendered.Size.Height}, segments {string.Join(" ", donut.Segments().Select(s => $"{s.From:0.000}-{s.To:0.000}"))}");
         image = Png.Decode(rendered.Data);
         var first = donut.Segments()[0];
         var middle = VisualScene.ArcPoint(new(new(248, 356.5), 158, 0, 1, new("#000000", 1)), (first.From + first.To) / 2);
@@ -62,7 +76,8 @@ static class VisualChecks
         var bands = new OverlayBand[] { new("Day 1", "4h 30m", 0, 17), new("Day 2", "5h 10m", 17, 35), new("Day 3", "6h 00m", 35, 42) };
         var route = new RouteOverlayArt(new RouteOverlayData("Coastal Trail", profile, bands, declaredTotalDistance: 68.3));
         rendered = ChartArtRenderer.RenderPNG(route);
-        Keep("route.png", rendered.Data);
+        Keep("chart-route.png", rendered.Data);
+        Note($"Route overlay {rendered.Size.Width}x{rendered.Size.Height}: {route.Validation.Summary}");
         image = Png.Decode(rendered.Data);
         var peak = route.ProfileLine()[2];
         Checks.Check(rendered.Size == new CGSize(1560, 930) && Near(image, peak.X * 1.5, peak.Y * 1.5 + 1, "#FFFFFF", 60) &&
@@ -71,7 +86,7 @@ static class VisualChecks
 
         var window = Tools.Render(new Step("bar", Title: "Visitors", Labels: new[] { "May", "June" }, Values: new[] { 32d, 45d }));
         Checks.Check(window.PixelWidth == 1200 && window.PixelHeight == 700, "Chart windows keep their 1200 × 700 picture");
-        Keep("window.png", VisualRendering.Png(window));
+        Keep("chart-window.png", VisualRendering.Png(window));
     }
 
     [Check]
@@ -89,6 +104,7 @@ static class VisualChecks
             string reply = await tools.Perform("export diagram as png", display);
             var data = File.ReadAllBytes(tools.LastArtifactURL!);
             Keep("diagram.png", data);
+            Note($"Diagram: {reply}");
             var image = Png.Decode(data);
             bool parts = tools.Diagram.Nodes.All(node =>
                 Near(image, node.Frame.MinX * 1.5, node.Frame.MidY * 1.5, node.ColorHex, 70) &&
@@ -122,7 +138,7 @@ static class VisualChecks
             var tools = new VisualTools(new LiveScreenCaptureProvider(), new LiveRegionVideoRecorder(new LiveScreenCaptureProvider()), folder);
             string url = tools.DrawClock();
             string svg = File.ReadAllText(url);
-            Keep("clock.svg", Encoding.UTF8.GetBytes(svg));
+            Note($"Clock SVG reads {PortraitCanvas.ClockReading(svg)}, {svg.Length} characters, saved as {Path.GetFileName(url)}");
             Checks.Check(url.EndsWith(".svg") && PortraitCanvas.ClockReading(svg) == (10, 10) && svg.Contains("id=\"clock-face\""),
                 "Clock is saved as an SVG whose hands read 10:10");
             string picture = Directory.GetFiles(folder, "Portrait-Canvas-*.png").Single();
@@ -200,7 +216,7 @@ static class VisualChecks
         var capture = new LiveScreenCaptureProvider();
         if (!capture.HasPermission())
         {
-            Checks.Check(true, "SKIP  Region capture needs an interactive desktop");
+            Checks.Skip("Region capture needs an interactive desktop");
             return;
         }
         string folder = Scratch();
@@ -223,8 +239,10 @@ static class VisualChecks
             var captured = tools.LastCapture!;
             var expected = VisualGeometry.CropPixels(new(0.4, 0.4, 0.2, 0.2), screen.Bounds.Width, screen.Bounds.Height);
             var image = Png.Decode(File.ReadAllBytes(captured.Url));
+            Keep("capture.png", File.ReadAllBytes(captured.Url));
+            Note($"Capture: {reply}");
             Checks.Check(captured.PixelSize == expected.Size && (image.Width, image.Height) == ((int)expected.Width, (int)expected.Height) &&
-                captured.DisplayID == screen.DeviceName && reply.Contains($"{image.Width}×{image.Height}"),
+                captured.DisplayID == SystemDisplays.Id(screen.DeviceName) && reply.Contains($"{image.Width}×{image.Height}"),
                 "Region capture is cropped to the requested part of the display");
             Checks.Check(Near(image, image.Width / 2, image.Height / 2, "#FF00C8", 12), "A window that holds a result stays in the capture");
             Checks.Check(tools.LastDraft is { IsSent: false, Recipient: "Leah", IsNewAttachment: true } draft &&
@@ -232,20 +250,21 @@ static class VisualChecks
 
             if (!Environment.GetCommandLineArgs().Contains("--recordable"))
             {
-                var whole = await tools.CaptureRegion(new(0.3, 0.3, 0.4, 0.4), LiveScreenCaptureProvider.Display(screen.Bounds));
+                var whole = await tools.CaptureRegion(new(0.3, 0.3, 0.4, 0.4), SystemDisplays.Display(screen));
                 var all = Png.Decode(File.ReadAllBytes(whole.Url));
                 Checks.Check(!Near(all, 40 * dpi, 40 * dpi, "#00FF00", 12), "Airglide's own windows are left out of captures");
             }
-            else Checks.Check(true, "SKIP  Leaving Airglide's windows out is switched off for recordable runs");
+            else Checks.Skip("Leaving Airglide's windows out is switched off for recordable runs");
 
             bool changed = false;
-            try { await tools.CaptureRegion(new(0.1, 0.1, 0.2, 0.2), new DisplayTarget(screen.DeviceName, new(0, 0, 1, 1)), 2); }
+            try { await tools.CaptureRegion(new(0.1, 0.1, 0.2, 0.2), new DesktopDisplay(SystemDisplays.Id(screen.DeviceName), new CGRect(0, 0, 1, 1)), 2); }
             catch (UserIssue issue) { changed = issue.Message.Contains("Display target changed"); }
             Checks.Check(changed, "A display that changed is refused instead of captured");
 
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            var (clip, _) = await tools.RecordRegionVideo(new(0.45, 0.45, 0.1, 0.1), 0.5, LiveScreenCaptureProvider.Display(screen.Bounds), token: limit.Token);
+            var (clip, _) = await tools.RecordRegionVideo(new(0.45, 0.45, 0.1, 0.1), 0.5, SystemDisplays.Display(screen), token: limit.Token);
             var inspected = MotionJpeg.Inspect(File.ReadAllBytes(clip.Url));
+            Note($"Clip: {clip.FrameCount} frames, {clip.MeasuredDuration:0.00}s, {inspected?.Width}x{inspected?.Height}, {clip.FileSizeBytes} bytes");
             Checks.Check(inspected is { Frames: 5, Fps: 10 } && clip.FrameCount == 5 && Math.Abs(clip.MeasuredDuration - 0.5) < 0.001 &&
                 clip.Url.EndsWith(".avi") && clip.FileSizeBytes > 500, "Region recording saves a half-second clip and measures it");
         }
@@ -270,16 +289,16 @@ static class VisualChecks
         {
             if (!await Calculator.Enter("12+30", desktop, limit.Token))
             {
-                Checks.Check(true, "SKIP  Calculator is not available here, so Airglide shows the answer itself");
+                Checks.Skip("Calculator is not available here, so Airglide shows the answer itself");
                 return;
             }
             await Task.Delay(250, limit.Token);
             string? shown = await Calculator.ReadAndClose(limit.Token);
-            if (shown == null) Checks.Check(true, "SKIP  Calculator's display could not be read");
+            if (shown == null) Checks.Skip("Calculator's display could not be read");
             else Checks.Check(shown.Contains("42"), "Calculator shows 42 after 12 + 30 is entered");
         }
-        catch (OperationCanceledException) { Checks.Check(true, "SKIP  Calculator did not answer in time"); }
-        catch (UserIssue) { Checks.Check(true, "SKIP  Calculator moved away while the calculation was entered"); }
+        catch (OperationCanceledException) { Checks.Skip("Calculator did not answer in time"); }
+        catch (UserIssue) { Checks.Skip("Calculator moved away while the calculation was entered"); }
         finally
         {
             Calculator.CloseStartedSince(began);

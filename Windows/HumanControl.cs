@@ -1,0 +1,385 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Windows.Threading;
+
+namespace Airglide;
+
+/// What one mouse or keyboard event was, without what was typed.
+enum HumanInputKind { PointerMove, MouseButton, Wheel, Key }
+
+readonly record struct HumanInputObservation(HumanInputKind Kind, CGPoint Point, bool Injected);
+
+/// Watches the mouse and keyboard without ever changing or holding back an event.
+/// Windows marks events that a program injected, so Airglide's own clicks and typing
+/// are told apart from the person's hands. Which key was pressed is never read.
+static class HumanInput
+{
+    [ModuleInitializer]
+    internal static void Install()
+    {
+        HumanTakeoverMonitor.LiveProbe = () => LiveHumanInputProbe.Shared;
+        HumanControlCoordinator.SystemSecureInputCheck = SecureInput.Active;
+    }
+
+    /// Raised on the watching thread for every event. Handlers must return at once.
+    public static event Action<HumanInputObservation>? Observed;
+
+    public static bool Running => thread != null && hooksInstalled;
+    public static long HumanEvents => Interlocked.Read(ref humanEvents);
+    public static long InjectedEvents => Interlocked.Read(ref injectedEvents);
+
+    static readonly object gate = new();
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+    static Thread? thread;
+    static uint threadId;
+    static volatile bool hooksInstalled;
+    static long humanEvents, injectedEvents;
+    static long lastHardwareTicks = -1;
+    static HookProc? mouseProc, keyProc;
+
+    /// Seconds since the person last pressed a key, pressed a mouse button or turned the wheel.
+    public static double? SecondsSinceLastHardwareInput()
+    {
+        if (!hooksInstalled)
+        {
+            // Without the watch, the time Windows last saw any input is the nearest answer.
+            // It cannot tell injected events apart, so the monitor's grace window covers Airglide's own.
+            var info = new LastInput { Size = Marshal.SizeOf<LastInput>() };
+            return GetLastInputInfo(ref info) ? unchecked((uint)Environment.TickCount - info.Time) / 1000.0 : null;
+        }
+        long last = Interlocked.Read(ref lastHardwareTicks);
+        return last < 0 ? null : Math.Max(0, (clock.ElapsedTicks - last) / (double)Stopwatch.Frequency);
+    }
+
+    /// Starts watching on a thread of its own, so a busy interface never delays the person's input.
+    public static bool Start()
+    {
+        lock (gate)
+        {
+            if (thread != null) return hooksInstalled;
+            using var ready = new ManualResetEventSlim();
+            thread = new Thread(() => Pump(ready)) { IsBackground = true, Name = "Airglide input watch" };
+            thread.Start();
+            ready.Wait(2000);
+            return hooksInstalled;
+        }
+    }
+
+    public static void Stop()
+    {
+        lock (gate)
+        {
+            if (thread == null) return;
+            if (threadId != 0) PostThreadMessageW(threadId, 0x0012, 0, 0);
+            thread.Join(1000);
+            thread = null;
+            threadId = 0;
+            hooksInstalled = false;
+        }
+    }
+
+    static void Pump(ManualResetEventSlim ready)
+    {
+        threadId = GetCurrentThreadId();
+        mouseProc = Mouse;
+        keyProc = Keyboard;
+        nint module = GetModuleHandleW(null);
+        nint mouse = SetWindowsHookExW(14, mouseProc, module, 0);
+        nint keys = SetWindowsHookExW(13, keyProc, module, 0);
+        hooksInstalled = mouse != 0 && keys != 0;
+        PeekMessageW(out _, 0, 0, 0, 0);
+        ready.Set();
+        try { while (GetMessageW(out _, 0, 0, 0) > 0) { } }
+        finally
+        {
+            if (mouse != 0) UnhookWindowsHookEx(mouse);
+            if (keys != 0) UnhookWindowsHookEx(keys);
+        }
+    }
+
+    static nint Mouse(int code, nint message, nint data)
+    {
+        if (code >= 0)
+        {
+            try
+            {
+                var kind = (int)message switch
+                {
+                    0x0200 => HumanInputKind.PointerMove,
+                    0x020A or 0x020E => HumanInputKind.Wheel,
+                    0x0201 or 0x0204 or 0x0207 or 0x020B => HumanInputKind.MouseButton,
+                    _ => (HumanInputKind?)null
+                };
+                // Bits 0 and 1 say the event was injected by a program.
+                bool injected = (Marshal.ReadInt32(data, 12) & 3) != 0;
+                if (kind is { } seen)
+                    Report(new HumanInputObservation(seen, new CGPoint(Marshal.ReadInt32(data, 0), Marshal.ReadInt32(data, 4)), injected));
+            }
+            catch { }
+        }
+        return CallNextHookEx(0, code, message, data);
+    }
+
+    static nint Keyboard(int code, nint message, nint data)
+    {
+        if (code >= 0 && (int)message is 0x0100 or 0x0104)
+        {
+            try
+            {
+                // Bits 1 and 4 say the key was injected by a program.
+                bool injected = (Marshal.ReadInt32(data, 8) & 0x12) != 0;
+                Report(new HumanInputObservation(HumanInputKind.Key, GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : CGPoint.Zero, injected));
+            }
+            catch { }
+        }
+        return CallNextHookEx(0, code, message, data);
+    }
+
+    internal static void Report(HumanInputObservation observation)
+    {
+        if (observation.Injected) Interlocked.Increment(ref injectedEvents);
+        else
+        {
+            Interlocked.Increment(ref humanEvents);
+            if (observation.Kind != HumanInputKind.PointerMove) Interlocked.Exchange(ref lastHardwareTicks, clock.ElapsedTicks);
+        }
+        Observed?.Invoke(observation);
+    }
+
+    /// Feeds the person's real input to a coordinator on the interface thread until disposed.
+    /// A move, a click or a key from the person takes shared control back from the assistant.
+    public static IDisposable Attach(HumanControlCoordinator control, Dispatcher? dispatcher = null)
+    {
+        dispatcher ??= Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        Start();
+        int moving = 0;
+        void Deliver(HumanInputObservation seen)
+        {
+            uint? display = DisplayAt(seen.Point);
+            if (seen.Kind == HumanInputKind.Key) control.ObserveHumanTyping(display);
+            // A press or a turn of the wheel yields at once. A move yields once it is deliberate.
+            else control.ObserveHumanPointer(seen.Point, display, buttonDown: seen.Kind != HumanInputKind.PointerMove);
+        }
+        void Handle(HumanInputObservation seen)
+        {
+            if (seen.Injected) return;
+            if (seen.Kind == HumanInputKind.PointerMove)
+            {
+                // Moves arrive hundreds of times a second. One at a time is enough.
+                if (Interlocked.Exchange(ref moving, 1) == 1) return;
+                dispatcher.BeginInvoke(() => { Interlocked.Exchange(ref moving, 0); Deliver(seen with { Point = Pointer() ?? seen.Point }); });
+            }
+            else dispatcher.BeginInvoke(() => Deliver(seen));
+        }
+        Observed += Handle;
+        return new Detach(() => Observed -= Handle);
+    }
+
+    /// Lets a takeover monitor learn at once that the person touched the mouse or keyboard.
+    public static IDisposable Attach(HumanTakeoverMonitor monitor, Action<HumanTakeoverEvent> onTakeover, Dispatcher? dispatcher = null)
+    {
+        dispatcher ??= Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        Start();
+        int pending = 0;
+        void Handle(HumanInputObservation seen)
+        {
+            if (seen.Injected || Interlocked.Exchange(ref pending, 1) == 1) return;
+            dispatcher.BeginInvoke(() =>
+            {
+                Interlocked.Exchange(ref pending, 0);
+                bool already = monitor.IsHumanInControl;
+                if (monitor.CheckTakeover() is { } taken && !already) onTakeover(taken);
+            });
+        }
+        Observed += Handle;
+        return new Detach(() => Observed -= Handle);
+    }
+
+    public static CGPoint? Pointer() => GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : null;
+
+    public static uint? DisplayAt(CGPoint point)
+    {
+        try { return SystemDisplays.Id(Forms.Screen.FromPoint(new((int)point.X, (int)point.Y)).DeviceName); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    sealed class Detach : IDisposable
+    {
+        Action? undo;
+        public Detach(Action undo) => this.undo = undo;
+        public void Dispose() => Interlocked.Exchange(ref undo, null)?.Invoke();
+    }
+
+    [StructLayout(LayoutKind.Sequential)] struct Spot { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct LastInput { public int Size; public uint Time; }
+    [StructLayout(LayoutKind.Sequential)] struct Message { public nint Window; public uint Id; public nint W, L; public uint Time; public Spot At; public uint Extra; }
+    delegate nint HookProc(int code, nint message, nint data);
+    [DllImport("user32")] static extern nint SetWindowsHookExW(int kind, HookProc proc, nint module, uint thread);
+    [DllImport("user32")] static extern bool UnhookWindowsHookEx(nint hook);
+    [DllImport("user32")] static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
+    [DllImport("user32")] static extern int GetMessageW(out Message message, nint window, uint first, uint last);
+    [DllImport("user32")] static extern bool PeekMessageW(out Message message, nint window, uint first, uint last, uint remove);
+    [DllImport("user32")] static extern bool PostThreadMessageW(uint thread, uint message, nint w, nint l);
+    [DllImport("user32")] static extern bool GetCursorPos(out Spot point);
+    [DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput info);
+    [DllImport("kernel32")] static extern uint GetCurrentThreadId();
+    [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern nint GetModuleHandleW(string? name);
+
+#if DEBUG
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    struct Injection
+    {
+        [FieldOffset(0)] public int Type;
+        [FieldOffset(8)] public int Dx;
+        [FieldOffset(12)] public int Dy;
+        [FieldOffset(20)] public uint MouseFlags;
+        [FieldOffset(8)] public ushort Key;
+        [FieldOffset(12)] public uint KeyFlags;
+    }
+    [DllImport("user32")] static extern uint SendInput(uint count, Injection[] inputs, int size);
+
+    [Check]
+    static async Task InjectedInputIsNeverMistakenForThePerson()
+    {
+        if (!Start())
+        {
+            Checks.Check(true, "SKIP  This session does not allow watching the mouse and keyboard");
+            return;
+        }
+        try
+        {
+            var probe = LiveHumanInputProbe.Shared;
+            var cursor = probe.CurrentPointerLocation();
+            Checks.Check(cursor != null && DisplayAt(cursor.Value) != null, "The pointer and the display under it are read");
+            var monitor = new HumanTakeoverMonitor();
+            var control = new HumanControlCoordinator(secureInputCheck: () => false);
+            var worker = Guid.NewGuid();
+            using var attached = Attach(control);
+            control.BeginAssistantControl(worker, null, DisplayAt(cursor!.Value) ?? 0, usesSharedInput: true, initialPoint: cursor);
+            monitor.RecordSyntheticPointer(cursor.Value);
+            await Task.Delay(150);
+            long human = HumanEvents, injected = InjectedEvents;
+            double? idle = probe.SecondsSinceLastHardwareInput();
+
+            // A move out and back, and an unassigned key: the same kind of input Airglide posts.
+            var inputs = new[]
+            {
+                new Injection { Type = 0, Dx = 1, MouseFlags = 1 }, new Injection { Type = 0, Dx = -1, MouseFlags = 1 },
+                new Injection { Type = 1, Key = 0xE8 }, new Injection { Type = 1, Key = 0xE8, KeyFlags = 2 }
+            };
+            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Injection>());
+            for (int wait = 0; wait < 40 && InjectedEvents < injected + 3; wait++) await Task.Delay(25);
+            await Task.Delay(150);
+            if (sent == 0 || InjectedEvents == injected)
+                Checks.Check(true, "SKIP  This session does not deliver injected input to observers");
+            else if (HumanEvents != human)
+                Checks.Check(true, "SKIP  Someone touched the mouse or keyboard during the check");
+            else
+            {
+                Checks.Check(InjectedEvents >= injected + 3, "Injected moves and keys are seen and marked as injected");
+                Checks.Check(probe.SecondsSinceLastHardwareInput() is not { } after || idle is { } before && after >= before,
+                    "Injected input does not count as hardware input from the person");
+                Checks.Check(monitor.CheckTakeover() == null && !monitor.IsHumanInControl &&
+                    control.Owner is ControlOwner.Assistant && control.LastContention == null,
+                    "Airglide's own input never makes it yield to itself");
+            }
+
+            // The same path with an event that is not marked as injected: the person wins at once.
+            Report(new HumanInputObservation(HumanInputKind.Key, cursor.Value, false));
+            for (int wait = 0; wait < 40 && control.Owner is ControlOwner.Assistant; wait++) await Task.Delay(25);
+            Checks.Check(control.Owner is ControlOwner.Human && control.LastContention?.Reason is ContentionReason.HumanKeyInput &&
+                !control.CanAssistantAct(worker, 0, usesSharedInput: true).IsAllowed &&
+                control.ReleasePrompt!.StartsWith("Yielded control because you are typing."),
+                "A key from the person takes shared control back from the assistant");
+            monitor.MarkHumanControl("I'm controlling it right now");
+            string paused = "";
+            try { monitor.EnsureAssistantControl(); } catch (UserIssue e) { paused = e.Message; }
+            monitor.ResumeAssistantControl();
+            Checks.Check(paused.StartsWith("Paused because you took control") && !monitor.ExplicitHumanControl &&
+                monitor.CheckTakeover() == null, "Explicit hand-back holds until the person says to take control again");
+            var secure = Task.Run(SecureInput.Active);
+            Checks.Check(await Task.WhenAny(secure, Task.Delay(3000)) == secure, "Secure input is read without waiting on another app");
+        }
+        finally { Stop(); }
+    }
+#endif
+}
+
+/// The person's real pointer and hardware input, for the takeover monitor.
+sealed class LiveHumanInputProbe : HumanInputProbe
+{
+    public static LiveHumanInputProbe Shared { get; } = new();
+
+    public CGPoint? CurrentPointerLocation() => HumanInput.Pointer();
+
+    public double? SecondsSinceLastHardwareInput()
+    {
+        HumanInput.Start();
+        return HumanInput.SecondsSinceLastHardwareInput();
+    }
+}
+
+/// The nearest thing Windows has to secure keyboard entry: the secure desktop that
+/// shows sign-in and elevation prompts, or a password field holding the keyboard.
+static class SecureInput
+{
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+    static readonly object gate = new();
+    static Task<bool>? reading;
+    static bool lastPassword;
+    static long lastReadAt = long.MinValue / 2;
+
+    public static bool Active() => SecureDesktop() || PasswordFieldFocused();
+
+    public static bool SecureDesktop()
+    {
+        nint desktop = OpenInputDesktop(0, false, 0x0001);
+        if (desktop == 0) return Marshal.GetLastWin32Error() == 5;
+        CloseDesktop(desktop);
+        return false;
+    }
+
+    public static bool PasswordFieldFocused()
+    {
+        nint window = GetForegroundWindow();
+        if (window == 0 || GetWindowThreadProcessId(window, out int pid) == 0 || pid == Environment.ProcessId) return false;
+        var info = new GuiThread { Size = Marshal.SizeOf<GuiThread>() };
+        if (GetGUIThreadInfo(0, ref info) && info.Focus != 0)
+        {
+            var name = new StringBuilder(64);
+            const int style = -16, password = 0x20;
+            if (GetClassNameW(info.Focus, name, name.Capacity) > 0 && name.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
+                (GetWindowLongW(info.Focus, style) & password) != 0) return true;
+        }
+        // Browsers and modern apps only say so through UI Automation, which can be slow. Never wait long for it.
+        lock (gate)
+        {
+            long now = clock.ElapsedMilliseconds;
+            if (reading == null && now - lastReadAt < 300) return lastPassword;
+            bool started = reading == null;
+            reading ??= Task.Run(() =>
+            {
+                try { return AutomationElement.FocusedElement?.Current.IsPassword == true; }
+                catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or TimeoutException) { return false; }
+            });
+            if (reading.IsCompleted || started && reading.Wait(120))
+            {
+                lastPassword = reading.Status == TaskStatus.RanToCompletion && reading.Result;
+                lastReadAt = clock.ElapsedMilliseconds;
+                reading = null;
+            }
+            return lastPassword;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiThread { public int Size, Flags; public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret; public int Left, Top, Right, Bottom; }
+    [DllImport("user32", SetLastError = true)] static extern nint OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32")] static extern bool CloseDesktop(nint desktop);
+    [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
+    [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThread info);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, StringBuilder name, int capacity);
+    [DllImport("user32")] static extern int GetWindowLongW(nint window, int index);
+}

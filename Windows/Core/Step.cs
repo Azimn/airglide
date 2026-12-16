@@ -42,7 +42,7 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
 {
     public static readonly Dictionary<string,ushort> Keys = new()
     {
-        ["return"]=13,["tab"]=9,["escape"]=27,["left"]=37,["right"]=39,["up"]=38,["down"]=40,["delete"]=46
+        ["return"]=13,["tab"]=9,["escape"]=27,["left"]=37,["right"]=39,["up"]=38,["down"]=40,["delete"]=8
     };
     public bool Input => Action is "type" or "click" or "scroll" or "key";
     public bool NeedsInput => Input;

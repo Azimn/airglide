@@ -137,6 +137,8 @@ public class ActionExecutionTests
         Assert.Equal(W, DesktopKeyCode.Code("W"));
         Assert.Equal(Q, DesktopKeyCode.Code(" q "));
         Assert.Null(DesktopKeyCode.Code("command"));
+        Assert.Equal(DesktopKeyCode.Code("backspace"), DesktopKeyCode.Code("delete"));
+        Assert.NotEqual(DesktopKeyCode.Code("forwarddelete"), DesktopKeyCode.Code("delete"));
 
         new DesktopInput.Move(new(0.5, 0.5), 4).Validated();
         new DesktopInput.Click(new(0.25, 0.75), PointerButton.Right, 2, KeyModifiers.Ctrl).Validated();

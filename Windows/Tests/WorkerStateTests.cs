@@ -334,4 +334,79 @@ public class WorkerStateTests
         Assert.Equal("ok", result);
         Assert.False(lane.Occupied);
     });
+
+    [Fact]
+    public void TestTaskStateSurvivesEncoding()
+    {
+        var worker = new Worker();
+        worker.BeginTask("Export the clip", new CorrectionTarget(AppName: "Clipchamp", WindowTitle: "Draft", DisplayID: 2));
+        worker.SetStatus(WorkerStatus.WaitingForApproval);
+        var entry = worker.History[0];
+        string json = Json.Encode(entry);
+        Assert.Contains("\"status\":\"waitingForApproval\"", json);
+        Assert.Contains("\"kind\":\"pending\"", json);
+        Assert.Contains("\"displayID\":2", json);
+        Assert.Equal(entry, Json.Decode<WorkerHistoryEntry>(json));
+        Assert.Equal("Clipchamp · Draft", entry.Target?.Label);
+        Assert.Equal("Current workspace", new CorrectionTarget().Label);
+
+        var correction = worker.EnqueueCorrection("  Use 1080p  ", CorrectionSource.Spoken)!;
+        Assert.Equal("Draft", correction.TargetWindow);
+        Assert.Equal(correction, Json.Decode<WorkerCorrection>(Json.Encode(correction)));
+        Assert.Null(worker.EnqueueCorrection("   "));
+    }
+
+    [Fact]
+    public void TestTaskListQueriesStayConservative()
+    {
+        Assert.Equal(TaskListQuery.CurrentTasks, TaskListQuery.Parse("What are you working on?"));
+        Assert.Equal(TaskListQuery.CurrentTasks, TaskListQuery.Parse("Show the tasks."));
+        Assert.Equal(TaskListQuery.FullHistory, TaskListQuery.Parse("Task history"));
+        Assert.Null(TaskListQuery.Parse("Add a task to my list"));
+        Assert.Null(TaskListQuery.Parse("  "));
+        Assert.Equal("CURRENT TASKS\n- None", new WorkerCoordinator().Snapshot().FormattedReport(includeHistory: false));
+    }
+
+    [Fact]
+    public void TestStoppingAWorkerCancelsOnlyItsOwnTask() => MainActor.Run(async () =>
+    {
+        var team = new WorkerCoordinator();
+        int changes = 0;
+        team.Changed += () => changes++;
+        var first = Assert.IsType<WorkerRouteDecision.RunOnWorker>(team.Route("Draw a portrait")).Worker;
+        var second = Assert.IsType<WorkerRouteDecision.RunOnWorker>(team.Route("Also, check weather")).Worker;
+        Assert.Equal(2, changes);
+        var finish = new TaskCompletionSource();
+        bool firstFinished = false, secondStopped = false;
+        ulong firstGeneration = first.BeginTask("Draw a portrait");
+        first.Task = WorkerTask.Run(async _ =>
+        {
+            await finish.Task;
+            firstFinished = first.Complete(new Reply("Drawn"), firstGeneration);
+        });
+        var drawing = first.Task!;
+        ulong secondGeneration = second.BeginTask("check weather");
+        second.Task = WorkerTask.Run(async token =>
+        {
+            try { await Task.Delay(Timeout.Infinite, token); }
+            finally { secondStopped = true; }
+        });
+        var stopped = second.Task!;
+        Assert.True(team.HasRunningWorkers);
+
+        team.CancelWorker(second.Id, "Stopped by user");
+        await stopped.Value;
+        Assert.True(secondStopped);
+        Assert.False(second.Running);
+        Assert.False(second.Complete(new Reply("Late"), secondGeneration));
+        Assert.True(first.Running);
+        Assert.Equal(WorkerStatus.Running, first.Status);
+
+        finish.SetResult();
+        await drawing.Value;
+        Assert.True(firstFinished);
+        Assert.False(first.Running);
+        Assert.Equal("Drawn", first.Result?.Text);
+        Assert.Equal(WorkerStatus.Cancelled, second.Status);
+    });
 }

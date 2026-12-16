@@ -285,7 +285,15 @@ static partial class VoiceChecks
             Checks.Check(failure == "whisper-cli could not process the media." && missing == "Install whisper-cli to use this feature.",
                 "A failed or missing executable reports a plain message");
         }
-        finally { Directory.Delete(folder, true); }
+        finally
+        {
+            // Windows can hold a program file for a moment after it exits.
+            for (int attempt = 0; attempt < 20 && Directory.Exists(folder); attempt++)
+            {
+                try { Directory.Delete(folder, true); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { await Task.Delay(100); }
+            }
+        }
     }
 
     [Check]

@@ -1,0 +1,40 @@
+name: Mac
+
+on:
+  push:
+    branches: [main, 'claude/mac-**']
+    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', '.github/workflows/mac.yml']
+  pull_request:
+    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', '.github/workflows/mac.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Test and build the Mac app
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          swift --version
+      - name: Run the tests
+        run: swift test
+      - name: Build the app
+        run: ./build.sh
+      - name: Keep the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Airglide-Mac
+          path: dist/Airglide-Mac.zip
+          if-no-files-found: error

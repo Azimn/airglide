@@ -123,6 +123,19 @@ sealed partial class Worker
     public PlanContext Plan = new();
     /// The local tools and what they made last, for follow-ups such as a chart revision.
     public Tools Tools = new();
+    // The other tool packages are made when a request first needs them.
+    ProductivityTools? productivity;
+    VisualTools? visual;
+    PlaybackTools? media;
+    EditingTools? editor;
+    public ProductivityTools Productivity { get => productivity ??= new(); set => productivity = value; }
+    public VisualTools Visual { get => visual ??= new(); set => visual = value; }
+    public PlaybackTools Media => media ??= new();
+    public EditingTools Editor => editor ??= new();
+    /// True once the editor exists, so a worker that never edited is never asked about it.
+    public bool HasEditor => editor != null;
+    public LiveTranslationState Translation = new();
+    public RecapDeck Recap = new();
 
     public WorkerStatus Status { get; private set; } = WorkerStatus.Idle;
     public CorrectionTarget? CorrectionTarget { get => correctionTarget; set { correctionTarget = value; Publish(); } }
@@ -153,6 +166,10 @@ sealed partial class Worker
     {
         ForkPackages(source);
         Tools = source.Tools.Fork();
+        if (source.visual != null) visual = source.visual.Fork();
+        if (source.productivity != null) productivity = source.productivity.Fork();
+        Translation = source.Translation;
+        Plan = source.Plan.Forked();
         Previous = new(source.Previous);
     }
 
@@ -465,6 +482,11 @@ sealed partial class Worker
 
     void CancelInternal(string? reason, DateTimeOffset now)
     {
+        UsageResume?.TrySetCanceled();
+        UsageResume = null;
+        Allowance.Recover(UsageRecoveryAction.ContinueWork);
+        media?.StopAssistantOnly();
+        editor?.Studio.CancelExport();
         StopPackages();
         Generation = unchecked(Generation + 1);
         ClearCursor();

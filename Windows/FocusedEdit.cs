@@ -275,6 +275,23 @@ static class FocusedEditChecks
     [Check]
     static async Task TypingSetsTheValueOfAnAutomationTextField()
     {
+        // A failure inside the interface thread or another thread is reported instead of ending the app silently.
+        Exception? stray = null;
+        System.Windows.Threading.DispatcherUnhandledExceptionEventHandler onInterface = (_, e) => { stray ??= e.Exception; e.Handled = true; };
+        UnhandledExceptionEventHandler elsewhere = (_, e) => Checks.Check(true, "Unhandled outside the interface thread: " + e.ExceptionObject);
+        Application.Current.DispatcherUnhandledException += onInterface;
+        AppDomain.CurrentDomain.UnhandledException += elsewhere;
+        try { await AutomationTextField(); }
+        finally
+        {
+            Application.Current.DispatcherUnhandledException -= onInterface;
+            AppDomain.CurrentDomain.UnhandledException -= elsewhere;
+        }
+        if (stray != null) throw new Exception("The interface thread failed during the check: " + stray, stray);
+    }
+
+    static async Task AutomationTextField()
+    {
         int pid = Environment.ProcessId;
         var box = new TextBox { Text = "Meet at noon", Margin = new(12), FontSize = 16 };
         var window = new Window { Title = "Airglide field check", Width = 420, Height = 140, Content = box,

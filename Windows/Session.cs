@@ -344,6 +344,9 @@ static class SessionDesktopChecks
     [DllImport("user32")] static extern bool ShowWindow(nint window,int command);
     [DllImport("user32")] static extern bool MoveWindow(nint window,int x,int y,int width,int height,bool repaint);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32")] static extern nint WindowFromPoint(System.Drawing.Point point);
+    [DllImport("user32")] static extern nint GetAncestor(nint window, uint flags);
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder name, int length);
     [DllImport("user32")] static extern nint GetForegroundWindow();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     const int WM_SETTEXT = 0x000C, EM_SETSEL = 0x00B1;
@@ -514,7 +517,15 @@ static class SessionDesktopChecks
                 read++;
                 var info = node.Current;
                 if (info.Name.Contains("tab",StringComparison.OrdinalIgnoreCase) && found.Count < 12)
-                    found.Add($"{info.ControlType.ProgrammaticName} '{info.Name}' {info.BoundingRectangle} off={info.IsOffscreen} pid={info.ProcessId}");
+                {
+                    var r = info.BoundingRectangle;
+                    nint at = WindowFromPoint(new System.Drawing.Point((int)(r.X + r.Width / 2),(int)(r.Y + r.Height / 2)));
+                    nint top = GetAncestor(at,2);
+                    GetWindowThreadProcessId(top,out int owner);
+                    var name = new StringBuilder(64);
+                    GetClassName(top,name,64);
+                    found.Add($"{info.ControlType.ProgrammaticName} '{info.Name}' {r} off={info.IsOffscreen} hit={top}/{owner}/{name}");
+                }
                 for (var child = walker.GetFirstChild(node); child != null; child = walker.GetNextSibling(child))
                     queue.Enqueue(child);
             }

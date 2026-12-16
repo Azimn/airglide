@@ -1207,8 +1207,8 @@ static class NativeControlChecks
         var shown = new Button { Content = "Shown", Width = 120, Height = 40, HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top, Margin = new(20, 90, 20, 20) };
         // An opaque sheet drawn inside the same window, as a dialog overlay in a web page is.
-        var sheet = new Border { Background = Brushes.White, Width = 200, Height = 70, HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top, Margin = new(5) };
+        var sheet = new Label { Content = "Sign in to continue", Background = Brushes.White, Width = 200, Height = 70,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new(5) };
         var grid = new Grid();
         grid.Children.Add(hidden);
         grid.Children.Add(shown);
@@ -1225,9 +1225,11 @@ static class NativeControlChecks
             var display = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
             var all = await NativeControl.Scan(pid, display, null, handle, open);
             var located = await NativeControl.Resolve("Where is the Hidden button?", display, pid, handle, open);
-            Checks.Check(all.Any(control => control.Name == "Shown") && all.All(control => control.Name != "Hidden")
-                && (await NativeControl.Scan(pid, display, "Hidden", handle, open)).Count == 0 && located.Control == null,
-                "A control behind an overlay inside its own window is neither listed nor located");
+            int labelled = (await NativeControl.Scan(pid, display, "Hidden", handle, open)).Count;
+            bool hidden = all.Any(control => control.Name == "Shown") && all.All(control => control.Name != "Hidden")
+                && labelled == 0 && located.Control == null;
+            Checks.Check(hidden, "A control behind an overlay inside its own window is neither listed nor located" + (hidden ? "" :
+                $" · listed {string.Join(", ", all.Select(control => control.Name))}, by label {labelled}, located {located.Resolution.GetType().Name}"));
         }
         finally { window.Close(); }
     }

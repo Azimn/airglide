@@ -730,6 +730,15 @@ static class ControlGrounder
             }
         }
 
+        // One control can be reported twice, as the button and the text inside it. Matches that share
+        // their bounds are one target: the one with an action of its own is kept.
+        if (liveOuter.Count > 1)
+            liveOuter = liveOuter
+                .GroupBy(item => (Math.Round(item.Control.Frame.MidX / 3), Math.Round(item.Control.Frame.MidY / 3),
+                    Math.Round(item.Control.Frame.Width / 3), Math.Round(item.Control.Frame.Height / 3)))
+                .Select(group => group.OrderByDescending(item => item.Control.Actions is { Count: > 0 })
+                    .ThenBy(item => item.Control.Role == "Text" ? 1 : 0).First())
+                .ToList();
         if (liveOuter.Count > 1 && query.SpatialHint is { } hint) liveOuter = new() { PickSpatial(liveOuter, hint) };
 
         if (liveOuter.Count == 1)

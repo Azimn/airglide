@@ -236,10 +236,15 @@ func click(_ point: CGPoint) {
     post(.leftMouseUp, point)
 }
 
+// Every command folds the field when it is sent, so a click on the mark opens it again.
+// Escape on a folded, idle field hides the overlay; Option-Command-G brings it back open.
 func openField() {
-    key(53)  // Escape folds an open field first.
-    usleep(300_000)
-    let center = markCenters().first ?? mark
+    guard let center = markCenters().first else {
+        print("sweep: the overlay is hidden; showing it with the shortcut")
+        key(5, flags: [.maskCommand, .maskAlternate])
+        usleep(900_000)
+        return
+    }
     click(center)
     usleep(900_000)
 }
@@ -313,6 +318,7 @@ func runTasks() {
     command("can you hear me")
     usleep(1_200_000)
     describePanels("a reply")
+    if panels().isEmpty { print("sweep: no panel on screen after the reply") }
     let reply = markCenters().first ?? mark
     for row in stride(from: CGFloat(40), through: 220, by: 12) {
         glide(from: CGPoint(x: reply.x - 260, y: reply.y + row), to: CGPoint(x: reply.x + 260, y: reply.y + row), steps: 30)
@@ -349,8 +355,9 @@ func runTasks() {
     }
     capture("t5-review")
     check("a pending review")
-    key(53)
+    key(53)  // Stops the task waiting for review.
     usleep(400_000)
+    describePanels("stopping the review")
 
     // Listening without a microphone.
     openField()
@@ -369,8 +376,7 @@ func runTasks() {
     command("/demo")
     usleep(1_400_000)
     wander(0.8)
-    key(53)
-    key(53)
+    key(53)  // Stops the preview while the pointer moves.
     wander(1.5)
     describePanels("the task scenes")
     check("the task scenes")

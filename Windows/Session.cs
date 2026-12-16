@@ -344,6 +344,8 @@ static class SessionDesktopChecks
     [DllImport("user32")] static extern bool ShowWindow(nint window,int command);
     [DllImport("user32")] static extern bool MoveWindow(nint window,int x,int y,int width,int height,bool repaint);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     const int WM_SETTEXT = 0x000C, EM_SETSEL = 0x00B1;
 
     static HashSet<int> Notepads() => Process.GetProcessesByName("notepad").Select(app => app.Id).ToHashSet();
@@ -536,9 +538,18 @@ static class SessionDesktopChecks
             if (session.Pending == null)
             {
                 // What the window offers, so a failure says what was there instead.
-                var all = await NativeControl.Scan(app.Id,bar.Display.DisplayBounds,null,window);
-                seen = string.Join(", ",all.Where(control => control.Name.Contains("tab",StringComparison.OrdinalIgnoreCase))
-                    .Select(control => $"{control.Role} '{control.Name}' {control.Frame}")) + $" of {all.Count}";
+                string Seen(List<NativeControl> all) =>
+                    string.Join(", ",all.Where(control => control.Name.Contains("tab",StringComparison.OrdinalIgnoreCase))
+                        .Select(control => $"{control.Role} '{control.Name}' {control.Frame}")) + $" of {all.Count}";
+                nint front = GetForegroundWindow();
+                GetWindowThreadProcessId(front,out int frontPid);
+                seen = $"front {front}/{frontPid} edge {window}/{app.Id} · " +
+                    Seen(await NativeControl.Scan(app.Id,bar.Display.DisplayBounds,null,window));
+                SetForegroundWindow(window);
+                await Task.Delay(3000);
+                seen += " · later " + Seen(await NativeControl.Scan(app.Id,bar.Display.DisplayBounds,null,window));
+                var snapshot = await NativeControl.CaptureSnapshot(bar.Display.DisplayBounds,app.Id,window);
+                seen += " · snapshot " + Seen(snapshot.Controls);
             }
             Checks.Check(session.Pending != null,
                 "The New tab button in Microsoft Edge is one control to press (" + session.Status + " · " + seen + ")");

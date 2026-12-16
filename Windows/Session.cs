@@ -259,7 +259,10 @@ static class CheckProgress
             {
                 string folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
                 Directory.CreateDirectory(folder);
-                File.Copy(report,Path.Combine(folder,"checks-progress.txt"),true);
+                // The checks keep appending, so the report is read without locking it.
+                using var source = new FileStream(report,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete);
+                using var copy = File.Create(Path.Combine(folder,"checks-progress.txt"));
+                source.CopyTo(copy);
             }
             catch (IOException) { }
         },null,20000,20000);

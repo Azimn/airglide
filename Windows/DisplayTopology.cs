@@ -267,7 +267,7 @@ static class SystemDisplays
                 "No fallback to the main display without an extended display");
             Checks.Check(DisplayRequest.ResolveSecondary(host, allowSingleDisplayFallback: true).IsFallback,
                 "The main display is used only when the fallback is asked for");
-            Checks.Check(true, "SKIP  Choosing among real second displays needs a second display");
+            Checks.Skip("Choosing among real second displays needs a second display");
         }
         else if (state is DisplayTopologyState.Extended extended)
         {
@@ -276,6 +276,13 @@ static class SystemDisplays
                 topology.ValidateSecondary(chosen.Display, host).IsValid, "An extended display is chosen and validates");
         }
         else Checks.Check(state is DisplayTopologyState.Mirrored, "Several overlapping displays are classified as mirrored");
+        string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
+        Directory.CreateDirectory(folder);
+        File.WriteAllLines(Path.Combine(folder, "displays-topology.txt"), topology.Displays.Select(d =>
+            $"display {d.Id} \"{d.Name}\" bounds {d.Bounds.X},{d.Bounds.Y} {d.Bounds.Width}x{d.Bounds.Height} " +
+            $"work {d.VisibleFrame.X},{d.VisibleFrame.Y} {d.VisibleFrame.Width}x{d.VisibleFrame.Height} scale {d.Scale:0.##} " +
+            $"main {d.IsMain} builtin {d.IsBuiltin} mirrored {d.IsMirrored} online {d.IsOnline}")
+            .Append("state " + state.GetType().Name));
         var frontmost = new SystemPrimaryFocusProbe().FrontmostApp();
         Checks.Check(frontmost.Pid == null || frontmost.Pid > 0, "The frontmost app is read without changing it");
     }
@@ -304,8 +311,8 @@ static class SystemDisplays
             }, 0);
             foreach (nint listener in listeners) SendMessageTimeoutW(listener, 0x007E, screen.BitsPerPixel, size, 2, 2000, out _);
             for (int wait = 0; wait < 40 && seen == 0; wait++) await Task.Delay(50);
-            Checks.Check(true, seen > 0 ? "A display change message reaches observers on the interface thread"
-                : "SKIP  This session has no window that receives display change messages");
+            if (seen > 0) Checks.Check(true, "A display change message reaches observers on the interface thread");
+            else Checks.Skip("This session has no window that receives display change messages");
         }
         finally { DisplayTopology.ScreenParametersChanged -= observer; }
     }

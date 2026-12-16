@@ -25,7 +25,7 @@ static class HumanInput
     }
 
     /// The extra information on every input event that Airglide posts.
-    public const uint OwnInputTag = 0x41474C44;
+    public static nint OwnInputTag => EscapeKeyMonitor.OwnInputTag;
 
     /// Raised on the watching thread for every event. Handlers must return at once.
     public static event Action<HumanInputObservation>? Observed;
@@ -144,7 +144,7 @@ static class HumanInput
         return CallNextHookEx(0, code, message, data);
     }
 
-    static bool Own(nint extra) => unchecked((uint)(nuint)extra) == OwnInputTag;
+    static bool Own(nint extra) => extra == EscapeKeyMonitor.OwnInputTag;
 
     static bool Ours(nint window)
     {
@@ -268,7 +268,7 @@ static class HumanInput
     {
         if (!Start())
         {
-            Checks.Check(true, "SKIP  This session does not allow watching the mouse and keyboard");
+            Checks.Skip("This session does not allow watching the mouse and keyboard");
             return;
         }
         try
@@ -286,21 +286,22 @@ static class HumanInput
             long human = HumanEvents, own = OwnEvents;
             double? idle = probe.SecondsSinceLastHardwareInput();
 
+            nuint tag = (nuint)OwnInputTag;
             // A move out and back, and an unassigned key: the same kind of input Airglide posts.
             var inputs = new[]
             {
-                new Injection { Type = 0, Dx = 1, MouseFlags = 1, MouseExtra = OwnInputTag },
-                new Injection { Type = 0, Dx = -1, MouseFlags = 1, MouseExtra = OwnInputTag },
-                new Injection { Type = 1, Key = 0xE8, KeyExtra = OwnInputTag },
-                new Injection { Type = 1, Key = 0xE8, KeyFlags = 2, KeyExtra = OwnInputTag }
+                new Injection { Type = 0, Dx = 1, MouseFlags = 1, MouseExtra = tag },
+                new Injection { Type = 0, Dx = -1, MouseFlags = 1, MouseExtra = tag },
+                new Injection { Type = 1, Key = 0xE8, KeyExtra = tag },
+                new Injection { Type = 1, Key = 0xE8, KeyFlags = 2, KeyExtra = tag }
             };
             uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Injection>());
             for (int wait = 0; wait < 40 && OwnEvents < own + 3; wait++) await Task.Delay(25);
             await Task.Delay(150);
             if (sent == 0 || OwnEvents == own)
-                Checks.Check(true, "SKIP  This session does not deliver injected input to observers");
+                Checks.Skip("This session does not deliver injected input to observers");
             else if (HumanEvents != human)
-                Checks.Check(true, "SKIP  Someone touched the mouse or keyboard during the check");
+                Checks.Skip("Someone touched the mouse or keyboard during the check");
             else
             {
                 Checks.Check(OwnEvents >= own + 3, "Moves and keys that carry Airglide's tag are seen as its own");

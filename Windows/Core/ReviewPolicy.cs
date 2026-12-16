@@ -444,7 +444,7 @@ static partial class ReviewPolicy
         // Consequential categories always need an explicit one-use review, even when actions run automatically.
         if (category.AlwaysRequiresReview)
             return new ReviewDecision.RequireReview(MakeRequest(category, actionLabel, context,
-                category == ConsequenceCategory.OutboundSend ? "Tab to confirm once, or Stop to cancel" : null));
+                category == ConsequenceCategory.OutboundSend ? "Alt+A to confirm once, or Esc to cancel" : null));
 
         // Ordinary input skips review only when automatic actions are on.
         if (context.AutomaticActionsEnabled) return new ReviewDecision.Allow(null);
@@ -633,8 +633,8 @@ static partial class ReviewPolicy
             DataBoundary: DataBoundaryNotice.ActionableReview(title, context.Provider));
     }
 
-    // What a step does, in the words shown on a review.
-    static string Label(Step step) => step.Action switch
+    /// What a step does, in the words shown on a review.
+    public static string Label(Step step) => step.Action switch
     {
         "click" => "Click at the pointer",
         "scroll" => $"Scroll {step.Pixels ?? 0} px",

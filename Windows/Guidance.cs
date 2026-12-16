@@ -364,7 +364,9 @@ sealed partial class Desktop
         public static int Pooled => pool.Count;
 
         static bool rehearsed;
-        readonly Window window;
+        readonly Window? window;
+        readonly HwndSource? source;
+        readonly Border host = new() { IsHitTestVisible = false };
         readonly bool composited;
         bool released;
         public nint Handle { get; }
@@ -375,32 +377,47 @@ sealed partial class Desktop
             if (Composited && !(GuideNative.DwmIsCompositionEnabled(out bool on) == 0 && on))
                 Fall("desktop composition is off");
             composited = Composited;
-            window = new Window
-            {
-                WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = !composited,
-                Background = Brushes.Transparent, ShowInTaskbar = false, ShowActivated = false, Topmost = true,
-                Focusable = false, IsHitTestVisible = false, Left = Away.X, Top = Away.Y, Width = 8, Height = 8,
-                WindowStartupLocation = WindowStartupLocation.Manual, Title = "Airglide guidance"
-            };
-            Handle = new WindowInteropHelper(window).EnsureHandle();
-            int style = GetWindowLong(Handle, -20) | 0x20 | 0x08000000 | 0x80;
             if (composited)
             {
-                // A normal window with a transparent glass frame over all of it. Layered and
-                // transparent styles keep it click-through for every app.
-                HwndSource.FromHwnd(Handle)!.CompositionTarget.BackgroundColor = Colors.Transparent;
+                // A window drawn the normal way, with a transparent glass frame over all of it. It is born
+                // layered, click-through, topmost and out of the taskbar, with one opacity for the whole window.
+                source = new HwndSource(new HwndSourceParameters("Airglide guidance")
+                {
+                    WindowStyle = unchecked((int)0x80000000), ExtendedWindowStyle = 0x80000 | 0x20 | 0x08000000 | 0x80 | 0x8,
+                    UsesPerPixelOpacity = false, PositionX = (int)Away.X, PositionY = (int)Away.Y, Width = 8, Height = 8
+                });
+                Handle = source.Handle;
+                source.CompositionTarget.BackgroundColor = Colors.Transparent;
+                source.RootVisual = host;
                 var margins = new GuideNative.Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
                 int glass = GuideNative.DwmExtendFrameIntoClientArea(Handle, ref margins);
-                SetWindowLong(Handle, -20, style | 0x80000);
                 if (glass != 0) Fall($"the frame could not be extended (0x{glass:X8})");
                 else if (!GuideNative.SetLayeredWindowAttributes(Handle, 0, 255, 2))
                     Fall($"the window could not be made click-through (error {Marshal.GetLastWin32Error()})");
             }
-            else SetWindowLong(Handle, -20, style);
+            else
+            {
+                window = new Window
+                {
+                    WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true,
+                    Background = Brushes.Transparent, ShowInTaskbar = false, ShowActivated = false, Topmost = true,
+                    Focusable = false, IsHitTestVisible = false, Left = Away.X, Top = Away.Y, Width = 8, Height = 8,
+                    WindowStartupLocation = WindowStartupLocation.Manual, Title = "Airglide guidance", Content = host
+                };
+                Handle = new WindowInteropHelper(window).EnsureHandle();
+                SetWindowLong(Handle, -20, GetWindowLong(Handle, -20) | 0x20 | 0x08000000 | 0x80);
+            }
             Exclude(Handle);
             // Stay shown, empty and off every display. Showing a window is what stalls, moving one is free.
             Place(Away, false);
-            window.Show();
+            if (window != null) window.Show();
+            else GuideNative.ShowWindow(Handle, 4);
+        }
+
+        void Close()
+        {
+            window?.Close();
+            source?.Dispose();
         }
 
         static readonly CGRect Away = new(-32000, -32000, 8, 8);
@@ -415,7 +432,7 @@ sealed partial class Desktop
         public static Overlay Rent(UIElement content, CGRect pixels)
         {
             Overlay? overlay = null;
-            foreach (var stale in pool.Where(o => o.composited != Composited).ToList()) stale.window.Close();
+            foreach (var stale in pool.Where(o => o.composited != Composited).ToList()) stale.Close();
             pool.RemoveAll(o => o.composited != Composited);
             // Prefer a window that already has the right size: moving one is free, resizing one redraws it.
             int match = pool.FindLastIndex(o => o.Placed.Size == pixels.Size);
@@ -429,10 +446,10 @@ sealed partial class Desktop
             while (overlay == null)
             {
                 overlay = new Overlay();
-                if (overlay.composited != Composited) { overlay.window.Close(); overlay = null; }
+                if (overlay.composited != Composited) { overlay.Close(); overlay = null; }
             }
             overlay.released = false;
-            overlay.window.Content = content;
+            overlay.host.Child = content;
             overlay.Place(pixels, true);
             return overlay;
         }
@@ -445,7 +462,7 @@ sealed partial class Desktop
                 if (pool.Count >= 3) { Rehearse(); return; }
                 var overlay = new Overlay();
                 if (overlay.composited == Composited) pool.Add(overlay);
-                else overlay.window.Close();
+                else overlay.Close();
                 Warm();
             });
         }
@@ -482,7 +499,7 @@ sealed partial class Desktop
         {
             if (released) return;
             released = true;
-            if (fade && window.Content is UIElement content)
+            if (fade && host.Child is UIElement content)
             {
                 var leave = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(Motion.CursorRemovalDuration) };
                 var (x1, y1, x2, y2) = Motion.EaseOut;
@@ -496,7 +513,7 @@ sealed partial class Desktop
         // Show one empty frame before leaving, so a reused window never flashes what it held last.
         void Empty()
         {
-            window.Content = null;
+            host.Child = null;
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
             timer.Tick += (_, _) =>
             {
@@ -505,7 +522,7 @@ sealed partial class Desktop
                 // Park it at its current size, ready for the next pointer, highlight or note of that size.
                 Place(new CGRect(Away.X, Away.Y, Placed.Width, Placed.Height));
                 if (pool.Count < Keep && composited == Composited) pool.Add(this);
-                else window.Close();
+                else Close();
             };
             timer.Start();
         }
@@ -517,6 +534,7 @@ file static class GuideNative
     [StructLayout(LayoutKind.Sequential)] public struct Margins { public int Left, Right, Top, Bottom; }
     [DllImport("user32")] public static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32", SetLastError = true)] public static extern bool SetLayeredWindowAttributes(nint window, uint key, byte alpha, uint flags);
+    [DllImport("user32")] public static extern bool ShowWindow(nint window, int command);
     [DllImport("dwmapi")] public static extern int DwmExtendFrameIntoClientArea(nint window, ref Margins margins);
     [DllImport("dwmapi")] public static extern int DwmIsCompositionEnabled(out bool enabled);
 }

@@ -419,8 +419,10 @@ static class ReviewChecks
             wait = panel.Review(Request(), null, () => Now());
             var source = PresentationSource.FromVisual(panel);
             bool bare = source != null && AccessKeyManager.IsKeyRegistered(source, "A");
-            Checks.Check(source != null && !bare && AccessKeyManager.IsKeyRegistered(source, "D"),
-                "A bare A keystroke is no access key for Allow once, while Decline keeps its own");
+            bool declineKey = source != null && AccessKeyManager.IsKeyRegistered(source, "D");
+            Checks.Check(source != null && !bare && declineKey,
+                "A bare A keystroke is no access key for Allow once, while Decline keeps its own" +
+                (source != null && !bare && declineKey ? "" : $" · source {source != null}, A {bare}, D {declineKey}"));
             Checks.Check(!panel.HandleKey(Key.A, ModifierKeys.None) && !wait.IsCompleted &&
                 panel.HandleKey(Key.A, ModifierKeys.Alt), "Only the full shortcut approves");
             approved = await Within(wait) as ApprovalResolution.Approved;

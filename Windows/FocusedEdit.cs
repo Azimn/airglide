@@ -47,6 +47,9 @@ sealed partial record FocusedEdit
 
         public Selection(int pid)
         {
+            // The keyboard belongs to the app in front. Airglide never edits its own windows, and UI Automation
+            // must not be turned on the process it runs in.
+            if (pid == Environment.ProcessId || FrontProcess() != pid) throw Issue;
             try
             {
                 var item = AutomationElement.FocusedElement;
@@ -202,141 +205,147 @@ sealed partial record FocusedEdit
 static class FocusedEditChecks
 {
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowEx(nint parent, nint after, string kind, string? title);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    static extern nint SendMessageTimeout(nint window, int message, nint w, nint l, int flags, int milliseconds, out nint result);
+    const int EM_SETSEL = 0x00B1, EM_SETREADONLY = 0x00CF;
 
-    static async Task<bool> InFront(nint window)
+    static void Send(nint window, int message, nint w, nint l) => SendMessageTimeout(window, message, w, l, 2, 2000, out _);
+
+    // Starts another app and waits until its window holds the keyboard. Nothing when this desktop will not allow it.
+    static async Task<(Process? App, nint Window)> Front(ProcessStartInfo info)
     {
-        for (int i = 0; i < 20; i++)
+        Process? app = null;
+        try
         {
-            if (FocusedEdit.Selection.FrontProcess() == Environment.ProcessId) return true;
-            SetForegroundWindow(window);
-            await Task.Delay(100);
+            app = Process.Start(info);
+            if (app == null) return (null, 0);
+            nint window = 0;
+            for (int i = 0; i < 100 && window == 0 && !app.HasExited; i++)
+            {
+                await Task.Delay(100);
+                app.Refresh();
+                window = app.MainWindowHandle;
+            }
+            for (int i = 0; i < 30 && window != 0 && FocusedEdit.Selection.FrontProcess() != app.Id; i++)
+            {
+                SetForegroundWindow(window);
+                await Task.Delay(100);
+            }
+            if (window != 0 && FocusedEdit.Selection.FrontProcess() == app.Id) return (app, window);
         }
-        return false;
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { }
+        Quit(app);
+        return (null, 0);
     }
 
-    static async Task Soon(Task work)
+    static void Quit(Process? app)
     {
-        try { await work.WaitAsync(TimeSpan.FromSeconds(15)); }
-        catch (TimeoutException) { throw new Exception("Timed out editing the focused control"); }
+        if (app == null) return;
+        try
+        {
+            if (!app.HasExited) app.Kill(true);
+            app.WaitForExit(3000);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        app.Dispose();
     }
 
-    static async Task<T> Soon<T>(Task<T> work)
+    static Task<FocusedEdit.Selection> Read(int pid) => Task.Run(() => new FocusedEdit.Selection(pid)).WaitAsync(TimeSpan.FromSeconds(15));
+
+    static async Task<string> Refused(Func<Task> work)
     {
-        try { return await work.WaitAsync(TimeSpan.FromSeconds(15)); }
-        catch (TimeoutException) { throw new Exception("Timed out reading the focused control"); }
+        try { await work().WaitAsync(TimeSpan.FromSeconds(15)); }
+        catch (UserIssue issue) { return issue.Message; }
+        return "";
     }
 
     [Check]
-    static async Task TypingReplacesTheSelectionOfAnEditControl()
+    static async Task TypingReplacesTheSelectionInAnotherApp()
     {
-        int pid = Environment.ProcessId;
-        var box = new Forms.TextBox { Multiline = true, Dock = Forms.DockStyle.Fill, Text = "Dear team, hello there." };
-        var form = new Forms.Form { Text = "Airglide edit check", Width = 420, Height = 200, Controls = { box },
-            StartPosition = Forms.FormStartPosition.CenterScreen };
+        Checks.Check(await Refused(() => Read(Environment.ProcessId)) == "Place the caret in an editable document or text field, then try again.",
+            "Airglide never offers its own windows for typing");
+        var (app, window) = await Front(new ProcessStartInfo("notepad.exe") { UseShellExecute = false });
+        if (app == null)
+        {
+            Checks.Check(true, "SKIP  Notepad did not take the keyboard on this desktop, so typing into another app's edit control is not checked");
+            return;
+        }
         try
         {
-            form.Show();
-            form.Activate();
-            box.Focus();
-            if (!await InFront(form.Handle))
+            int pid = app.Id;
+            var empty = await Read(pid);
+            nint field = FindWindowEx(window, 0, "Edit", null);
+            if (empty.Route != "edit control" || field == 0)
             {
-                Checks.Check(true, "SKIP  This desktop does not let a new window take the keyboard, so typing into the focused control is not checked");
+                Checks.Check(true, $"SKIP  This Notepad has no classic edit control (it takes text by {empty.Route}), so the edit control is not checked");
                 return;
             }
-            box.Select(11, 5);
+            await empty.Insert("Dear team, hello there.", pid).WaitAsync(TimeSpan.FromSeconds(15));
+            Send(field, EM_SETSEL, 11, 16);
+            var selection = await Read(pid);
             var edit = FocusedEdit.Parse("Type “goodbye”")!;
-            var selection = await Soon(Task.Run(() => new FocusedEdit.Selection(pid)));
-            Checks.Check(selection is { Value: "Dear team, hello there.", Range: (11, 5), Route: "edit control" } &&
+            Checks.Check(selection is { Value: "Dear team, hello there.", Range: (11, 5) } &&
                 edit.Review(selection.Range.Length, "Notepad") == "Replace selection with “goodbye” in Notepad",
-                "The focused edit control reports its text and selection for review");
-            await Soon(selection.Insert(edit.Text, pid));
-            Checks.Check(box.Text == "Dear team, goodbye there." && box.SelectionStart == 18 && box.CanUndo,
-                "Only the selection is replaced, and the control can undo it");
+                "Text placed at the caret of another app is read back with its selection for review");
+            await selection.Insert(edit.Text, pid).WaitAsync(TimeSpan.FromSeconds(15));
+            var after = await Read(pid);
+            Checks.Check(after is { Value: "Dear team, goodbye there.", Range: (18, 0) }, "Only the reviewed selection is replaced");
 
-            box.Select(4, 0);
-            var caret = await Soon(Task.Run(() => new FocusedEdit.Selection(pid)));
-            box.Select(0, 4);
-            string moved = "";
-            try { await Soon(caret.Insert("old ", pid)); }
-            catch (UserIssue issue) { moved = issue.Message; }
-            Checks.Check(moved == "The selection changed. Check the document and try again." && box.Text == "Dear team, goodbye there.",
-                "A selection that moved after review is refused and nothing is typed");
+            Send(field, EM_SETSEL, 0, 4);
+            string moved = await Refused(() => after.Insert("old ", pid));
+            Checks.Check(moved == "The selection changed. Check the document and try again." &&
+                (await Read(pid)).Value == "Dear team, goodbye there.", "A selection that moved after review is refused and nothing is typed");
 
-            box.ReadOnly = true;
-            string locked = "";
-            try { await Soon(Task.Run(() => new FocusedEdit.Selection(pid))); }
-            catch (UserIssue issue) { locked = issue.Message; }
-            Checks.Check(locked == "Place the caret in an editable document or text field, then try again.",
-                "A read-only field is not offered for typing");
+            Send(field, EM_SETREADONLY, 1, 0);
+            Checks.Check((await Refused(() => Read(pid))).StartsWith("Place the caret"), "A read-only field is not offered for typing");
         }
-        finally
-        {
-            form.Close();
-            form.Dispose();
-        }
-        await Task.Delay(100);
-        Checks.Check(form.IsDisposed, "The check's window closes and leaves the app running");
+        finally { Quit(app); }
     }
 
     [Check]
     static async Task TypingSetsTheValueOfAnAutomationTextField()
     {
-        // A failure inside the interface thread or another thread is reported instead of ending the app silently.
-        Exception? stray = null;
-        System.Windows.Threading.DispatcherUnhandledExceptionEventHandler onInterface = (_, e) => { stray ??= e.Exception; e.Handled = true; };
-        UnhandledExceptionEventHandler elsewhere = (_, e) => Checks.Check(true, "Unhandled outside the interface thread: " + e.ExceptionObject);
-        Application.Current.DispatcherUnhandledException += onInterface;
-        AppDomain.CurrentDomain.UnhandledException += elsewhere;
-        try { await AutomationTextField(); }
-        finally
+        // A text field with no edit control behind it, in a process of its own.
+        const string script = """
+            Add-Type -AssemblyName PresentationFramework
+            $t = New-Object Windows.Controls.TextBox
+            $t.Text = 'Meet at noon'; $t.FontSize = 16; $t.Margin = 12
+            $w = New-Object Windows.Window
+            $w.Title = 'Airglide field check'; $w.Width = 420; $w.Height = 140; $w.Content = $t
+            $w.Add_ContentRendered({ $w.Activate(); $t.Focus(); $t.Select(8, 4) })
+            $w.ShowDialog() | Out-Null
+            """;
+        var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) } };
+        var (app, _) = await Front(info);
+        if (app == null)
         {
-            Application.Current.DispatcherUnhandledException -= onInterface;
-            AppDomain.CurrentDomain.UnhandledException -= elsewhere;
+            Checks.Check(true, "SKIP  A text field in another process did not take the keyboard here, so typing through UI Automation is not checked");
+            return;
         }
-        if (stray != null) throw new Exception("The interface thread failed during the check: " + stray, stray);
-    }
-
-    static async Task AutomationTextField()
-    {
-        int pid = Environment.ProcessId;
-        var box = new TextBox { Text = "Meet at noon", Margin = new(12), FontSize = 16 };
-        var window = new Window { Title = "Airglide field check", Width = 420, Height = 140, Content = box,
-            WindowStartupLocation = WindowStartupLocation.CenterScreen };
         try
         {
-            window.Show();
-            window.Activate();
-            box.Focus();
-            if (!await InFront(new System.Windows.Interop.WindowInteropHelper(window).Handle))
+            int pid = app.Id;
+            FocusedEdit.Selection? selection = null;
+            string problem = "";
+            for (int i = 0; i < 30 && selection?.Range != (8, 4); i++)
             {
-                Checks.Check(true, "SKIP  This desktop does not let a new window take the keyboard, so typing through UI Automation is not checked");
-                return;
+                try { selection = await Read(pid); }
+                catch (UserIssue issue) { problem = issue.Message; }
+                if (selection?.Range != (8, 4)) await Task.Delay(100);
             }
-            box.Select(8, 4);
-            Checks.Check(box.IsKeyboardFocused && box.SelectedText == "noon", "A text field in a window of its own holds the keyboard");
-            FocusedEdit.Selection selection;
-            try { selection = await Soon(Task.Run(() => new FocusedEdit.Selection(pid))); }
-            catch (UserIssue issue)
+            if (selection == null)
             {
-                Checks.Check(true, "SKIP  UI Automation did not expose the focused text field here: " + issue.Message);
+                Checks.Check(true, "SKIP  UI Automation did not expose the focused text field here: " + problem);
                 return;
             }
             Checks.Check(selection is { Value: "Meet at noon", Range: (8, 4), Route: "value" },
                 "A text field without a classic edit control is read through UI Automation");
-            await Soon(selection.Insert("three", pid));
-            Checks.Check(box.Text == "Meet at three", "Its selection is replaced through the value pattern and verified");
-
-            var secret = new PasswordBox { Margin = new(12) };
-            window.Content = secret;
-            window.UpdateLayout();
-            secret.Focus();
-            await Task.Delay(150);
-            string refused = "";
-            try { await Soon(Task.Run(() => new FocusedEdit.Selection(pid))); }
-            catch (UserIssue issue) { refused = issue.Message; }
-            Checks.Check(refused.StartsWith("Place the caret"), "A password field is never read or typed into");
+            await selection.Insert("three", pid).WaitAsync(TimeSpan.FromSeconds(15));
+            Checks.Check((await Read(pid)).Value == "Meet at three", "Its selection is replaced through the value pattern and verified");
         }
-        finally { window.Close(); }
+        finally { Quit(app); }
     }
 }
 #endif

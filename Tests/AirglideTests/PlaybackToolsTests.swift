@@ -616,3 +616,17 @@ final class PlaybackToolsTests: XCTestCase {
         }
     }
 }
+
+final class PlaybackIntervalOrderTests: XCTestCase {
+    @MainActor
+    func testReversedIntervalIsAnErrorNotACrash() async {
+        let tools = PlaybackTools()
+        let display = Desktop(id: 1, bounds: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        do {
+            _ = try await tools.perform("inspect video interval 20 to 10", display: display)
+            XCTFail("Expected an error without open media")
+        } catch {
+            XCTAssertTrue(error is UserIssue, "\(error)")
+        }
+    }
+}

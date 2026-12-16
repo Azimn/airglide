@@ -332,6 +332,13 @@ enum PanelPlacement {
         return (CGPoint(x: clampedX.rounded(), y: clampedY.rounded()), .custom(xRatio: xRatio, yRatio: yRatio))
     }
 
+    /// A drag between two AppKit screen points (+y up) as a SwiftUI translation (+y down).
+    static func screenTranslation(from start: CGPoint, to end: CGPoint) -> CGSize {
+        let width = end.x - start.x
+        let height = start.y - end.y
+        return CGSize(width: width.isFinite ? width : 0, height: height.isFinite ? height : 0)
+    }
+
     static func cursorHome(for anchor: CGPoint, in screenFrame: CGRect) -> CGPoint {
         CGPoint(x: anchor.x - screenFrame.minX + 31, y: screenFrame.maxY - anchor.y + 49)
     }

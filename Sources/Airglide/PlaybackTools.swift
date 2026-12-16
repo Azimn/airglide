@@ -398,7 +398,8 @@ final class PlaybackTools {
             result = "Seeked '\(state.trackTitle)' to \(formatTime(state.positionSeconds)) [\(state.transport.rawValue)]."
 
         case .inspectVideoInterval(let start, let end):
-            let frames = try await inspectVideoInterval(start...end, sampleCount: 5, display: display)
+            guard start.isFinite, end.isFinite else { throw UserIssue("Give the interval in seconds or minutes.") }
+            let frames = try await inspectVideoInterval(min(start, end)...max(start, end), sampleCount: 5, display: display)
             result = "Inspected \(frames.count) sampled frames between \(formatTime(start)) and \(formatTime(end))."
 
         case .searchVideoFrames(let query, let refinement):

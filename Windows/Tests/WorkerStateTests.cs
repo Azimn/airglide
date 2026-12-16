@@ -430,4 +430,30 @@ public class WorkerStateTests
         Assert.Equal(new[] { "inner", "outer", "other" }, order);
         Assert.False(lane.Occupied);
     }
+
+    [Fact]
+    public async Task WorkStartedInsideTheLaneWaitsOnceTheEntryHasLeft()
+    {
+        var lane = new WorkLane();
+        Task<bool>? later = null;
+        var release = new TaskCompletionSource();
+        await lane.Run(() =>
+        {
+            // Captured inside the entry, run after it: it must take its own turn.
+            later = Task.Run(async () =>
+            {
+                await release.Task;
+                bool waited = false;
+                var other = new TaskCompletionSource();
+                var blocker = lane.Run(async () => { await other.Task; });
+                var mine = lane.Run(async () => { waited = blocker.IsCompleted; await Task.Yield(); });
+                other.SetResult();
+                await Task.WhenAll(blocker, mine);
+                return waited;
+            });
+            return Task.CompletedTask;
+        });
+        release.SetResult();
+        Assert.True(await later!);
+    }
 }

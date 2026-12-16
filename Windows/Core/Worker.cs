@@ -535,8 +535,10 @@ sealed class WorkLane
     int revision;
     Guid? activeWorkerID;
     Guid? lastChangedByWorkerID;
-    // True in the flow that holds the lane, so a step inside it can use the desktop again.
-    readonly AsyncLocal<bool> held = new();
+    // The entry that holds the lane, as seen by the flow inside it, so a step inside can use the
+    // desktop again. Work started inside and still running after the entry left holds nothing.
+    readonly AsyncLocal<long> held = new();
+    long entries, holder;
 
     public bool Occupied { get { lock (gate) return occupied; } }
     public int Revision => Volatile.Read(ref revision);
@@ -559,7 +561,7 @@ sealed class WorkLane
     public async Task<T> Run<T>(Guid? workerID, Func<Task<T>> operation, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (held.Value) return await operation();
+        if (held.Value != 0 && held.Value == Interlocked.Read(ref holder)) return await operation();
         Waiter? waiter = null;
         lock (gate)
         {
@@ -584,10 +586,16 @@ sealed class WorkLane
         try
         {
             token.ThrowIfCancellationRequested();
-            held.Value = true;
+            long entry = Interlocked.Increment(ref entries);
+            Interlocked.Exchange(ref holder, entry);
+            held.Value = entry;
             return await operation();
         }
-        finally { Leave(); }
+        finally
+        {
+            Interlocked.Exchange(ref holder, 0);
+            Leave();
+        }
     }
 
     void Abandon(Waiter waiter)

@@ -74,6 +74,28 @@ public sealed class SelectionImportTests
         Assert.Equal(160, tools.InboxMessages[0].Snippet.Length);
         await Assert.ThrowsAsync<UserIssue>(() => SelectionImport.Inbox.Load("Leah\tleah@example.test\tS\tB\t101", tools, NoChart));
         await Assert.ThrowsAsync<UserIssue>(() => SelectionImport.Inbox.Load("Leah\tnot-an-address\tS\tB\t5", tools, NoChart));
+
+        // An empty or blank body is an empty snippet, and every kind of space around a cell is trimmed as on the Mac.
+        await SelectionImport.Inbox.Load("Leah\tleah@example.test\tEmpty\t\t5", tools, NoChart);
+        Assert.Equal("", tools.InboxMessages[0].Snippet);
+        await SelectionImport.Inbox.Load("\u3000Leah\u202F\tleah@example.test\tBlank\t \u3000 \t5", tools, NoChart);
+        Assert.Equal(("Leah", ""), (tools.InboxMessages[0].SenderName, tools.InboxMessages[0].Snippet));
+    }
+
+    [Fact]
+    public void RichTextEscapesKeepPlainDigitsInEveryLanguage()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        var odd = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        odd.NumberFormat.NegativeSign = "−";
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = odd;
+            string rtf = Encoding.ASCII.GetString(ProductivityRTF.Render(new[] { new ProductivityRTF.Block("苹\uFFFD", "Calibri", 12) }));
+            Assert.Contains(@"\u-32007?", rtf);
+            Assert.Contains(@"\u-3?", rtf);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
     }
 
     [Fact]

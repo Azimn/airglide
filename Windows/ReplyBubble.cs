@@ -415,10 +415,12 @@ partial class Bubble
                 window.UpdateLayout();
                 if (!Within(overlay.Bubble.Drawn(window), window))
                     cut.Add($"{request} {overlay.Bubble.Drawn(window)} in {window.ActualWidth}x{window.ActualHeight}");
-                await Task.Delay(420);
+                // The zoom settles over 360 ms; a busy runner may take longer, so wait for it rather than a fixed time.
+                bool settled = await Checks.Until(() => Math.Abs(overlay.Bubble.zoom.ScaleX - 1) < 0.0001 &&
+                    Math.Abs(window.Width - (overlay.Frame.Width + 64)) < 0.5, 3000);
                 if (request == "make it bigger")
                 {
-                    Checks.Check(reply.Style.Size == 4 && overlay.Bubble.Words == sample && Math.Abs(overlay.Bubble.zoom.ScaleX - 1) < 0.0001,
+                    Checks.Check(settled && reply.Style.Size == 4 && overlay.Bubble.Words == sample && Math.Abs(overlay.Bubble.zoom.ScaleX - 1) < 0.0001,
                         "Two enlargements reach the largest size and keep the words");
                     var b = overlay.Bubble;
                     bool reachable = OnDisplay(overlay, display) && Within(b.Drawn(window), window) && b.Legible;
@@ -487,7 +489,7 @@ partial class Bubble
             OverlayWindow.Note($"reply-plain: pill {overlay.Bubble.Surface.Width:F0}x{overlay.Bubble.Surface.Height:F0}");
             var red = reply.Styled(reply.Edit("Write that in red")!.Style!);
             overlay.Show(red, display);
-            await Task.Delay(700);
+            await Checks.Until(() => overlay.Bubble.body.Clip == null, 3000);
             var bubble = overlay.Bubble;
             Checks.Check(bubble.Words == reply.Text && bubble.label.Text == reply.Text && red.Reveal != reply.Reveal &&
                 ((SolidColorBrush)bubble.label.Foreground).Color == Tint(0xFF334F) && bubble.body.Clip == null,

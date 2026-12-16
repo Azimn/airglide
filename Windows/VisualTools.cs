@@ -86,11 +86,7 @@ sealed class LiveScreenCaptureProvider : ScreenCaptureProvider
         catch (ArgumentException e) { throw new UserIssue("Could not crop captured region to PNG.", e); }
         using (bitmap)
         {
-            try
-            {
-                using var g = Drawing.Graphics.FromImage(bitmap);
-                g.CopyFromScreen(left, top, 0, 0, new(width, height));
-            }
+            try { ScreenCopy.Into(bitmap, left, top); }
             // A failed copy is worth the one retry the Mac gives a capture error.
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or System.Runtime.InteropServices.ExternalException or ArgumentException)
             {

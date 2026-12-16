@@ -7,7 +7,7 @@ namespace Airglide;
 
 /// Sends input with SendInput and observes the desktop with Win32 window queries and screen copies.
 /// A display carries the same identifier as in the display topology and is measured in the pixels Windows reports to Airglide.
-sealed class LiveDesktopDriver : DesktopDriver
+sealed partial class LiveDesktopDriver : DesktopDriver
 {
     static UserIssue Blocked => new("Windows blocked this input.");
 
@@ -24,7 +24,7 @@ sealed class LiveDesktopDriver : DesktopDriver
         if (front == 0) return true;
         GetWindowThreadProcessId(front, out int pid);
         if (pid == 0 || pid == Environment.ProcessId) return true;
-        return Integrity(pid) is not int theirs || Integrity(Environment.ProcessId) is not int ours || theirs <= ours;
+        return ProcessRights.CanDrive(pid);
     }
 
     public bool IsScreenCaptureAuthorized() => InputDesktopOpen();
@@ -87,8 +87,7 @@ sealed class LiveDesktopDriver : DesktopDriver
         try
         {
             using var full = new Drawing.Bitmap(screen.Width, screen.Height);
-            using (var g = Drawing.Graphics.FromImage(full))
-                g.CopyFromScreen(screen.Location, Drawing.Point.Empty, screen.Size);
+            ScreenCopy.Into(full, screen.X, screen.Y);
             double scale = Math.Min(1, 1600.0 / Math.Max(screen.Width, screen.Height));
             using var bytes = new MemoryStream();
             var codec = Drawing.Imaging.ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == Drawing.Imaging.ImageFormat.Jpeg.Guid);
@@ -287,7 +286,7 @@ sealed class LiveDesktopDriver : DesktopDriver
     }
 
     // The integrity level of a process: 0x2000 for ordinary programs, 0x3000 when run as administrator.
-    static int? Integrity(int pid)
+    internal static int? Integrity(int pid)
     {
         nint process = OpenProcess(0x1000, false, pid);
         if (process == 0) return null;
@@ -356,6 +355,77 @@ sealed class LiveDesktopDriver : DesktopDriver
     [DllImport("advapi32")] static extern nint GetSidSubAuthority(nint sid, int index);
 }
 
+/// Copies part of the screen with CAPTUREBLT, so other apps' layered windows (drop-downs, menus, tooltips)
+/// are in the picture. Airglide's own windows stay out through their capture exclusion.
+/// One answer, used everywhere, to whether Airglide may send input to a process and read its controls.
+sealed partial class LiveDesktopDriver
+{
+    /// Presses and releases a media key, tagged as Airglide's own like all its input, so the takeover and
+    /// Escape watchers never count it as the person's.
+    public static bool PressMediaKey(byte code)
+    {
+        var inputs = new[]
+        {
+            new MediaInput { Type = 1, Key = code, Flags = 1, Extra = (nuint)HumanInput.OwnInputTag },
+            new MediaInput { Type = 1, Key = code, Flags = 1 | 2, Extra = (nuint)HumanInput.OwnInputTag }
+        };
+        return SendMediaInput((uint)inputs.Length, inputs, Marshal.SizeOf<MediaInput>()) == inputs.Length;
+    }
+
+    // INPUT holding a KEYBDINPUT, 40 bytes on 64-bit Windows: the tag sits in dwExtraInfo at offset 24.
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    struct MediaInput
+    {
+        [FieldOffset(0)] public int Type;
+        [FieldOffset(8)] public ushort Key;
+        [FieldOffset(10)] public ushort Scan;
+        [FieldOffset(12)] public uint Flags;
+        [FieldOffset(16)] public uint Time;
+        [FieldOffset(24)] public nuint Extra;
+    }
+    [DllImport("user32", EntryPoint = "SendInput")] static extern uint SendMediaInput(uint count, MediaInput[] inputs, int size);
+}
+
+static class ProcessRights
+{
+    /// True when the process runs with no more rights than Airglide. When Windows will not say what rights a
+    /// process has, the answer is no: Windows would silently drop input sent to it, and the person is better
+    /// told to give both the same rights. The cost is that a protected process Windows will not describe is
+    /// refused even where it would have accepted input.
+    public static bool CanDrive(int pid)
+    {
+        if (pid == Environment.ProcessId) return true;
+        return LiveDesktopDriver.Integrity(pid) is int theirs && LiveDesktopDriver.Integrity(Environment.ProcessId) is int ours
+            && theirs <= ours;
+    }
+}
+
+static class ScreenCopy
+{
+    public static void Into(Drawing.Bitmap bitmap, int left, int top)
+    {
+        using var g = Drawing.Graphics.FromImage(bitmap);
+        nint screen = GetDC(0);
+        if (screen == 0) throw new System.ComponentModel.Win32Exception();
+        nint target = g.GetHdc();
+        try
+        {
+            if (!BitBlt(target, 0, 0, bitmap.Width, bitmap.Height, screen, left, top, 0x00CC0020 | 0x40000000))
+                throw new System.ComponentModel.Win32Exception();
+        }
+        finally
+        {
+            g.ReleaseHdc(target);
+            ReleaseDC(0, screen);
+        }
+    }
+
+    [DllImport("user32")] static extern nint GetDC(nint window);
+    [DllImport("user32")] static extern int ReleaseDC(nint window, nint dc);
+    [DllImport("gdi32", SetLastError = true)] static extern bool BitBlt(nint target, int x, int y, int width, int height, nint source,
+        int fromX, int fromY, uint operation);
+}
+
 static class ActionExecutionSetup
 {
     // Core asks for the live driver through this, so it never names a Windows type.
@@ -367,7 +437,7 @@ static class ActionExecutionSetup
 static class ActionExecutionChecks
 {
     static readonly int self = Environment.ProcessId;
-    internal static void Skip(string reason) => Checks.Check(true, "SKIP  " + reason);
+    internal static void Skip(string reason) => Checks.Skip(reason);
 
     static CancellationToken Within(int seconds) => new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token;
 
@@ -392,6 +462,29 @@ static class ActionExecutionChecks
     {
         var point = element.PointToScreen(new Point(element.ActualWidth * x, element.ActualHeight * y));
         return new(Math.Floor(point.X), Math.Floor(point.Y));
+    }
+
+    [Check]
+    static async Task LayeredWindowsOfOtherKindsAreInTheModelsPicture()
+    {
+        var screen = Forms.Screen.PrimaryScreen!.Bounds;
+        var desktop = new Desktop { Screen = screen };
+        double dpi = VisualTreeHelper.GetDpi(desktop.Approval).DpiScaleX;
+        var before = (await desktop.Screenshot()).Pixels;
+        // A transparent-capable window, as WPF drop-downs and menus of other apps are.
+        var layered = new Window { WindowStyle = WindowStyle.None, AllowsTransparency = true, Topmost = true, ShowActivated = false,
+            ShowInTaskbar = false, Background = new SolidColorBrush(Color.FromArgb(250, 255, 0, 200)),
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = (screen.Left + screen.Width * 0.3) / dpi,
+            Top = (screen.Top + screen.Height * 0.3) / dpi, Width = screen.Width * 0.4 / dpi, Height = screen.Height * 0.4 / dpi };
+        try
+        {
+            layered.Show();
+            await Task.Delay(400);
+            var after = (await desktop.Screenshot()).Pixels;
+            var diff = PixelDiff.Compute(before, after, region: new CGRect(0.35, 0.35, 0.3, 0.3));
+            Checks.Check(diff.RegionRatio > 0.5, $"A layered window shows in the model's picture and counts as a change ({diff.RegionRatio:P0} of its area)");
+        }
+        finally { layered.Close(); }
     }
 
     [Check]
@@ -495,12 +588,14 @@ static class ActionExecutionChecks
             WindowStartupLocation = WindowStartupLocation.CenterScreen, Title = "Airglide input check" };
         window.Show();
         window.Activate();
+        bool watchStarted = false;
         try
         {
             var driver = new LiveDesktopDriver();
             if (!await Until(() => driver.FrontmostPID() == self, 2000)) { Skip("Windows did not bring the fixture forward"); return; }
             await Task.Delay(300);
             bool watching = HumanInput.Start();
+            watchStarted = true;
             var probe = LiveHumanInputProbe.Shared;
             long human = HumanInput.HumanEvents, own = HumanInput.OwnEvents;
 
@@ -584,6 +679,7 @@ static class ActionExecutionChecks
         }
         finally
         {
+            if (watchStarted) HumanInput.Stop();
             window.Close();
             SetCursorPos(cursor.X, cursor.Y);
             if (front != 0) SetForegroundWindow(front);

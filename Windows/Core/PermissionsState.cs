@@ -391,14 +391,18 @@ sealed class PermissionsCoordinator
         StatusMessage = "Guided setup paused. You can enable individual permissions or continue with text.";
     }
 
+    bool microphoneTried;
+
     public void AdvanceFromSettingsWait() => WaitingForSettings = false;
 
     // Screen capture comes last, as on the Mac, so every other answer is in before a relaunch is suggested.
     public async Task RunSetupAll(CancellationToken token = default)
     {
         Refresh();
-        if (Snapshot.Microphone == PermissionGrant.NotDetermined)
+        // Windows asks desktop apps nothing, so a microphone that consent allows is opened once to prove it works.
+        if (Snapshot.Microphone == PermissionGrant.NotDetermined || (Snapshot.Microphone.IsGranted && !microphoneTried))
         {
+            microphoneTried = true;
             await client.RequestMicrophone();
             Refresh();
         }

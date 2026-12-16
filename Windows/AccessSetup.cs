@@ -34,6 +34,9 @@ sealed partial class AccessSetup : Window
         SourceInitialized += (_,_) => Desktop.Exclude(new WindowInteropHelper(this).Handle);
         // Coming back from Settings or from an installer is the moment to look again.
         Activated += (_,_) => this.coordinator.Refresh();
+        Action refreshed = () => this.coordinator.Refresh();
+        LivePermissionClient.Updated += refreshed;
+        Closed += (_,_) => LivePermissionClient.Updated -= refreshed;
         this.coordinator.Changed += Render;
         Closed += (_,_) =>
         {
@@ -85,14 +88,28 @@ sealed partial class AccessSetup : Window
 
     static Border Banner(string color,params UIElement[] items)
     {
+        // The caption fills the left; the rest sit at the right in reading order, which is also the Tab order.
         var dock = new DockPanel { LastChildFill = true };
-        for (int i = items.Length-1;i > 0;i--)
+        if (items.Length > 1)
         {
-            DockPanel.SetDock(items[i],Dock.Right);
-            dock.Children.Add(items[i]);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var item in items.Skip(1)) actions.Children.Add(item);
+            DockPanel.SetDock(actions,Dock.Right);
+            dock.Children.Add(actions);
         }
         dock.Children.Add(items[0]);
         return new Border { Background = Ink(color), CornerRadius = new(8), Padding = new(10), Margin = new(0,8,0,0), Child = dock };
+    }
+
+    // While the speech files install, the button shows it and cannot start a second download.
+    async Task Install(PermissionKind kind)
+    {
+        var request = coordinator.Request(kind);
+        drawn = null;
+        Render();
+        await request;
+        drawn = null;
+        Render();
     }
 
     static Separator Divider() => new() { Margin = new(0,14,0,6), Background = Ink("#E3E8EE") };
@@ -174,8 +191,7 @@ sealed partial class AccessSetup : Window
         proceed.IsDefault = true;
         proceed.FontSize = 15;
         footer.Add(proceed);
-        // Banner docks from the right, so the buttons are handed over in reading order after the caption.
-        var bar = Banner("#00FFFFFF",footer.Take(1).Concat(footer.Skip(1).Reverse()).ToArray());
+        var bar = Banner("#00FFFFFF",footer.ToArray());
         bar.Padding = new(0);
         body.Children.Add(bar);
     }
@@ -239,11 +255,15 @@ sealed partial class AccessSetup : Window
                 actions.Add(reveal);
             }
             Elevate();
-            if (kind == PermissionKind.Shortcut)
+            // A microphone Windows allows but that could not be opened is tried again, not sent to Settings.
+            if (kind == PermissionKind.Shortcut || (kind == PermissionKind.Microphone && coordinator.Snapshot.InputDevice &&
+                status.Grant == PermissionGrant.NeedsSettings))
                 actions.Add(Push("Try Again",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
             else if (kind == PermissionKind.SpeechRecognition)
             {
-                actions.Add(Push("Install",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
+                var install = Push(LivePermissionClient.Installing ? "Installing…" : "Install",() => _ = Install(kind),$"Enable {kind.Title}");
+                install.IsEnabled = !LivePermissionClient.Installing;
+                actions.Add(install);
                 actions.Add(Push("Open Folder",() => coordinator.OpenSettings(kind),$"Open the runtime folder for {kind.Title}"));
             }
             // No page of Settings lifts a refusal of desktop control. Its fixes are the two buttons above.

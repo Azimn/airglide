@@ -11,5 +11,6 @@ static class TestSetup
     {
         AppPaths.Data = Path.Combine(Path.GetTempPath(), "airglide-tests-" + Guid.NewGuid().ToString("N"));
         UserDefaults.Standard = new UserDefaults();
+        ProductivityTools.DefaultFolder = Path.Combine(AppPaths.Data, "Productivity home");
     }
 }

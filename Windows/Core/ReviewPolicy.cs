@@ -235,7 +235,8 @@ sealed record ReviewContext(
     bool HasAccessibility = true,
     bool HasScreenRecording = true,
     bool AllowActionsSetting = true,
-    bool UsesScreenSetting = true)
+    bool UsesScreenSetting = true,
+    string? WindowClass = null)
 {
     /// A prompt that says to leave things unsent makes the whole context draft-only.
     public bool DraftOnly { get; init; } = DraftOnly || ReviewPolicy.IsDraftOnlyPrompt(Prompt);
@@ -432,16 +433,13 @@ static partial class ReviewPolicy
         if (category == ConsequenceCategory.StandardInput && action.Action == "key" &&
             action.Text?.ToLowerInvariant() is "return" or "tab")
         {
-            string key = action.Text.ToLowerInvariant();
-            var promptCategory = ClassifyControlLabel(context.Prompt, context.Prompt, context.AppName);
-            if (promptCategory == ConsequenceCategory.OutboundSend)
-                category = ConsequenceCategory.OutboundSend;
-            else if (context.AppName?.ToLowerInvariant() is { } app && outboundApps.Any(app.Contains) &&
-                     context.WindowTitle?.ToLowerInvariant() is { } window &&
-                     (window.Contains("compose") || window.Contains("new message") || window.Contains("post")) &&
-                     key == "return" && context.DraftOnly)
-                category = ConsequenceCategory.OutboundSend;
+            if (EnterSends(context, action.Text.ToLowerInvariant())) category = ConsequenceCategory.OutboundSend;
         }
+
+        // Input that can run or send something by itself still asks, even when actions run automatically.
+        string? riskLabel = null;
+        if (category == ConsequenceCategory.StandardInput && Risky(action, context) is { } risk)
+            (category, riskLabel) = risk;
 
         // A draft-only instruction blocks every outbound send without asking.
         if (context.DraftOnly && category == ConsequenceCategory.OutboundSend)
@@ -459,8 +457,8 @@ static partial class ReviewPolicy
             : $"Click “{controlName}”" + (context.AppName == null ? "" : $" in {context.AppName}");
 
         // Consequential categories always need an explicit one-use review, even when actions run automatically.
-        if (category.AlwaysRequiresReview)
-            return new ReviewDecision.RequireReview(MakeRequest(category, actionLabel, context,
+        if (category.AlwaysRequiresReview || riskLabel != null)
+            return new ReviewDecision.RequireReview(MakeRequest(category, riskLabel ?? actionLabel, context,
                 category == ConsequenceCategory.OutboundSend ? "Alt+A to confirm once, or Esc to cancel" : null));
 
         // Ordinary input skips review only when automatic actions are on.
@@ -468,6 +466,72 @@ static partial class ReviewPolicy
 
         return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.StandardInput, actionLabel, context,
             null, requiresExplicitAffirmation: false));
+    }
+
+    static bool EnterSends(ReviewContext context, string key)
+    {
+        if (ClassifyControlLabel(context.Prompt, context.Prompt, context.AppName) == ConsequenceCategory.OutboundSend) return true;
+        return context.AppName?.ToLowerInvariant() is { } app && outboundApps.Any(app.Contains) &&
+            context.WindowTitle?.ToLowerInvariant() is { } window &&
+            (window.Contains("compose") || window.Contains("new message") || window.Contains("post")) &&
+            key == "return" && context.DraftOnly;
+    }
+
+    static readonly HashSet<string> terminalProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "windowsterminal", "cmd", "powershell", "pwsh", "conhost", "openconsole", "wsl", "bash", "mintty", "alacritty",
+        "wezterm-gui", "terminal", "commandprompt", "windowspowershell"
+    };
+    static readonly HashSet<string> terminalClasses = new(StringComparer.OrdinalIgnoreCase)
+        { "ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS" };
+
+    /// Whether the target is a command line, by its process or app name or its window class.
+    public static bool IsTerminal(ReviewContext context)
+    {
+        static string Name(string? value) => Regex.Replace((value ?? "").Trim(), @"(?i)\.exe$|\s+", "", RegexOptions.CultureInvariant);
+        return terminalProcesses.Contains(Name(context.AppName)) || terminalProcesses.Contains(Name(context.BundleIdentifier)) ||
+            (context.WindowClass != null && terminalClasses.Contains(context.WindowClass));
+    }
+
+    // A key chord such as "ctrl+enter" or "shift+delete": its modifiers and its key.
+    static (HashSet<string> Modifiers, string Key) Chord(string text)
+    {
+        var parts = text.ToLowerInvariant().Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return (new(), "");
+        var modifiers = parts[..^1].Select(part => part switch
+        {
+            "control" or "ctl" => "ctrl", "option" => "alt", "cmd" or "command" or "meta" or "windows" or "super" => "win", _ => part
+        }).ToHashSet();
+        return (modifiers, parts[^1] == "enter" ? "return" : parts[^1]);
+    }
+
+    static string Pretty(string modifier) => modifier switch { "ctrl" => "Ctrl", "alt" => "Alt", "win" => "Windows", "shift" => "Shift", _ => modifier };
+
+    /// Input that automatic mode may not run unseen: anything typed or pressed in a command line, a modifier
+    /// with Enter (send in many mail and chat apps), a modifier with Delete or Backspace (permanent delete),
+    /// and typed line breaks where Enter would send.
+    static (ConsequenceCategory Category, string Label)? Risky(Step action, ReviewContext context)
+    {
+        if (action.Action is not ("type" or "key")) return null;
+        string text = action.Text ?? "";
+        string app = context.AppName ?? "the terminal";
+        if (IsTerminal(context))
+            return (ConsequenceCategory.SystemOrExportEffect, $"Run a command in {(context.AppName == null ? "Terminal" : app)}");
+        if (action.Action == "key")
+        {
+            var (modifiers, key) = Chord(text);
+            string chord = string.Join("+", modifiers.Select(Pretty).Append(key switch
+                { "return" => "Enter", "delete" => "Delete", "backspace" => "Backspace", _ => key }));
+            bool strong = modifiers.Overlaps(new[] { "ctrl", "alt", "win" });
+            if (key == "return" && strong)
+                return (ConsequenceCategory.OutboundSend, $"Send with {chord}");
+            if (key is "delete" or "backspace" or "forwarddelete" && (strong || modifiers.Contains("shift")))
+                return (ConsequenceCategory.PermanentDeletion, $"Delete with {chord}");
+            return null;
+        }
+        if ((text.Contains('\n') || text.Contains('\r')) && EnterSends(context, "return"))
+            return (ConsequenceCategory.OutboundSend, "Type text that includes Enter");
+        return null;
     }
 
     /// Reviews a click on a control found by name. The label and app come from the named request.

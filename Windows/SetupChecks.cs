@@ -195,10 +195,16 @@ static class SetupChecks
             Checks.Check(started[^1].FileName == "explorer.exe" && started[^1].Arguments == $"/select,\"{app}\"","Reveal selects Airglide in File Explorer");
 
             client.RelaunchApp();
-            string command = started[^1].ArgumentList.Last();
-            Checks.Check(started[^1].FileName == "powershell.exe" && command.Contains($"Wait-Process -Id {Environment.ProcessId}") &&
-                command.Contains("Start-Process -FilePath '"+app.Replace("'","''")+"'") && quits == 1,
-                "Relaunch waits for this instance to leave before starting the next");
+            Checks.Check(started[^1].FileName == app && !started[^1].UseShellExecute &&
+                started[^1].ArgumentList.TakeLast(2).SequenceEqual(new[]{"--after",Environment.ProcessId.ToString()}) && quits == 1,
+                "Relaunch starts Airglide directly and tells it to wait for this instance to leave");
+            Checks.Check(LivePermissionClient.RelaunchArguments(new[]{"--local","--after","12","C:\\Users\\O’Brien\\a b"},34)
+                .SequenceEqual(new[]{"--local","C:\\Users\\O’Brien\\a b","--after","34"}),
+                "Relaunch drops an earlier wait and keeps every other argument whole");
+            var clock=Stopwatch.StartNew();
+            Checks.Check(LivePermissionClient.SingleInstance(Array.Empty<string>()) == null &&
+                LivePermissionClient.SingleInstance(new[]{"--after","999999"}) == null && clock.Elapsed < TimeSpan.FromSeconds(10),
+                "While an Airglide holds the lock another one does not start, and a relaunch gives up after a bounded wait");
             client.RelaunchElevated();
             Checks.Check(started[^1].FileName == app && started[^1].Verb == "runas" && started[^1].UseShellExecute &&
                 started[^1].ArgumentList.TakeLast(2).SequenceEqual(new[]{"--after",Environment.ProcessId.ToString()}) && quits == 2,
@@ -216,6 +222,8 @@ static class SetupChecks
             client.InstallTimeout = TimeSpan.FromMilliseconds(150);
             bool files = LivePermissionClient.HasTranscriber() && LivePermissionClient.HasSpeechModel();
             var request = client.RequestRecognition();
+            Checks.Check(files || (ReferenceEquals(request,client.RequestRecognition()) && LivePermissionClient.Installing),
+                "A second request joins the speech install already running instead of starting another");
             Checks.Check(await Task.WhenAny(request,Task.Delay(5000)) == request,"A stalled speech install does not hold setup up");
             var after = client.Snapshot(false,false);
             Checks.Check(defaults.Bool(PermissionsCoordinator.RequestedSpeechKey) && (files ? after.SpeechRecognition.IsGranted :
@@ -250,6 +258,11 @@ static class SetupChecks
             Checks.Check(PermissionKind.AllCases.All(kind => Says(window,kind.Title)) && Says(window,"Set up Airglide") &&
                 Named(window,"Set up all") != null && Named(window,"Skip for now") != null && Named(window,"Continue") != null,
                 "First run lists every gate with Set up all, Skip and Continue");
+            var refresh = Named(window,"Refresh")!; var skip = Named(window,"Skip for now")!; var go = Named(window,"Continue")!;
+            double X(Button b) => b.TranslatePoint(new Point(0,0),window).X;
+            var order = All<Button>(window).Where(Shown).ToList();
+            Checks.Check(X(refresh) < X(skip) && X(skip) < X(go) && order.IndexOf(refresh) < order.IndexOf(skip) && order.IndexOf(skip) < order.IndexOf(go),
+                "The footer reads Refresh, Skip for now, Continue, and Tab follows the same order");
             Checks.Check(Says(window,"Available now: Typed prompts.") && coordinator.Snapshot.CanTypeCommands,
                 "Typed prompts are available before anything is granted");
             var automatic = All<CheckBox>(window).Single();

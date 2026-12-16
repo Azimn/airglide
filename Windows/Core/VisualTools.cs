@@ -243,10 +243,11 @@ abstract record VisualIntent
         var prefix = Regex.Match(trimmed, @"(?i)^(?:add red summary to diagram|add summary to diagram)(?:\s*[:,]\s*|\s+)", Plain);
         if (prefix.Success && trimmed[prefix.Length..].Trim() is { Length: > 0 } summary)
             return new AddDiagramTopic(summary, null, true);
-        prefix = Regex.Match(trimmed, @"(?i)^(?:add to diagram|diagram topic)(?:\s*[:,]\s*|\s+)", Plain);
+        // Whisper writes "Add to the diagram, speech under voice control." and "diagram topics, …".
+        prefix = Regex.Match(trimmed, @"(?i)^(?:add(?: to| a)?(?: the)? diagram|diagram topics?)(?:\s*[:,.]\s*|\s+)", Plain);
         if (prefix.Success)
         {
-            string rest = trimmed[prefix.Length..].Trim();
+            string rest = trimmed[prefix.Length..].Trim().TrimEnd('.', '!', '?', ' ');
             var under = Regex.Match(rest, @"(?i)\s+under\s+", Plain);
             if (under.Success)
             {
@@ -262,7 +263,9 @@ abstract record VisualIntent
             if (from.Length > 0 && to.Length > 0) return new ReviseDiagramTopic(from, to);
         }
         if (cleaned is "export diagram" or "export excalidraw" or "save excalidraw") return new ExportDiagram(DiagramExportFormat.Excalidraw);
-        if (cleaned is "export diagram as png" or "save diagram as png") return new ExportDiagram(DiagramExportFormat.Png);
+        // Whisper hears "PNG" as "ping" or "pinge".
+        if (Regex.IsMatch(cleaned, @"^(?:export|save) (?:the )?diagram (?:as|to) (?:an? )?(?:png|pinge?|p\.?\s?n\.?\s?g|image|picture)$", Plain))
+            return new ExportDiagram(DiagramExportFormat.Png);
 
         // Countdown reference, freehand portrait, live revision, annotations
         var countdown = Regex.Match(trimmed, @"(?i)^(?:give\s+([a-z0-9 _'-]+?)\s+a\s+countdown(?:\s+of\s+(\d+))?|countdown(?:\s+(\d+))?\s+(?:for\s+)?([a-z0-9 _'-]+)|(?:capture|replace)\s+reference(?:\s+for\s+([a-z0-9 _'-]+))?)", Plain);

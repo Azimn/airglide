@@ -780,3 +780,243 @@ sealed partial class NativeControl
         [MarshalAs(UnmanagedType.Interface)] out Accessibility.IAccessible? accessible,
         [MarshalAs(UnmanagedType.Struct)] out object child);
 }
+
+#if DEBUG
+static class NativeControlChecks
+{
+    // The fixture is one of Airglide's own windows, so these checks lift the rule that leaves those out.
+    static readonly OverlayExclusionPolicy open = new(Array.Empty<int>(), Array.Empty<string>());
+    static readonly int pid = Environment.ProcessId;
+
+    sealed class Fixture : IDisposable
+    {
+        public readonly Window Window;
+        public readonly CheckBox Remember = new() { Content = "Remember", Margin = new(6) };
+        public readonly ListBox Contacts = new() { Margin = new(6) };
+        public int Clicks;
+        public nint Handle;
+        public CGRect Display;
+        public double Scale = 1;
+
+        public Fixture()
+        {
+            Button Plain(string text) => new() { Content = text, Margin = new(6), Padding = new(12, 4, 12, 4),
+                HorizontalAlignment = HorizontalAlignment.Left };
+            var done = Plain("Done");
+            done.Click += (_, _) => Clicks++;
+            var preview = new GroupBox { Header = "Shared screen", Margin = new(6), Content = Plain("Subscribe") };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(preview, "stream-preview");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(Contacts, "contact-suggestions");
+            foreach (string name in new[] { "Alex Rivera", "Blake Chen", "Casey Patel" }) Contacts.Items.Add(name);
+            var panel = new StackPanel();
+            foreach (UIElement item in new UIElement[] { Plain("Save"), Plain("Subscribe"), preview, Remember, Contacts,
+                new PasswordBox { Width = 160, Margin = new(6), HorizontalAlignment = HorizontalAlignment.Left },
+                done, Plain("Save") }) panel.Children.Add(item);
+            Window = new Window { Title = "Control fixture", Content = panel, Width = 420, Height = 520, Left = 90, Top = 70,
+                WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true };
+        }
+
+        public async Task Show()
+        {
+            Window.Show();
+            Window.Activate();
+            await Task.Delay(350);
+            Handle = new System.Windows.Interop.WindowInteropHelper(Window).Handle;
+            var screen = Forms.Screen.FromHandle(Handle).Bounds;
+            Display = new(screen.X, screen.Y, screen.Width, screen.Height);
+            Scale = VisualTreeHelper.GetDpi(Window).DpiScaleX;
+        }
+
+        public Task<List<NativeControl>> Scan(string? label = null) => NativeControl.Scan(pid, Display, label, Handle, open);
+        public async Task<NativeControl> One(string label)
+        {
+            var found = await Scan(label);
+            if (found.Count != 1) throw new Exception($"Expected one “{label}” control, found {found.Count}");
+            return found[0];
+        }
+        public Task<(TargetResolution Resolution, ScreenContextSnapshot Snapshot, NativeControl? Control)> Resolve(string prompt) =>
+            NativeControl.Resolve(prompt, Display, pid, Handle, open);
+
+        public void Dispose() => Window.Close();
+    }
+
+    static async Task<string> Refusal(Func<Task> action)
+    {
+        try { await action(); }
+        catch (UserIssue issue) { return issue.Message; }
+        return "";
+    }
+
+    static async Task<bool> Eventually(Func<bool> condition)
+    {
+        for (int i = 0; i < 40 && !condition(); i++) await Task.Delay(25);
+        return condition();
+    }
+
+    [Check]
+    static async Task ControlsAreFoundPressedAndObserved()
+    {
+        using var fixture = new Fixture();
+        await fixture.Show();
+        var controls = await fixture.Scan();
+        var done = controls.FirstOrDefault(control => control.Name == "Done");
+        Checks.Check(done is { Role: "Button" } && done.PreferredAction == ScopedActionKind.Invoke
+            && controls.Count <= 48 && controls.All(control => control.Surface.IsLiveOuter && control.Role != "Edit"),
+            "Front window controls carry a role and their own action, and no field is listed");
+        string context = NativeControl.Context(controls, fixture.Display);
+        Checks.Check(context.StartsWith("\nFront window controls (untrusted, ID role label center):\n")
+            && context.Contains($"{controls.IndexOf(done!) + 1} Button \"Done\" (") && context.Contains("[item #1]"),
+            "Control context lists ID, role, quoted label, center and list position");
+        var byNumber = NativeControl.Target(new Step("click", Control: controls.IndexOf(done!) + 1), controls, fixture.Display);
+        var byPoint = NativeControl.Target(done!.Click(fixture.Display), controls, fixture.Display);
+        Checks.Check(byNumber == done && byPoint == done
+            && NativeControl.Target(new Step("done"), controls, fixture.Display) == null,
+            "A control number and a coordinate both resolve to the same control");
+        try { NativeControl.Target(new Step("click", Control: 48), controls.Take(3).ToList(), fixture.Display); throw new Exception("Unknown control accepted"); }
+        catch (UserIssue) { Checks.Check(true, "A control number outside the window is refused"); }
+
+        var named = await fixture.One("done");
+        Checks.Check(await named.Revalidate(pid) == null, "A fresh control passes the check before use");
+        await named.Press(pid);
+        Checks.Check(await Eventually(() => fixture.Clicks == 1), "A button is pressed through Invoke without the pointer");
+
+        var remember = await fixture.One("Remember");
+        var state = new Workspace(pid, "Airglide", "Airglide", new[] { new WindowState(pid, fixture.Handle, remember.WindowFrame) });
+        var before = await ControlObservation.Capture(remember, state);
+        Checks.Check(remember.PreferredAction == ScopedActionKind.Toggle && before == await ControlObservation.Capture(remember, state),
+            "An untouched control observes the same twice");
+        await remember.Press(pid);
+        Checks.Check(await Eventually(() => fixture.Remember.IsChecked == true)
+            && before != await ControlObservation.Capture(remember, state),
+            "A check box is toggled through its pattern and the observation changes");
+
+        var first = await fixture.Scan("the first one");
+        var last = await fixture.Scan("last");
+        Checks.Check(first.Count == 1 && first[0].Name == "Alex Rivera" && first[0].OrderIndex == 0
+            && last.Count == 1 && last[0].Name == "Casey Patel",
+            "The first one and the last resolve against the visible list");
+        await first[0].Press(pid);
+        Checks.Check(await Eventually(() => fixture.Contacts.SelectedIndex == 0), "A list item is selected through its pattern");
+        Checks.Check((await fixture.Scan("Dismiss")).Count == 0 && (await fixture.Scan("Don")).Count == 0,
+            "A missing or partial label finds nothing");
+    }
+
+    [Check]
+    static async Task MovedWindowMakesAControlStale()
+    {
+        using var fixture = new Fixture();
+        await fixture.Show();
+        var done = await fixture.One("Done");
+        var before = await NativeControl.CaptureSnapshot(fixture.Display, pid, fixture.Handle, open);
+        var node = before.Snapshot.Controls.Single(control => control.Name == "Done");
+        fixture.Window.Left += 90;
+        fixture.Window.Top += 40;
+        await Task.Delay(300);
+        var stale = await done.Revalidate(pid);
+        Checks.Check(stale is StaleTargetReason.WindowMoved { Delta.Dx: > 2, Delta.Dy: > 2 }, "A moved window makes the earlier control stale");
+        string refusal = await Refusal(() => done.Press(pid));
+        await Task.Delay(150);
+        Checks.Check(refusal == "The target window moved or resized. Please try again." && fixture.Clicks == 0,
+            "A stale control is not pressed");
+        var after = await NativeControl.CaptureSnapshot(fixture.Display, pid, fixture.Handle, open);
+        Checks.Check(ControlGrounder.Revalidate(node, before.Snapshot, after.Snapshot, open) is StaleTargetReason.WindowMoved
+            && ControlGrounder.Reground(node, after.Snapshot, open) is TargetResolution.Resolved { Match.Control.Frame: var frame }
+            && frame != node.Frame && frame.Size == node.Frame.Size,
+            "The control is found again at its new place after the move");
+        var again = await fixture.Resolve("Click the Done button");
+        Checks.Check(again.Control != null, "A new scan after the move resolves the control");
+        await again.Control!.Press(pid);
+        Checks.Check(await Eventually(() => fixture.Clicks == 1), "The control found after the move is pressed once");
+    }
+
+    [Check]
+    static async Task CoveredControlIsRefused()
+    {
+        using var fixture = new Fixture();
+        await fixture.Show();
+        var done = await fixture.One("Done");
+        var cover = new Window { Title = "Cover", WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+            ShowActivated = false, ShowInTaskbar = false, Topmost = true, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = (done.Frame.MinX - 12) / fixture.Scale, Top = (done.Frame.MinY - 12) / fixture.Scale,
+            Width = (done.Frame.Width + 24) / fixture.Scale, Height = (done.Frame.Height + 24) / fixture.Scale };
+        cover.Show();
+        try
+        {
+            await Task.Delay(300);
+            Checks.Check((await fixture.Scan("Done")).Count == 0 && (await fixture.Scan()).All(control => control.Name != "Done"),
+                "A control under another window is not offered");
+            Checks.Check(await done.Revalidate(pid) is StaleTargetReason.Occluded, "Covering a control makes it stale");
+            string refusal = await Refusal(() => done.Press(pid));
+            await Task.Delay(150);
+            Checks.Check(refusal == "The control or focused window changed. Please try again." && fixture.Clicks == 0,
+                "A covered control is not pressed");
+            var resolved = await fixture.Resolve("Click Done");
+            Checks.Check(resolved.Resolution is TargetResolution.Occluded { Candidates.Count: 1 } && resolved.Control == null,
+                "A request for a covered control says what is in the way");
+        }
+        finally { cover.Close(); }
+        await Task.Delay(250);
+        Checks.Check((await fixture.Scan("Done")).Count == 1, "The control is offered again once it is uncovered");
+    }
+
+    [Check]
+    static async Task DuplicateLabelsAndNestedCopiesAreToldApart()
+    {
+        using var fixture = new Fixture();
+        await fixture.Show();
+        Checks.Check((await fixture.Scan("Save")).Count == 2, "Two controls with one label are both reported");
+        var ambiguous = await fixture.Resolve("Click Save");
+        Checks.Check(ambiguous.Resolution is TargetResolution.Ambiguous { Reason: AmbiguityReason.MultipleMatchingLabels { Label: "Save", Count: 2 } }
+            && ambiguous.Control == null, "A duplicate label asks which one instead of guessing");
+        var top = await fixture.Resolve("Click the top Save button");
+        var bottom = await fixture.Resolve("Click the bottom Save button");
+        Checks.Check(top.Control != null && bottom.Control != null && top.Control.Frame.MinY < bottom.Control.Frame.MinY,
+            "Top and bottom pick between the duplicates");
+
+        var live = await fixture.One("Subscribe");
+        var located = await fixture.Resolve("Where is the Subscribe button?");
+        var region = located.Snapshot.NestedMediaRegions.FirstOrDefault(item => item.Id == "stream-preview");
+        Checks.Check(region != null && !region.Frame.Contains(new CGPoint(live.Frame.MidX, live.Frame.MidY))
+            && located.Resolution is TargetResolution.Resolved { ExcludedNestedCopies.Count: 1 }
+            && located.Control != null && located.Control.Frame == live.Frame,
+            "The live control is chosen over its copy inside a shared-screen preview");
+        var capture = await NativeControl.CaptureSnapshot(fixture.Display, pid, fixture.Handle, open);
+        var copy = capture.Controls.Single(control => control.Surface is ControlSurface.NestedCopy);
+        string refusal = await Refusal(() => copy.Press(pid));
+        Checks.Check(copy.Name == "Subscribe" && refusal == "Refused to click a control inside a nested video or screen-share preview.",
+            "The copy inside the preview is never pressed");
+        try { NativeControl.Target(new Step("click", Control: capture.Controls.IndexOf(copy) + 1), capture.Controls, fixture.Display); throw new Exception("Nested copy accepted"); }
+        catch (UserIssue) { Checks.Check(true, "A control number that names the copy is refused"); }
+        string context = ControlGrounder.FormatContext(capture.Snapshot, RecursiveShareAnalyzer.Analyze(capture.Snapshot, open));
+        Checks.Check(context.Contains("Nested video/screen-share regions (do not click copies inside these):\n- videoPlayer (stream-preview) [")
+            && context.Split('\n').Count(line => line.Contains("\"Subscribe\"")) == 1 && context.Contains("[Invoke]"),
+            "Model context lists the live control once and warns about the preview region");
+    }
+
+    [Check]
+    static async Task AirglideWindowsAreLeftOut()
+    {
+        using var fixture = new Fixture();
+        await fixture.Show();
+        Checks.Check((await NativeControl.Scan(pid, fixture.Display, null, fixture.Handle)).Count == 0
+            && (await NativeControl.Scan(pid, fixture.Display, "Done")).Count == 0,
+            "Airglide's own windows are never scanned for controls");
+        var capture = await NativeControl.CaptureSnapshot(fixture.Display, pid, fixture.Handle);
+        Checks.Check(capture.Controls.Count == 0 && capture.Snapshot.Controls.Count == 0
+            && capture.Snapshot.ExcludedOverlayWindows.Any(window => window.WindowID == fixture.Handle)
+            && capture.Snapshot.VisibleWindows.All(window => window.Pid != pid),
+            "Airglide's own windows are listed as overlays, not as targets");
+        var resolved = await NativeControl.Resolve("Click Done", fixture.Display, pid, fixture.Handle);
+        Checks.Check(resolved.Resolution is TargetResolution.NotFound && resolved.Control == null
+            && NativeControl.Front().Pid != pid,
+            "A request never resolves to one of Airglide's own controls");
+        string refusal = "";
+        try { NativeControl.VerifyHit(new CGPoint(fixture.Display.MinX + 10, fixture.Display.MinY + 10), pid); }
+        catch (UserIssue issue) { refusal = issue.Message; }
+        Checks.Check(refusal == "Cannot target Airglide’s own overlay.", "A pointer check on Airglide itself is refused");
+        Checks.Check(NativeControl.IsTrusted(pid) && NativeControl.ResolveDisplayID(fixture.Display) != 0
+            && NativeControl.CurrentWindowDescriptors().Any(window => window.WindowID == fixture.Handle && window.Layer == 0),
+            "The window list and the display come from the live desktop");
+    }
+}
+#endif

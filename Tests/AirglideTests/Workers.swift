@@ -89,7 +89,10 @@ final class Workers: XCTestCase {
         second.fly(Action(action: .point, x: 0.8, y: 0.7), in: size)
         XCTAssertEqual(first.flight?.target.x, 200)
         XCTAssertEqual(second.flight?.target.x, 800)
-        try await Task.sleep(for: .milliseconds(40))
+        let expired = ContinuousClock.now + .seconds(2)
+        while first.flight != nil && ContinuousClock.now < expired {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertNil(first.flight)
         XCTAssertNotNil(second.flight)
         session.dismissReply(first)

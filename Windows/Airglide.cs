@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using System.Windows.Interop;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace Airglide;
 
@@ -113,7 +114,7 @@ sealed partial class Bar : Window, IDisposable
 
     public Bar(Preferences prefs, Profile? launch = null) : this(null,null,prefs,launch) { }
 
-    Bar(Bar? source, Airglide.Worker? forked, Preferences prefs, Profile? launch = null)
+    Bar(Bar? source, Airglide.Worker? forked, Preferences prefs, Profile? launch = null, bool reserve = false)
     {
         this.prefs = prefs;
         primary = source?.primary ?? this;
@@ -218,8 +219,11 @@ sealed partial class Bar : Window, IDisposable
             }
             Desktop.Exclude(handle);
         };
-        agents.Add(this);
-        assistant.Changed += Redraw;
+        if (!reserve)
+        {
+            agents.Add(this);
+            assistant.Changed += Redraw;
+        }
         if (source != null)
         {
             Closed += (_,_) =>
@@ -326,6 +330,7 @@ sealed partial class Bar : Window, IDisposable
         if (this == primary) session.Display = SystemDisplays.Display(Forms.Screen.FromRectangle(desktop.Screen));
         ArrangeAgents();
         Show();
+        if (this == primary) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,Reserve);
         Refresh();
         Activate();
         if (expand)
@@ -472,7 +477,7 @@ sealed partial class Bar : Window, IDisposable
         var added = new List<Bar>();
         foreach (var next in live.Skip(1))
             if (!agents.Exists(agent => agent.assistant == next))
-                added.Add(new Bar(agents.Find(agent => agent.assistant == session.Selected) ?? this,next,prefs));
+                added.Add(Clone(agents.Find(agent => agent.assistant == session.Selected) ?? this,next));
         if (added.Count == 0 && !changed) return;
         ArrangeAgents();
         foreach (var clone in added)
@@ -480,6 +485,36 @@ sealed partial class Bar : Window, IDisposable
             clone.Show();
             clone.Appear();
         }
+    }
+
+    // One bar is built ahead, while the interface is idle, so a second assistant appears without
+    // building a window then.
+    Bar? spare;
+
+    void Reserve()
+    {
+        if (spare != null || released || !IsVisible) return;
+        spare = new Bar(this,session.Current,prefs,reserve: true);
+        new WindowInteropHelper(spare).EnsureHandle();
+        if (spare.Content is FrameworkElement content)
+        {
+            content.Measure(new Size(410,double.PositiveInfinity));
+            content.Arrange(new Rect(content.DesiredSize));
+        }
+    }
+
+    Bar Clone(Bar source, Airglide.Worker next)
+    {
+        var clone = spare;
+        spare = null;
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,Reserve);
+        if (clone == null) return new Bar(source,next,prefs);
+        clone.desktop.Screen = source.desktop.Screen;
+        clone.assistant = next;
+        agents.Add(clone);
+        next.Changed += clone.Redraw;
+        clone.Redraw();
+        return clone;
     }
 
     void Bind(Airglide.Worker next)
@@ -530,6 +565,12 @@ sealed partial class Bar : Window, IDisposable
     public void Dispose()
     {
         if (this != primary) { Close(); return; }
+        if (spare != null)
+        {
+            spare.released = true;
+            spare.Close();
+            spare = null;
+        }
         ResetSession();
         UnwatchApps();
         rules?.Close();

@@ -43,6 +43,11 @@ sealed class FakeDesktop : ISessionDesktop
     public SessionWork? OpenApp(string prompt) => prompt.StartsWith("open ") ? Work("open") : null;
     public SessionWork? Edit(string prompt) => prompt.StartsWith("zoom") ? Work("edit " + prompt, "Editing") : null;
     public SessionWork Run(Profile profile, string prompt, Reply? last) => Work("run " + prompt + " after " + last?.Text);
+    public int FrontProcess = 42;
+    public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null) =>
+        new(FrontProcess, Front, 7, controlName, controlFrame);
+    public ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic) =>
+        new(prompt, profile?.Kind ?? ReviewPolicy.Demo, Front, Front, TargetFingerprint: target, AutomaticActionsEnabled: automatic);
     public bool SetFullScreen(bool enabled)
     {
         if (FullScreen == enabled) return false;

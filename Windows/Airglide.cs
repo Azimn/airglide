@@ -76,8 +76,6 @@ sealed partial class Bar : Window, IDisposable
     readonly Desktop desktop;
     readonly Bar primary;
     readonly List<Bar> agents;
-    readonly TextBlock reviewLabel = new() { FontWeight = FontWeights.SemiBold, FontSize = 14, TextWrapping = TextWrapping.Wrap,
-        Margin = new(7,0,6,0), VerticalAlignment = VerticalAlignment.Center };
     readonly Border review;
     Profile? profile => session.Settings;
     object? mic => session.Listening && session.Current == assistant ? session : null;
@@ -160,11 +158,8 @@ sealed partial class Bar : Window, IDisposable
         root.Children.Add(header);
         root.Children.Add(status);
         root.Children.Add(answer);
-        var allow = Btn("Allow once",session.Approve,"Allow this once");
-        AutomationProperties.SetName(allow,"Allow once");
-        review = Pill(Row(reviewLabel,allow,Glyph("\uE71A",session.DenyReview,"Stop")));
-        review.Margin = new(0,4,0,0);
-        review.Visibility = Visibility.Collapsed;
+        // Every bar can show the one open review. Only the bar of the worker that asked does.
+        review = new Border { Child = new ReviewPanel(session.ReviewGate), Visibility = Visibility.Collapsed };
         root.Children.Add(review);
         root.Children.Add(desktop.Approval);
         PreviewKeyDown += (_,e) =>
@@ -429,7 +424,6 @@ sealed partial class Bar : Window, IDisposable
             syncing = false;
         }
         bool asking = session.PendingWorker == assistant && session.Pending != null;
-        if (asking) reviewLabel.Text = session.Pending!.Message;
         review.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
         Refresh();
     }

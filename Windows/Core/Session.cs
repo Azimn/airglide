@@ -37,6 +37,10 @@ interface ISessionDesktop
     SessionWork Run(Profile profile, string prompt, Reply? last);
     /// Returns false when the front window was already in that state.
     bool SetFullScreen(bool enabled);
+    /// The window in front, and a control in it, as an approval is given for them.
+    TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null);
+    /// The front app and what Airglide may do, for the review policy.
+    ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic);
 }
 
 /// Listening and spoken replies.
@@ -107,8 +111,9 @@ sealed class Session
     readonly Dictionary<Guid, Rule> sourceRules = new();
     DateTimeOffset nextAppTrigger = DateTimeOffset.MinValue;
     CancellationTokenSource? mic, narration;
-    bool humanControl;
-    TaskCompletionSource<bool>? review;
+    readonly HumanTakeoverMonitor takeover = new();
+    readonly ReviewGate reviewGate = new();
+    public ReviewGate ReviewGate => reviewGate;
 
     /// Raised after anything the bars show has changed.
     public event Action? Changed;
@@ -191,7 +196,7 @@ sealed class Session
         else if (action == NativeRuleAction.Dismiss) DismissReply(Current);
         else
         {
-            if (inputLane.Occupied || humanControl) { Status = "Desktop busy · try again"; return; }
+            if (inputLane.Occupied || takeover.ExplicitHumanControl) { Status = "Desktop busy · try again"; return; }
             try
             {
                 bool enter = action == NativeRuleAction.Enter;
@@ -262,43 +267,65 @@ sealed class Session
         if (PendingWorker is { } worker) CancelTask(worker);
     }
 
-    // All requests hold the input lane until the decision.
-    async Task Confirm(Step step, Worker worker, CancellationToken token)
+    // All requests hold the input lane until the decision and the target recheck.
+    async Task Confirm(Step step, Worker worker, CancellationToken token, string? controlName = null,
+        CGRect? controlFrame = null, bool required = false)
     {
         token.ThrowIfCancellationRequested();
-        if (humanControl) throw new UserIssue("You have control. Say “go ahead and take control” to resume.");
-        worker.SetStatus(WorkerStatus.WaitingForApproval, "Needs approval");
-        // The answer is delivered after the caller returns, so a cancellation that
-        // comes with it is seen first.
-        var decision = review = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        PendingWorker = worker;
-        Pending = step;
-        Publish();
-        bool approved;
-        try { approved = await decision.Task.WaitAsync(token); }
-        finally
+        if (takeover.ExplicitHumanControl)
+            throw new UserIssue("You have control. Say “go ahead and take control” to resume.");
+        bool automatic = !required && UserDefaults.Standard.Bool(AccessSetup.AutomaticKey);
+        TargetFingerprint Target() => Desktop.Fingerprint(controlName, controlFrame);
+        ReviewRequest request;
+        if (step.Input)
         {
-            if (review == decision)
+            var context = Desktop.ReviewContext(worker.Title, Settings, Target(), automatic);
+            switch (ReviewPolicy.Evaluate(step, controlName, context))
             {
-                review = null;
-                PendingWorker = null;
-                Pending = null;
-                Publish();
+                case ReviewDecision.Allow: return;
+                case ReviewDecision.MissingConsent missing: throw new UserIssue(missing.Message);
+                case ReviewDecision.Block block: throw new UserIssue(block.Message);
+                case ReviewDecision.RequireReview needed: request = needed.Request; break;
+                default: throw new UserIssue("Review dismissed.");
             }
         }
+        else
+        {
+            if (automatic) return;
+            string label = ReviewPolicy.Label(step);
+            request = new ReviewRequest(ConsequenceCategory.SystemOrExportEffect, "Review action", label, label,
+                DataBoundaryNotice.ActionableReview(provider: Settings?.Kind ?? ReviewPolicy.Demo),
+                TargetFingerprint: Target());
+        }
+        worker.SetStatus(WorkerStatus.WaitingForApproval, "Needs approval");
+        PendingWorker = worker;
+        Pending = new Step("done", request.ActionLabel, step.X, step.Y);
+        Publish();
+        ApprovalResolution resolution;
+        try { resolution = await reviewGate.RequestApproval(request, worker.Id, token); }
+        finally
+        {
+            if (PendingWorker == worker)
+            {
+                PendingWorker = null;
+                Pending = null;
+            }
+            Publish();
+        }
         token.ThrowIfCancellationRequested();
-        if (!approved) throw new UserIssue("Review dismissed.");
+        if (resolution is not ApprovalResolution.Approved approved) throw new UserIssue("Review dismissed.");
+        reviewGate.Consume(approved.Ticket, Target());
         worker.SetStatus(WorkerStatus.Running, "Approved once");
-        humanControl = false;
+        takeover.ResumeAssistantControl();
     }
 
     void ResolveApproval(bool accepted)
     {
-        var decision = review;
-        review = null;
+        if (reviewGate.ActiveRequest is { } request)
+            reviewGate.Resolve(request.Id, accepted ? new ReviewResolutionInput.ExplicitApprove(ApprovalSource.ButtonClick)
+                : new ReviewResolutionInput.Cancel());
         Pending = null;
         PendingWorker = null;
-        decision?.TrySetResult(accepted);
         Publish();
     }
 
@@ -414,7 +441,7 @@ sealed class Session
         if (text is "stop" or "disconnect" or "emergency stop") { Stop(); return true; }
         if (text == "go ahead and take control")
         {
-            humanControl = false;
+            takeover.ResumeAssistantControl();
             Status = "Ready for your next request";
             return true;
         }
@@ -436,7 +463,7 @@ sealed class Session
                 break;
             case Interruption.EmergencyStop: Stop(); break;
             case Interruption.Pause or Interruption.HandBack or Interruption.StopAll:
-                if (interruption is Interruption.HandBack) humanControl = true;
+                if (interruption is Interruption.HandBack) takeover.MarkHumanControl();
                 SilenceReply();
                 foreach (var worker in Workers.Where(worker => worker.Running).ToArray()) CancelTask(worker);
                 Status = "Stopped desktop work. Send a new request to continue.";
@@ -644,9 +671,9 @@ sealed class Session
     Task<Result> PerformTool(ConversationTool tool, Worker worker, CancellationToken token) =>
         inputLane.Run(worker.Id, async () =>
         {
-            if (humanControl) throw new UserIssue("You have control.");
+            if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
             if (tool.Review is { } label)
-                await Confirm(new("done", label + " · " + worker.Title), worker, token);
+                await Confirm(new("done", label + " · " + worker.Title), worker, token, required: true);
             return tool.Perform(worker.Title, worker);
         }, token);
 

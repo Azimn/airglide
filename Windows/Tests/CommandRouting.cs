@@ -52,6 +52,26 @@ public class CommandRouting
     });
 
     [Fact]
+    public void TestApprovalIsSpentOnTheTargetItWasGivenFor() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        session.Submit("Can you hear me?");
+        session.Submit("Show my task history");
+        for (int i = 0; i < 100 && session.Pending == null; i++) await Task.Delay(10);
+        var waiting = session.PendingWorker!;
+        Assert.Equal(waiting.Id, session.ReviewGate.ActiveWorkerID);
+        Assert.Equal(session.Pending!.Message, session.ReviewGate.ActiveRequest?.ActionLabel);
+        desktop.FrontProcess = 43;
+        session.Approve();
+        await waiting.Finished();
+        Assert.Null(waiting.Result);
+        Assert.NotNull(waiting.Error);
+        Assert.Equal(WorkerStatus.Failed, waiting.Status);
+        Assert.Null(session.Pending);
+        session.Stop();
+    });
+
+    [Fact]
     public void TestIndependentRequestsDoNotInheritConversation() => MainActor.Run(() =>
     {
         var (session, _, _) = Sessions.Make();

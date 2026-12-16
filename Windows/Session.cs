@@ -62,6 +62,42 @@ partial class Bar
 
         public bool SetFullScreen(bool enabled) => Desktop.SetFullScreen(enabled);
 
+        static PermissionsCoordinator? permissions;
+
+        public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null)
+        {
+            var state = new Workspace(Bounds);
+            return new(state.Front,state.FrontBundle,state.Windows.FirstOrDefault(window => window.Pid == state.Front)?.Id,
+                controlName,controlFrame);
+        }
+
+        public ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic)
+        {
+            permissions ??= new PermissionsCoordinator();
+            permissions.Refresh();
+            var state = new Workspace(Bounds);
+            return new ReviewContext(
+                Prompt: prompt,
+                Provider: profile == null || ReferenceEquals(profile,Profile.Offline) ? ReviewPolicy.Demo : profile.Kind,
+                AppName: state.FrontName,
+                BundleIdentifier: state.FrontBundle,
+                WindowTitle: state.Windows.FirstOrDefault(window => window.Pid == state.Front)?.Title,
+                TargetFingerprint: target,
+                AutomaticActionsEnabled: automatic,
+                HasAccessibility: permissions.Snapshot.CanControlDesktop,
+                HasScreenRecording: permissions.Snapshot.CanCaptureScreen,
+                AllowActionsSetting: profile?.Control == true);
+        }
+
+        CGRect Bounds
+        {
+            get
+            {
+                var screen = primary.desktop.Screen;
+                return new(screen.X,screen.Y,screen.Width,screen.Height);
+            }
+        }
+
         [DllImport("user32")] static extern nint GetForegroundWindow();
         [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
         static string? Front()

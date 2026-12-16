@@ -197,7 +197,7 @@ static class VisualChecks
         List<Window> Views() => Application.Current.Windows.Cast<Window>().Where(w => Equals(w.Tag, Tools.Content)).ToList();
         try
         {
-            var first = await tools.Perform(Tools.Direct("Make a bar chart with May 32, June 45")!, desktop, default);
+            var first = await tools.Perform(new Step("bar", Labels: new[] { "May", "June" }, Values: new[] { 32d, 45d }), desktop, default);
             await Task.Delay(150);
             var views = Views();
             Checks.Check(views.Count == 1 && first.Message == "Opened Overview in Airglide" && tools.LastChart?.Action == "bar",
@@ -309,7 +309,7 @@ static class VisualChecks
     static async Task CalculatorShowsTheEnteredCalculation()
     {
         var desktop = new Desktop { Screen = Forms.Screen.PrimaryScreen!.Bounds };
-        Checks.Check(Calculator.Evaluate("12 + 30 * 2") == "12+30*2 = 72" && Tools.Direct("calculate 84 × 36")?.Text == "84*36",
+        Checks.Check(Calculator.Evaluate("12 + 30 * 2") == "12+30*2 = 72" && Tools.Direct("calculate 84 * 36")?.Text == "84*36",
             "Calculations follow precedence before anything is pressed");
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var began = DateTime.Now.AddSeconds(-1);

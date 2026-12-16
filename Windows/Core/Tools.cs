@@ -43,11 +43,14 @@ partial class Tools
         return directory;
     }
 
+    /// The few requests that run without a model, as on the Mac: a note with its words, files in
+    /// File Explorer, a chart type change, and plain arithmetic. Everything else goes to the model.
     public static Step? Direct(string words)
     {
-        var note = Regex.Match(words, @"(?i)^(?:please )?write a note (?:saying|that says) +");
+        var note = Regex.Match(words, @"(?i)^(?:please )?write a note (?:saying|that says) +", RegexOptions.CultureInvariant);
         if (note.Success) return new("document", Title: "Notes", Text: words[note.Length..]);
-        switch (words.ToLowerInvariant().Trim('.', '!', '?', ' '))
+        string request = words.ToLowerInvariant().Trim('.', '!', '?', ' ');
+        switch (request)
         {
             case "show my files": case "show the files": case "show in explorer": case "show in file explorer":
             case "show my files in explorer": case "show my files in file explorer":
@@ -57,27 +60,8 @@ partial class Tools
             case "make it a bar chart": case "change it to a bar chart":
                 return new("bar");
         }
-
-        string clean = Regex.Replace(words.Trim().TrimEnd('.', '!', '?'), @"^(?i:(?:please |can you |could you )+)", "");
-        string s = clean.ToLowerInvariant();
-        if (Regex.IsMatch(s, @"^(show (my |the )?files( in (file )?explorer)?|show in explorer|open (file )?explorer)$")) return new("reveal");
-        var document = Regex.Match(clean, @"(?i)^(?:create (?:a )?(?:note|document)|write (?:a )?(?:note|document)|write in notepad)[: ]+(.+)$");
-        if (document.Success) return new("document", Text: document.Groups[1].Value);
-        if (s is "summarize the chart" or "write a summary in notepad" or "write a summary of the chart")
-            return new("summary");
-        string expression = Regex.Replace(s, @"^(calculate|what is|what's) ", "")
-            .Replace("times", "*").Replace("multiplied by", "*").Replace("×", "*").Replace("x", "*")
-            .Replace("divided by", "/").Replace("÷", "/").Replace("plus", "+").Replace("minus", "-").Replace("−", "-").Replace(" ", "");
-        if (IsExpression(expression)) return new("calculate", Text: expression);
-        var match = Regex.Match(clean, @"(?i)^(?:(?:draw|make|create|show|change|turn) (?:it )?(?:to |into )?(?:a )?)?(bar|donut|doughnut|pie) chart(?: (?:of |for |with )?(.+))?$");
-        if (!match.Success) return null;
-        string kind = match.Groups[1].Value.Equals("bar", StringComparison.OrdinalIgnoreCase) ? "bar" : "donut";
-        string data = match.Groups[2].Value;
-        if (data == "") return new(kind);
-        var pairs = Regex.Matches(data, @"([\p{L}][\p{L} _-]*?)\s*[:=]?\s+(\d+(?:\.\d+)?)");
-        if (pairs.Count < 2) return null;
-        return new(kind, Labels: pairs.Select(m => Regex.Replace(m.Groups[1].Value, @"^and ", "")).ToArray(),
-            Values: pairs.Select(m => double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)).ToArray());
+        string expression = (request.StartsWith("calculate ", StringComparison.Ordinal) ? request[10..] : request).Replace(" ", "");
+        return IsExpression(expression) ? new("calculate", Text: expression) : null;
     }
 
     static bool IsExpression(string expression) =>
@@ -91,7 +75,8 @@ partial class Tools
         return expression;
     }
 
-    public static decimal Calculate(string expression) => Calculator.Value(Expression(expression));
+    /// The value of whole-number arithmetic, as the Mac prints it.
+    public static string Calculate(string expression) => Calculator.Format(Calculator.Value(Expression(expression)));
 
     /// Fills in whatever a chart request leaves out from the chart before it.
     public static Step Data(Step step, Step? prior)

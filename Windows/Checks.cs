@@ -102,11 +102,11 @@ static class Checks
         var style=new ReplyStyle().Apply(ReplyStyle.Edit("can you actually write that in red")!).Apply(ReplyStyle.Edit("can you make it way bigger")!);
         Check(style.Color=="#FF334F" && style.Scale==3,"Red survives enlargement");
         Check(ReplyStyle.Edit("don't make it bigger")==null && ReplyStyle.Edit("make the chart bigger")==null,"Conservative styling");
-        var chart=Tools.Data(Tools.Direct("Make a bar chart with May 32, June 45")!,null);
+        var chart=Tools.Data(new Step("bar",Labels:new[]{"May","June"},Values:new[]{32d,45d}),null);
         var donut=Tools.Data(Tools.Direct("Make it a donut chart")!,chart);
         Check(donut.Values![1]==45 && Tools.Render(chart).PixelWidth==1200 && Tools.Render(donut).PixelHeight==700,"Bar + donut rendering and revision");
         Reject(()=>Tools.Data(new("bar",Values:new[]{-2d,7d},Labels:new[]{"A","B"}),null),"Negative chart values");
-        Check(Tools.Calculate("4+5*6")==34,"Calculator precedence");
+        Check(Tools.Calculate("4+5*6")=="34","Calculator precedence");
         Reject(()=>Tools.Calculate("1+2=3"),"Non-arithmetic syntax");
         var movie=new Movie().Apply(Edit.Parse("Zoom in a little.")!,11).Apply(Edit.Parse("Go ten more.")!,11);
         Check(movie.Zoom==125 && Edit.Parse("Don't raise the volume by two.")==null,"Relative movie edit and negation");

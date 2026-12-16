@@ -498,6 +498,31 @@ static class SessionDesktopChecks
         }
     }
 
+    // Every element whose name mentions a tab, read straight from UI Automation with no filter.
+    static string RawTabs(nint window)
+    {
+        var found = new List<string>();
+        int read = 0;
+        try
+        {
+            var walker = System.Windows.Automation.TreeWalker.ControlViewWalker;
+            var queue = new Queue<System.Windows.Automation.AutomationElement>();
+            queue.Enqueue(System.Windows.Automation.AutomationElement.FromHandle(window));
+            while (queue.Count > 0 && read < 3000)
+            {
+                var node = queue.Dequeue();
+                read++;
+                var info = node.Current;
+                if (info.Name.Contains("tab",StringComparison.OrdinalIgnoreCase) && found.Count < 12)
+                    found.Add($"{info.ControlType.ProgrammaticName} '{info.Name}' {info.BoundingRectangle} off={info.IsOffscreen} pid={info.ProcessId}");
+                for (var child = walker.GetFirstChild(node); child != null; child = walker.GetNextSibling(child))
+                    queue.Enqueue(child);
+            }
+        }
+        catch (Exception e) { found.Add(e.GetType().Name + ": " + e.Message); }
+        return $"{read} read: " + string.Join("; ",found);
+    }
+
     [Check]
     static async Task EdgesNewTabButtonIsPressedOnce()
     {
@@ -550,6 +575,7 @@ static class SessionDesktopChecks
                 seen += " · later " + Seen(await NativeControl.Scan(app.Id,bar.Display.DisplayBounds,null,window));
                 var snapshot = await NativeControl.CaptureSnapshot(bar.Display.DisplayBounds,app.Id,window);
                 seen += " · snapshot " + Seen(snapshot.Controls);
+                seen += " · raw " + RawTabs(window);
             }
             Checks.Check(session.Pending != null,
                 "The New tab button in Microsoft Edge is one control to press (" + session.Status + " · " + seen + ")");

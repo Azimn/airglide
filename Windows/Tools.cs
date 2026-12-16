@@ -24,10 +24,11 @@ partial class Tools
 
     public async Task<Result> OnSide(string prompt, string lastReply, Profile? profile, SideDesk side, Desktop desktop, CancellationToken token)
     {
-        if (Regex.IsMatch(prompt, @"(?i)^(open|show|move) (that|it)$", RegexOptions.CultureInvariant)) return new(ShowLast(side, lastReply));
-        var step = SideDesk.Note(prompt, LastOutput) ?? Direct(prompt);
+        if (DisplayRequest.IsTransferCommand(prompt.ToLowerInvariant().Trim('.', '!', '?', ' ')))
+            return new(ShowLast(side, lastReply));
+        var step = DisplayRequest.Note(prompt, LastOutput) ?? Direct(prompt);
         if (step == null && profile?.Kind == Profile.Tools)
-            step = await Provider.Next(profile, Instructions + "\nLast output: " + Context + "\nUser: " + prompt, "", token);
+            step = await (await Provider.Load(profile, token)).Plan(prompt, Context, token);
         token.ThrowIfCancellationRequested();
         if (step == null) throw new UserIssue("Try “write a note saying Hello on the other screen” or select Windows tools.");
         return await Perform(step, desktop, token, side);

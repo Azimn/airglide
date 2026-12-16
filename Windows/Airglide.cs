@@ -35,7 +35,8 @@ class Program
             if (!preview && launch == null && AccessSetup.NeedsSetup())
             {
                 new WindowInteropHelper(bar).EnsureHandle();
-                bar.Permissions();
+                // The bar appears once setup closes, whichever way it is closed.
+                bar.Permissions().Closed += (_,_) => bar.Open(expand:false);
             }
             else
             {
@@ -310,7 +311,7 @@ sealed partial class Bar : Window, IDisposable
     }
 
     /// Opens access setup, then the model page when nothing is set up yet.
-    public void Permissions() => AccessSetup.Present(prefs,session.LaunchSettings,() => Configure());
+    public AccessSetup Permissions() => AccessSetup.Present(prefs,session.LaunchSettings,() => Configure());
 
     // A display that moved or went away takes the bars on it and the other-screen panels with it.
     void ScreenChanged()

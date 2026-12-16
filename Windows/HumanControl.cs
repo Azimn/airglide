@@ -118,7 +118,11 @@ static class HumanInput
                 };
                 bool own = Own(Marshal.ReadIntPtr(data, 24));
                 if (kind is { } seen)
-                    Report(new HumanInputObservation(seen, new CGPoint(Marshal.ReadInt32(data, 0), Marshal.ReadInt32(data, 4)), own));
+                {
+                    var at = new Spot { X = Marshal.ReadInt32(data, 0), Y = Marshal.ReadInt32(data, 4) };
+                    bool toAirglide = !own && seen != HumanInputKind.PointerMove && Ours(WindowFromPoint(at));
+                    Report(new HumanInputObservation(seen, new CGPoint(at.X, at.Y), own), toAirglide);
+                }
             }
             catch { }
         }
@@ -132,7 +136,8 @@ static class HumanInput
             try
             {
                 bool own = Own(Marshal.ReadIntPtr(data, 16));
-                Report(new HumanInputObservation(HumanInputKind.Key, GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : CGPoint.Zero, own));
+                Report(new HumanInputObservation(HumanInputKind.Key, GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : CGPoint.Zero, own),
+                    !own && Ours(GetForegroundWindow()));
             }
             catch { }
         }
@@ -141,13 +146,22 @@ static class HumanInput
 
     static bool Own(nint extra) => unchecked((uint)(nuint)extra) == OwnInputTag;
 
-    internal static void Report(HumanInputObservation observation)
+    static bool Ours(nint window)
+    {
+        GetWindowThreadProcessId(window, out int process);
+        return window != 0 && process == Environment.ProcessId;
+    }
+
+    // A press given to Airglide itself, such as approving a step or typing a request, is the person
+    // working with Airglide. It is still reported, but it is not the person taking the desktop back.
+    internal static void Report(HumanInputObservation observation, bool toAirglide = false)
     {
         if (observation.Own) Interlocked.Increment(ref ownEvents);
         else
         {
             Interlocked.Increment(ref humanEvents);
-            if (observation.Kind != HumanInputKind.PointerMove) Interlocked.Exchange(ref lastHardwareTicks, clock.ElapsedTicks);
+            if (observation.Kind != HumanInputKind.PointerMove && !toAirglide)
+                Interlocked.Exchange(ref lastHardwareTicks, clock.ElapsedTicks);
         }
         Observed?.Invoke(observation);
     }
@@ -228,6 +242,9 @@ static class HumanInput
     [DllImport("user32")] static extern bool PostThreadMessageW(uint thread, uint message, nint w, nint l);
     [DllImport("user32")] static extern bool GetCursorPos(out Spot point);
     [DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput info);
+    [DllImport("user32")] static extern nint WindowFromPoint(Spot point);
+    [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("kernel32")] static extern uint GetCurrentThreadId();
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern nint GetModuleHandleW(string? name);
 

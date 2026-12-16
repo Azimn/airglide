@@ -35,7 +35,7 @@ struct MacCommand: Codable {
             return MacCommand(action: .document, title: "Notes", text: String(words[prefix.upperBound...]))
         }
         let request = words.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!? "))
-        switch request {
+        switch CommandPhrase.normalized(words) {
         case "show my files", "show the files", "show in finder", "show my files in finder":
             return MacCommand(action: .reveal)
         case "make it a donut chart", "change it to a donut chart", "make it a pie chart":
@@ -72,6 +72,8 @@ final class MacTools {
     private(set) var lastChartDraft: DraftTransfer?
     private(set) var lastOutput: MacCommand?
     private var lastImage: NSImage?
+    /// The newest file of this task: a chart or document saved here, or a file another tool saved.
+    private(set) var lastSavedFile: URL?
 
     func fork() -> MacTools {
         let copy = MacTools()
@@ -81,7 +83,13 @@ final class MacTools {
         copy.chartFile = chartFile
         copy.lastOutput = lastOutput
         copy.lastImage = lastImage
+        copy.lastSavedFile = lastSavedFile
         return copy
+    }
+
+    /// Keeps a file another tool saved, such as a diagram picture or a clock, so "show my files" opens its folder.
+    func recordSaved(_ url: URL) {
+        lastSavedFile = url
     }
 
     func draftChart(to recipient: String) throws -> DraftTransfer {
@@ -153,8 +161,8 @@ final class MacTools {
             return "Opened \(title) in TextEdit"
         case .reveal:
             guard side == nil else { throw UserIssue("Finder requires foreground mode.") }
-            guard let folder else { throw UserIssue("Create a chart or document first.") }
-            let app = try await open(folder, in: "com.apple.finder")
+            guard let saved = lastSavedFile else { throw UserIssue("Create a chart, document, diagram or clock first.") }
+            let app = try await open(saved.deletingLastPathComponent(), in: "com.apple.finder")
             markWindow(app, on: display, point: point)
             return "Here are your files"
         case .calculate:
@@ -194,6 +202,7 @@ final class MacTools {
         guard let folder else { throw UserIssue("Could not create export directory.") }
         let url = folder.appendingPathComponent("\(name) \(UUID().uuidString.prefix(4)).\(ext)")
         try bytes.write(to: url, options: .withoutOverwriting)
+        lastSavedFile = url
         return url
     }
 

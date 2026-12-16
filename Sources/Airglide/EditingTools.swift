@@ -14,6 +14,8 @@ final class EditingTools {
     private(set) var shortcut: ShortcutWorkflow?
     private(set) var activeDomain: EditingDomain?
     private(set) var lastShortcutOutcome: ShortcutRunOutcome?
+    /// The file the latest request saved, if it saved one.
+    private(set) var savedFile: URL?
 
     var outputDirectory: URL? {
         didSet { studio.outputDirectory = outputDirectory }
@@ -51,8 +53,21 @@ final class EditingTools {
         Self.parseIntent(input, activeDomain: activeDomain, lastMovieAdjustment: studio.state.last) != nil
     }
 
+    /// True when the words ask for a movie export with no movie to export: none is open and the words
+    /// name no movie, video or clip. Such words are no movie edit, so a misheard "export the diagram
+    /// as PNG" never reaches the movie export review.
+    func exportsWithoutMovie(_ input: String) -> Bool {
+        guard !studio.isOpen else { return false }
+        let exports = MovieEdit.parseSequence(input, last: studio.state.last).contains { edit in
+            if case .export = edit { return true }
+            return false
+        }
+        return exports && input.range(of: #"(?i)\b(?:movie|video|clip)s?\b"#, options: .regularExpression) == nil
+    }
+
     func perform(_ input: String, display: Desktop) async throws -> String {
         try Task.checkCancellation()
+        savedFile = nil
         guard let intent = Self.parseIntent(input, activeDomain: activeDomain, lastMovieAdjustment: studio.state.last) else {
             throw UserIssue("Unrecognized editing command.")
         }
@@ -68,6 +83,7 @@ final class EditingTools {
             for edit in edits {
                 try Task.checkCancellation()
                 let reply = try await studio.perform(edit, display: display, point: { _ in })
+                if case .export = edit { savedFile = studio.exported }
                 outputs.append(reply)
             }
             return outputs.joined(separator: " · ")
@@ -99,6 +115,7 @@ final class EditingTools {
             activeDomain = .shader
             let dir = try resolveOutputDirectory()
             let (shaderURL, previewURL) = try shader.save(to: dir, name: name)
+            savedFile = shaderURL
             let verified = try shader.verify()
             return "Saved \(shaderURL.lastPathComponent) and \(previewURL.lastPathComponent) · \(verified.summary)"
 
@@ -150,6 +167,7 @@ final class EditingTools {
             activeDomain = .vector
             let dir = try resolveOutputDirectory()
             let url = try vector.save(to: dir, name: name)
+            savedFile = url
             let reopened = try VectorDocument.reopenAndVerify(from: url)
             return "Saved \(url.lastPathComponent) (\(Int(reopened.width))x\(Int(reopened.height)) pt, \(reopened.objectIDs.count) objects, \(reopened.numeralCount) numerals)"
 
@@ -168,6 +186,7 @@ final class EditingTools {
             var workflow = try ShortcutWorkflow.rssReader(name: name, feedURL: url, limit: limit)
             let dir = try resolveOutputDirectory()
             let saved = try workflow.exportPlist(to: dir)
+            savedFile = saved
             let verified = try ShortcutWorkflow.verifyExportedPlist(at: saved)
             workflow.savedURL = saved
             shortcut = workflow
@@ -235,6 +254,7 @@ final class EditingTools {
             guard let doc = photo else { throw UserIssue("Open a photo to edit first.") }
             let dir = try resolveOutputDirectory()
             let url = try doc.save(to: dir, name: name)
+            savedFile = url
             let reopened = try PhotoDocument.reopenAndVerify(from: url)
             return "Saved \(url.lastPathComponent) · \(reopened.summary)"
 
@@ -423,7 +443,9 @@ final class EditingTools {
             if lower.contains("square") && (lower.contains("document") || lower.contains("make a square") || lower.contains("new square")) {
                 return .vectorNewSquare(extractFirstPositiveNumber(from: lower))
             }
-            if lower.contains("draw a clock") || lower.contains("draw an analog clock") || lower.contains("draw the clock") {
+            // Whisper often drops the article: "Draw clock", "draw analogue clock".
+            if lower.contains("draw a clock") || lower.contains("draw an analog clock") || lower.contains("draw the clock") ||
+               lower.range(of: #"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock\b"#, options: .regularExpression) != nil {
                 return .vectorDrawClock
             }
             if lower.contains("fine ticks") || lower.contains("add ticks") {
@@ -553,7 +575,7 @@ final class EditingTools {
 }
 
 /// A clock time the way speech recognizers write one. Neither Whisper nor Apple's speech recognition
-/// reliably writes the colon: "10:10", "10.10", "10 10", "1010", "10.10 p.m." and "ten ten" all count.
+/// reliably writes the colon: "10:10", "10.10", "10 10", "10/10", "1010", "10.10 p.m." and "ten ten" all count.
 /// Digits without a separator, such as "905", count only when they make a valid time.
 struct SpokenTime: Equatable {
     let hour: Int
@@ -561,7 +583,7 @@ struct SpokenTime: Equatable {
     let second: Int?
 
     private static let half = #"(?:\s*([ap])\.?\s?m\.?)?"#
-    private static let separated = #"([0-9]{1,2})[:.\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])"# + half
+    private static let separated = #"([0-9]{1,2})[:./\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])"# + half
     private static let joined = #"([0-9]{1,2})([0-9]{2})(?![0-9])"# + half
 
     /// The first time in the text: digits with or without a separator, then number words.

@@ -16,6 +16,28 @@ struct NamedClick {
     }
 }
 
+/// Speech recognizers write the "in" before an app's name as "and": "Click 7 and Calculator",
+/// "Point to File and Notes". The words after the last "and" are read as "in <app>" only when they
+/// name an app outright, so "click Save and close" still asks for two things and is no single click.
+enum SpokenControlRequest {
+    /// Reads the request against the installed, running and known apps.
+    @MainActor
+    static func reading(_ prompt: String) -> String {
+        reading(prompt, isApp: { AppTarget.isNamed($0) })
+    }
+
+    static func reading(_ prompt: String, isApp: (String) -> Bool) -> String {
+        guard let conjunction = prompt.range(of: " and ", options: [.caseInsensitive, .backwards]) else { return prompt }
+        let candidate = prompt.replacingCharacters(in: conjunction, with: " in ")
+        // "Show me Notes" opens an app, so a request read as one stays as it was said.
+        guard AppPromptParser.parse(candidate) == nil else { return prompt }
+        let app = NamedClick(candidate)?.app
+            ?? TargetQuery(candidate).flatMap { $0.intent == .locate ? $0.contextHint : nil }
+        guard let app, isApp(app) else { return prompt }
+        return candidate
+    }
+}
+
 // Immutable snapshot. The scanner hands off the AX references only after traversal ends.
 struct NativeControl: @unchecked Sendable {
     let element: AXUIElement

@@ -379,7 +379,7 @@ enum VisualIntent: Equatable, Sendable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
-        let cleaned = lower.trimmingCharacters(in: CharacterSet(charactersIn: ".!? "))
+        let cleaned = CommandPhrase.normalized(trimmed)
 
         // SD-32: Stop drawing must be checked first and strictly scoped.
         if cleaned == "stop drawing" ||
@@ -436,19 +436,22 @@ enum VisualIntent: Equatable, Sendable {
             let title = extractLiveDiagramTitle(trimmed)
             return .startLiveDiagram(title: title)
         }
-        // Speech recognizers rarely write the colon after a lead-in: a comma or nothing counts too.
-        if let prefix = trimmed.range(of: #"(?i)^(?:add red summary to diagram|add summary to diagram)(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
-            let label = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Speech recognizers rarely write the colon after a lead-in: a comma, a period or nothing counts too.
+        // Whisper also writes "add to diagram" as "add to the diagram", "add a diagram" or "diagram topics",
+        // and ends the topic with a period. No request that starts a diagram begins with "add a diagram".
+        if let prefix = trimmed.range(of: #"(?i)^add (?:a )?(?:red )?summary to (?:the )?diagram(?:\s*[:,.]\s*|\s+)"#, options: .regularExpression) {
+            let label = topicLabel(String(trimmed[prefix.upperBound...]))
             if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: true) }
         }
-        if let prefix = trimmed.range(of: #"(?i)^(?:add to diagram|diagram topic)(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
-            let rest = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let prefix = trimmed.range(of: #"(?i)^(?:add(?: to| a)?(?: the)? diagram|diagram topics?)(?:\s*[:,.]\s*|\s+)"#, options: .regularExpression) {
+            let rest = String(trimmed[prefix.upperBound...])
             if let under = rest.range(of: #"(?i)\s+under\s+"#, options: .regularExpression) {
-                let label = String(rest[..<under.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let parent = String(rest[under.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = topicLabel(String(rest[..<under.lowerBound]))
+                let parent = topicLabel(String(rest[under.upperBound...]))
                 if !label.isEmpty { return .addDiagramTopic(label: label, parent: parent.isEmpty ? nil : parent, isSummary: false) }
-            } else if !rest.isEmpty {
-                return .addDiagramTopic(label: rest, parent: nil, isSummary: false)
+            } else {
+                let label = topicLabel(rest)
+                if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: false) }
             }
         }
         if let regex = try? NSRegularExpression(pattern: #"(?i)^(?:revise|update) diagram(?: node)?\s+(.+?)\s+to\s+(.+)$"#),
@@ -461,10 +464,12 @@ enum VisualIntent: Equatable, Sendable {
                 return .reviseDiagramTopic(from: from, to: to)
             }
         }
-        if cleaned == "export diagram" || cleaned == "export excalidraw" || cleaned == "save excalidraw" {
+        if cleaned == "export diagram" || cleaned == "export the diagram" || cleaned == "export excalidraw" || cleaned == "save excalidraw" {
             return .exportDiagram(format: .excalidraw)
         }
-        if cleaned == "export diagram as png" || cleaned == "save diagram as png" {
+        // Whisper writes "PNG" as "ping", "pinge" or "p.n.g.", and people say "image" or "picture" too.
+        if trimmed.range(of: #"(?i)^(?:(?:please|can you|could you) )?(?:export|save) (?:the )?diagram (?:as|to) (?:an? )?(?:p\s*\.?\s*n\s*\.?\s*g|pinge?|image|picture)(?: file)?[\s.,!?;:]*$"#,
+                         options: .regularExpression) != nil {
             return .exportDiagram(format: .png)
         }
 
@@ -575,6 +580,11 @@ enum VisualIntent: Equatable, Sendable {
               let range = Range(match.range(at: 1), in: text) else { return nil }
         let body = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
         return body.isEmpty ? nil : body
+    }
+
+    /// A diagram topic as spoken, without the sentence punctuation a speech recognizer ends it with.
+    private static func topicLabel(_ text: String) -> String {
+        text.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:").union(.whitespacesAndNewlines))
     }
 
     private static func extractAfterColon(_ text: String) -> String? {

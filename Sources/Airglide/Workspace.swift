@@ -137,6 +137,13 @@ struct AppTarget: Equatable {
         resolveResult(prompt).target
     }
 
+    /// True when the words name an installed, running or known app outright: by its name, an alias or
+    /// its bundle identifier. Words that only begin an app's name, such as "close", name no app.
+    static func isNamed(_ words: String) -> Bool {
+        guard case .resolved(_, let kind) = resolveResult("open " + words) else { return false }
+        return kind != .tokenPrefix
+    }
+
     static func resolveResult(_ prompt: String, catalog: AppCatalog? = nil) -> AppResolution {
         (catalog ?? .live).resolve(prompt)
     }

@@ -27,6 +27,43 @@ final class Actions: XCTestCase {
         XCTAssertThrowsError(try Action(action: .type, text: "hello", control: 1).validated())
     }
 
+    func testAndBeforeAnAppIsReadAsIn() throws {
+        let apps: Set<String> = ["calculator", "notepad", "the calculator app"]
+        let isApp: (String) -> Bool = { apps.contains($0.lowercased()) }
+
+        let click = SpokenControlRequest.reading("Click 7 and Calculator", isApp: isApp)
+        XCTAssertEqual(click, "Click 7 in Calculator")
+        XCTAssertEqual(NamedClick(click)?.label, "7")
+        XCTAssertEqual(NamedClick(click)?.app, "Calculator")
+        XCTAssertEqual(NamedClick(SpokenControlRequest.reading("click on 7 and the Calculator app.", isApp: isApp))?.app,
+                       "the Calculator app")
+
+        let point = SpokenControlRequest.reading("Point to File and Notepad", isApp: isApp)
+        XCTAssertEqual(point, "Point to File in Notepad")
+        let query = try XCTUnwrap(TargetQuery(point))
+        XCTAssertEqual(query.intent, .locate)
+        XCTAssertEqual(query.label, "File")
+        XCTAssertEqual(query.contextHint, "Notepad")
+
+        // Words after the last "and" that name no app stay as they were said.
+        for request in ["click Save and close", "Point to Save and close", "Click Copy and Paste", "Click 7 in Calculator",
+                        "Show me File and Notepad"] {
+            XCTAssertEqual(SpokenControlRequest.reading(request, isApp: isApp), request)
+        }
+        XCTAssertNil(NamedClick("click Save and close"))
+        XCTAssertEqual(TargetQuery("Point to Save and close")?.label, "Save and close")
+    }
+
+    @MainActor
+    func testAndBeforeAnAppUsesTheAppsOnThisMac() {
+        XCTAssertTrue(AppTarget.isNamed("Calculator"))
+        XCTAssertTrue(AppTarget.isNamed("calc"))
+        XCTAssertFalse(AppTarget.isNamed("close"))
+        XCTAssertFalse(AppTarget.isNamed("window"))
+        XCTAssertEqual(SpokenControlRequest.reading("Click 7 and Calculator."), "Click 7 in Calculator.")
+        XCTAssertEqual(SpokenControlRequest.reading("click Save and close"), "click Save and close")
+    }
+
     func testTypedTextLeadInTakesTheCommaSpeechWrites() {
         XCTAssertEqual(FocusedEdit("could you type the following: x = 1")?.text, "x = 1")
         XCTAssertEqual(FocusedEdit("Type the following, x = 1")?.text, "x = 1")

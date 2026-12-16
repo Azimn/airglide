@@ -745,4 +745,101 @@ final class ContinuousVoiceTests: XCTestCase {
         )
         XCTAssertEqual(localReceived, ["回车就可以了"])
     }
+
+    // MARK: - What Whisper writes for audio that holds no request
+
+    func testWhisperArtefactsAreDroppedAndRepeatedSentencesSaidOnce() {
+        let rate = 16000.0
+        func audio(_ parts: (seconds: Double, amplitude: Float)...) -> [Float] {
+            var samples: [Float] = []
+            for part in parts {
+                for index in 0..<Int(rate * part.seconds) {
+                    let phase = 2.0 * Double.pi * 440.0 * Double(index) / rate
+                    samples.append(Float(sin(phase)) * part.amplitude)
+                }
+            }
+            return samples
+        }
+        let threshold = Utterance().voiceThreshold
+        let shortLoud = audio((0.18, 0), (0.2, 0.35), (0.8, 0))
+        let longFaint = audio((0.18, 0), (1.0, 0.012), (0.8, 0))
+        let longLoud = audio((0.18, 0), (0.8, 0.35), (0.8, 0))
+
+        // A stock phrase in short or faint audio is Whisper's, not the speaker's.
+        for phrase in ["you", "You.", "Thank you.", "Thanks for watching!", "Bye."] {
+            XCTAssertNil(WhisperArtefact.clean(phrase, samples: shortLoud, rate: rate, threshold: threshold), phrase)
+            XCTAssertNil(WhisperArtefact.clean(phrase, samples: longFaint, rate: rate, threshold: threshold), phrase)
+        }
+        // A loud, deliberate "thank you" stays.
+        XCTAssertEqual(WhisperArtefact.clean("Thank you.", samples: longLoud, rate: rate, threshold: threshold), "Thank you.")
+        XCTAssertTrue(WhisperArtefact.isFaint(longFaint, rate: rate, threshold: threshold))
+        XCTAssertFalse(WhisperArtefact.isFaint(longLoud, rate: rate, threshold: threshold))
+        // Punctuation alone and labels for sounds that are not speech are no words at all.
+        for label in ["...", "?", "♪♪", "[BLANK_AUDIO]", "(music)"] {
+            XCTAssertNil(WhisperArtefact.clean(label, samples: longLoud, rate: rate, threshold: threshold), label)
+        }
+        // Real words stay however short or faint the audio.
+        XCTAssertEqual(WhisperArtefact.clean("Draw a clock.", samples: shortLoud, rate: rate, threshold: threshold), "Draw a clock.")
+        XCTAssertEqual(WhisperArtefact.clean("Thank you for the chart", samples: longFaint, rate: rate, threshold: threshold),
+                       "Thank you for the chart")
+
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Speech under voice control. Speech under voice control."),
+                       "Speech under voice control.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Speech under voice control.\n speech under voice control!"),
+                       "Speech under voice control.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Yes. Yes. Yes."), "Yes.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Next. Next. Done."), "Next. Done.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Set the clock to 10.10. Set the clock to 10.10."), "Set the clock to 10.10.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("回车就可以了。回车就可以了。"), "回车就可以了。")
+        // Text without a repeated sentence comes back exactly as written.
+        for text in ["Set the clock to 10.10 p.m.", "Stop. Stop listening.", "Add to the diagram, speech under voice control.",
+                     "Speech under voice control, speech under voice control."] {
+            XCTAssertEqual(WhisperArtefact.collapsingRepeats(text), text)
+        }
+    }
+
+    @MainActor
+    func testLocalSpeechDropsWhisperArtefactsBeforeTheyBecomeRequests() async throws {
+        let wavURL = try AudioFixture.writeWav(segments: [
+            .init(durationSeconds: 0.15, amplitude: 0),
+            .init(durationSeconds: 0.2, amplitude: 0.35),   // A click as listening starts, written "you"
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 1.0, amplitude: 0.012),  // Long but barely above the room, written "You."
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 0.8, amplitude: 0.35),   // A loud, deliberate "Thank you."
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 0.5, amplitude: 0.35),   // A sound that is no speech
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 1.2, amplitude: 0.35),   // A sentence written twice
+            .init(durationSeconds: 1.0, amplitude: 0)
+        ])
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        actor Script {
+            var index = 0
+            let lines = ["you", "You.", "Thank you.", "[BLANK_AUDIO]",
+                         "Speech under voice control. Speech under voice control."]
+            func next() -> String {
+                let line = lines[min(index, lines.count - 1)]
+                index += 1
+                return line
+            }
+        }
+        let script = Script()
+        let localSpeech = LocalSpeech(transcriber: { _, _, _, _ in await script.next() }, realtimeFilePlayback: false)
+
+        var heard: [String] = []
+        try await localSpeech.start(
+            model: "fixture.bin",
+            file: wavURL.path,
+            sounds: SoundMonitor(),
+            onText: { heard.append($0) },
+            onLevel: { _ in },
+            onError: { XCTFail("Unexpected error: \($0)") },
+            onEnd: {}
+        )
+        let decoded = await script.index
+        XCTAssertEqual(decoded, 5)
+        XCTAssertEqual(heard, ["Thank you.", "Speech under voice control."])
+    }
 }

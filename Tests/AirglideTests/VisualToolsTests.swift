@@ -189,6 +189,38 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertNil(PlaybackCommand.parse("annotate paused frames Speaker"))
     }
 
+    func testDiagramTopicsAndExportsAreHeardTheWayWhisperWritesThem() {
+        XCTAssertEqual(VisualIntent.parse("Add to the diagram, speech under voice control."),
+                       .addDiagramTopic(label: "speech", parent: "voice control", isSummary: false))
+        XCTAssertEqual(VisualIntent.parse("Add to the diagram, Model, under Speed."),
+                       .addDiagramTopic(label: "Model", parent: "Speed", isSummary: false))
+        for spoken in ["Add to the diagram, Model.", "add to the diagram Model", "Add a diagram, Model", "Add the diagram: Model",
+                       "add diagram Model", "Diagram topics, Model.", "diagram topics Model", "Add to diagram. Model!",
+                       "Add to diagram, Model."] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Model", parent: nil, isSummary: false), spoken)
+        }
+        XCTAssertEqual(VisualIntent.parse("Add a summary to the diagram, Ship it."),
+                       .addDiagramTopic(label: "Ship it", parent: nil, isSummary: true))
+        // A lead-in with no topic after it, or inside a longer word, still adds nothing.
+        for spoken in ["add to diagram", "Add to the diagram.", "add to the diagram, .", "add to diagrams Model", "diagram topics,",
+                       "Add a diagramming tool"] {
+            XCTAssertNil(VisualIntent.parse(spoken), spoken)
+        }
+
+        for spoken in ["Export Diagram as PINGE.", "export the diagram as png", "Export diagram as ping!", "Export the diagram to P.N.G.",
+                       "export diagram as p n g", "Export the diagram as an image.", "Export the diagram as a picture",
+                       "Can you export the diagram as PNG?", "Save the diagram as PNG.", "Export diagram as PNG", "save diagram as png"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .exportDiagram(format: .png), spoken)
+        }
+        for spoken in ["Export the diagram.", "export diagram", "Export diagram!"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .exportDiagram(format: .excalidraw), spoken)
+        }
+        // A format no diagram exports is not taken for a picture.
+        for spoken in ["Export the diagram as JPEG", "export diagram as pings", "Export as PNG"] {
+            XCTAssertNil(VisualIntent.parse(spoken), spoken)
+        }
+    }
+
     // MARK: - SD-29 · Route, Terrain & Derived Chart Overlay
 
     func testSD29RouteOverlayValidationRecordsMismatchesAndRendersWithoutAccumulation() throws {
@@ -460,6 +492,61 @@ final class VisualToolsTests: XCTestCase {
         let other = makeTools()
         _ = try await other.perform("draw what we talk about in a graphical way, live", display: display)
         XCTAssertEqual(other.diagram.title, "Live Discussion")
+    }
+
+    func testWhisperDiagramRequestsAddTopicsAndExportAPicture() async throws {
+        let display = try testDesktop()
+        let tools = makeTools()
+
+        _ = try await tools.perform("Start live diagram, Voice", display: display)
+        _ = try await tools.perform("Add to the diagram, speech under voice control.", display: display)
+        _ = try await tools.perform("Diagram topics, Latency.", display: display)
+        XCTAssertEqual(tools.diagram.topicOrder, ["voice control", "speech", "Latency"])
+        XCTAssertEqual(tools.diagram.edges.count, 1)
+
+        let reply = try await tools.perform("Export Diagram as PINGE.", display: display)
+        let picture = try XCTUnwrap(tools.lastArtifactURL)
+        XCTAssertEqual(picture.pathExtension, "png")
+        XCTAssertTrue(reply.contains(picture.lastPathComponent))
+        XCTAssertGreaterThan(try Data(contentsOf: picture).count, 1000)
+    }
+
+    func testShowMyFilesOpensTheFolderOfTheNewestDiagramOrClock() async throws {
+        let display = try testDesktop()
+        let worker = Worker()
+        worker.visual = makeTools()
+        let clocks = tempDir.appendingPathComponent("Clocks", isDirectory: true)
+        worker.editor.outputDirectory = clocks
+
+        // Before anything is saved there are no files to show.
+        do {
+            _ = try await worker.tools.perform(MacCommand(action: .reveal), display: display, point: { _ in })
+            XCTFail("Expected no files to show")
+        } catch let issue as UserIssue {
+            XCTAssertTrue(issue.localizedDescription.contains("diagram or clock"))
+        }
+
+        func run(_ request: String) async throws {
+            let tool = try XCTUnwrap(ConversationTool(request, current: worker, spoken: true), request)
+            _ = try await tool.perform(request, worker: worker, display: display, config: Settings())
+        }
+        for request in ["Start live diagram, Voice", "Add to the diagram, speech under voice control.", "Export Diagram as PINGE."] {
+            try await run(request)
+        }
+        let picture = try XCTUnwrap(worker.tools.lastSavedFile)
+        XCTAssertEqual(picture, worker.visual.lastArtifactURL)
+        XCTAssertEqual(picture.pathExtension, "png")
+
+        for request in ["Make a new square document 600", "Draw clock", "Save the clock"] {
+            try await run(request)
+        }
+        let clock = try XCTUnwrap(worker.tools.lastSavedFile)
+        XCTAssertEqual(clock.pathExtension, "svg")
+        XCTAssertEqual(clock.deletingLastPathComponent().standardizedFileURL, clocks.standardizedFileURL)
+
+        // A step that saves nothing leaves the newest file in place.
+        try await run("Add fine ticks")
+        XCTAssertEqual(worker.tools.lastSavedFile, clock)
     }
 
     // MARK: - SD-58 · Countdown Reference, Portrait & Persistent Annotations

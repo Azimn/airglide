@@ -453,12 +453,12 @@ final class Session: ObservableObject {
     private static let stopListeningPhrases: Set<String> = ["stop listening", "停止监听", "停止聆听"]
 
     private static func stopsListening(_ words: String) -> Bool {
-        stopListeningPhrases.contains(words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)))
+        stopListeningPhrases.contains(CommandPhrase.normalized(words))
     }
 
     /// True when the words run as a command on their own, checked with the same parsers as runRequest.
     private func recognizesCommand(_ input: String) -> Bool {
-        let text = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let text = CommandPhrase.normalized(input)
         let sessionCommands: Set<String> = [
             "stop", "disconnect", "emergency stop", "停止", "取消", "read that aloud", "read it aloud", "read last reply",
             "listen in mandarin", "listen in english", "用英语听", "用中文听", "go ahead and take control"
@@ -468,9 +468,9 @@ final class Session: ObservableObject {
             return true
         }
         let request = Assignment(input)
-        let prompt = DisplayRequest(request.prompt).prompt
+        let prompt = SpokenControlRequest.reading(DisplayRequest(request.prompt).prompt)
         guard !prompt.isEmpty else { return false }
-        let check = prompt.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        let check = CommandPhrase.normalized(prompt)
         if ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
             || (request.parallel && check == "hear me") { return true }
         if Reply.parseFollowUp(prompt) != nil { return true }
@@ -482,7 +482,7 @@ final class Session: ObservableObject {
 
     private func voiceCommand(_ words: String) {
         guard !narration.shouldIgnoreHeardInput(words) else { return }
-        let normalized = words.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        let normalized = CommandPhrase.normalized(words)
         if Self.stopListeningPhrases.contains(normalized) {
             stopVoice()
             return
@@ -552,7 +552,7 @@ final class Session: ObservableObject {
     }
 
     private func handleSessionCommand(_ input: String) -> Bool {
-        let text = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let text = CommandPhrase.normalized(input)
         if ["read that aloud", "read it aloud", "read last reply"].contains(text) {
             guard let reply else { status = "Choose a reply first."; return true }
             if !narration.speakSelected(reply.text) { openVoice() }
@@ -644,7 +644,7 @@ final class Session: ObservableObject {
             goal.removeSubrange(prefix)
         }
         let placement = DisplayRequest(goal)
-        let prompt = placement.prompt
+        let prompt = SpokenControlRequest.reading(placement.prompt)
         guard !prompt.isEmpty else {
             if placement.secondary { status = "What should I open on the other screen?" }
             return
@@ -667,7 +667,7 @@ final class Session: ObservableObject {
             }
             return
         }
-        let check = prompt.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        let check = CommandPhrase.normalized(prompt)
         let hearingCheck = ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
             || (request.parallel && check == "hear me")
         let sideDisplay: Desktop?
@@ -705,9 +705,11 @@ final class Session: ObservableObject {
             status = error.localizedDescription
             return
         }
+        // An export goes to the movie editor only with a movie open or named, never a misheard diagram export.
         let movieMode = local && tool == nil && !placement.secondary && !hearingCheck &&
             target == nil && direct == nil &&
-            (CommandLine.value("--movie") != nil || MovieEdit.parse(prompt, last: .zoom) != nil)
+            (CommandLine.value("--movie") != nil ||
+             (MovieEdit.parse(prompt, last: .zoom) != nil && !conversation.editor.exportsWithoutMovie(prompt)))
         guard settings.provider != .demo || hearingCheck || placement.secondary || movieMode || tool != nil ||
                 locate || direct != nil || target != nil || click != nil || edit != nil else {
             status = "Choose a model in Settings to continue."
@@ -1242,7 +1244,8 @@ final class Session: ObservableObject {
             try Task.checkCancellation()
             let prompt = worker.title
             let message: String
-            if MovieEdit.parse(prompt, last: studio.state.last) != nil || worker.editing {
+            if (MovieEdit.parse(prompt, last: studio.state.last) != nil && !worker.editor.exportsWithoutMovie(prompt))
+                || worker.editing {
                 worker.progress = "Editing movie"
                 message = try await inputLane.run(workerID: worker.id) {
                     guard let edit = MovieEdit.parse(prompt, last: studio.state.last) else {

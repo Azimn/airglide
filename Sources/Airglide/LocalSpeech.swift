@@ -51,6 +51,97 @@ struct Utterance {
     }
 }
 
+/// What Whisper writes for audio that holds no request. Near silence or a short noise often comes back as
+/// a stock phrase such as "you" or "Thank you.", and Whisper sometimes writes a sentence twice.
+enum WhisperArtefact {
+    /// Whisper's stock phrases. Heard alone in short or faint audio, they are no request.
+    static let stockPhrases: Set<String> = [
+        "you", "thank you", "thanks for watching", "thank you for watching", "bye", "bye bye"
+    ]
+    /// Audio shorter than this, counting the pause that ended it, is short.
+    static let shortSeconds = 1.5
+
+    /// The words to pass on, or nil when the transcript holds nothing that was said.
+    /// A loud, deliberate "thank you" is kept.
+    /// - Parameter threshold: the input level that starts an utterance.
+    static func clean(_ transcript: String, samples: [Float], rate: Double, threshold: Double) -> String? {
+        let text = collapsingRepeats(transcript.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Lone punctuation, or a label such as [BLANK_AUDIO] or (music), is no speech.
+        guard text.contains(where: { $0.isLetter || $0.isNumber }), !isLabel(text) else { return nil }
+        guard stockPhrases.contains(SpeechLocale.normalizeTranscript(text)) else { return text }
+        let seconds = rate > 0 ? Double(samples.count) / rate : 0
+        return seconds < shortSeconds || isFaint(samples, rate: rate, threshold: threshold) ? nil : text
+    }
+
+    /// Keeps one of each run of identical sentences: "Speech under voice control. Speech under voice control."
+    /// is said once. Text without a repeated sentence comes back unchanged.
+    static func collapsingRepeats(_ text: String) -> String {
+        let pieces = sentences(in: text)
+        var kept: [Substring] = []
+        var previous = ""
+        for piece in pieces {
+            let words = SpeechLocale.normalizeTranscript(String(piece))
+            if !words.isEmpty && words == previous { continue }
+            kept.append(piece)
+            if !words.isEmpty { previous = words }
+        }
+        guard kept.count < pieces.count else { return text }
+        return kept.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// True when the loudest moment stays near the room's noise: under twice the quietest moment of the
+    /// same audio, or twice the level that starts an utterance when the room is quieter than that.
+    static func isFaint(_ samples: [Float], rate: Double, threshold: Double) -> Bool {
+        let window = max(1, Int(rate * 0.03))
+        var loudest = 0.0
+        var quietest = Double.infinity
+        var start = 0
+        while start + window <= samples.count {
+            var sum = 0.0
+            for index in start..<(start + window) {
+                sum += Double(samples[index]) * Double(samples[index])
+            }
+            // The same 0...1 scale the utterance detector reads.
+            let level = min(1, (sum / Double(window)).squareRoot() * 10)
+            loudest = max(loudest, level)
+            quietest = min(quietest, level)
+            start += window
+        }
+        guard loudest > 0 else { return true }
+        return loudest < max(quietest, threshold) * 2
+    }
+
+    private static func isLabel(_ text: String) -> Bool {
+        (text.hasPrefix("[") && text.hasSuffix("]")) || (text.hasPrefix("(") && text.hasSuffix(")"))
+    }
+
+    /// The text cut after each sentence's end mark, each piece keeping the spaces after it.
+    /// A mark ends a sentence only before a space or at the end, so "10.30" and "p.m." stay whole.
+    private static func sentences(in text: String) -> [Substring] {
+        let marks: Set<Character> = [".", "!", "?", "…", "。", "！", "？"]
+        let wideMarks: Set<Character> = ["。", "！", "？"]
+        var pieces: [Substring] = []
+        var start = text.startIndex
+        var index = text.startIndex
+        while index < text.endIndex {
+            guard marks.contains(text[index]) else {
+                index = text.index(after: index)
+                continue
+            }
+            var end = text.index(after: index)
+            while end < text.endIndex, marks.contains(text[end]) { end = text.index(after: end) }
+            if end == text.endIndex || text[end].isWhitespace || wideMarks.contains(text[index]) {
+                while end < text.endIndex, text[end].isWhitespace { end = text.index(after: end) }
+                pieces.append(text[start..<end])
+                start = end
+            }
+            index = end
+        }
+        if start < text.endIndex { pieces.append(text[start...]) }
+        return pieces
+    }
+}
+
 @MainActor
 final class LocalSpeech {
     typealias Transcriber = @Sendable ([Float], Double, String, String?) async throws -> String
@@ -274,13 +365,15 @@ final class LocalSpeech {
                 guard token == generation, !Task.isCancelled else { return }
                 errorPolicy.recordSuccess()
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return }
+                guard !trimmed.isEmpty,
+                      let heard = WhisperArtefact.clean(trimmed, samples: samples, rate: rate,
+                                                        threshold: detector.voiceThreshold) else { return }
 
                 let now = ContinuousClock.now
                 if let guardUntil = typedGuardUntil, now < guardUntil {
                     return
                 }
-                switch playbackGate.evaluate(transcript: trimmed, now: now) {
+                switch playbackGate.evaluate(transcript: heard, now: now) {
                 case .suppressEcho, .suppressHostPlayback:
                     return
                 case .allow, .allowBargeIn:
@@ -288,7 +381,7 @@ final class LocalSpeech {
                 }
 
                 deduplicator.beginTurn()
-                if case .emit(let text, _) = deduplicator.accept(trimmed, final: true, now: now),
+                if case .emit(let text, _) = deduplicator.accept(heard, final: true, now: now),
                    !text.isEmpty {
                     if !muted && !playbackGate.isAudioGated(now: now) {
                         state = .listening

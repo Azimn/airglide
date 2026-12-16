@@ -160,6 +160,68 @@ final class CommandRouting: XCTestCase {
     }
 
     @MainActor
+    func testExactCommandsTakeThePunctuationAndSpacingSpeechWrites() throws {
+        XCTAssertEqual(CommandPhrase.normalized("  Chart  selected table. "), "chart selected table")
+        XCTAssertEqual(CommandPhrase.normalized("Stop listening ;"), "stop listening")
+        XCTAssertEqual(CommandPhrase.normalized("停止监听。"), "停止监听")
+
+        let worker = Worker()
+        for spoken in ["Chart selected table.", "chart  selected table", "Chart selected table!", "Chart select a table",
+                       "chart select the table.", "Chart selected tables?", "chart select table", "chart selected table:"] {
+            XCTAssertEqual(SelectionImport(phrase: spoken), .chart, spoken)
+            guard case .selection(.chart)? = ConversationTool(spoken, current: worker, spoken: true) else {
+                return XCTFail("Expected the chart selection for \(spoken)")
+            }
+        }
+        XCTAssertEqual(SelectionImport(phrase: "Use selected contacts."), .contacts)
+        XCTAssertEqual(SelectionImport(phrase: "use selected  calendar;"), .calendar)
+        XCTAssertEqual(SelectionImport(phrase: "Use selected recipe,"), .recipe)
+        for other in ["chart selected", "chart the selected table", "use selected", "chart selected table now"] {
+            XCTAssertNil(SelectionImport(phrase: other), other)
+        }
+
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        defer { session.stop() }
+        session.launchSettings = Settings()
+        for spoken in ["Read that aloud.", "read  that aloud", "Read last reply!", "Read it aloud;"] {
+            session.status = ""
+            session.submit(spoken, spoken: true)
+            XCTAssertEqual(session.status, "Choose a reply first.", spoken)
+        }
+    }
+
+    @MainActor
+    func testMisheardExportsNeverReachTheMovieExportReview() async throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        defer { session.stop() }
+        session.launchSettings = Settings()
+        // With no movie open, an export that names no movie, video or clip is no movie edit.
+        for spoken in ["Export the diagram as JPEG.", "Export Diagram as PINGO", "Let's export this and title it I Love Me"] {
+            session.submit(spoken, spoken: true)
+            XCTAssertNil(session.pending, spoken)
+            XCTAssertEqual(session.status, "Choose a model in Settings to continue.", spoken)
+        }
+        // An export that names the clip still goes to the movie editor, behind its review.
+        session.submit("Export the clip as Final")
+        for _ in 0..<100 where session.pending == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(session.pending)
+        session.denyReview()
+    }
+
+    @MainActor
+    func testSpokenClickReadsAndBeforeAnAppAsIn() throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        defer { session.stop() }
+        session.launchSettings = Settings()
+        // A tail that names no app stays a request for two things, as before.
+        session.submit("click Save and close", spoken: true)
+        XCTAssertEqual(session.status, "Choose a model in Settings to continue.")
+        XCTAssertTrue(session.workers.isEmpty)
+        session.submit("Click 7 and Calculator", spoken: true)
+        XCTAssertEqual(session.current.title, "Click 7 in Calculator")
+    }
+
+    @MainActor
     func testTextOnlyProfileOpensAndReusesAppLocally() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AIRGLIDE_HOST_TESTS"] == "1",
                           "This test activates Calculator on the current desktop.")

@@ -1,5 +1,17 @@
 import AppKit
 
+/// A command phrase the way it is compared: lowercased, with single spaces and without the punctuation
+/// around it. Speech recognizers end a command with a period and sometimes double a space, so
+/// "Chart selected table." and "chart  selected table" both say "chart selected table".
+enum CommandPhrase {
+    static func normalized(_ text: String) -> String {
+        text.lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+}
+
 @MainActor
 enum ConversationTool {
     case selection(SelectionImport)
@@ -15,7 +27,7 @@ enum ConversationTool {
 
     init?(_ input: String, current: Worker, spoken: Bool) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let selection = SelectionImport(rawValue: trimmed.lowercased()) {
+        if let selection = SelectionImport(phrase: trimmed) {
             self = .selection(selection)
         } else if let prefix = trimmed.range(of: #"(?i)^draft (?:the )?chart (?:for|to) +"#, options: .regularExpression) {
             self = .chartDraft(String(trimmed[prefix.upperBound...]))
@@ -31,11 +43,12 @@ enum ConversationTool {
             self = .visual(intent)
         } else if let descriptor = ProductivityTools.reviewDescriptor(for: input) {
             self = .productivity(descriptor)
-        } else if current.editor.activeDomain != nil && current.editor.canContinue(input) {
+        } else if current.editor.activeDomain != nil && current.editor.canContinue(input)
+                    && !current.editor.exportsWithoutMovie(input) {
             self = .editing
         } else if let command = PlaybackCommand.parse(input) {
             self = .playback(command)
-        } else if EditingTools.accepts(input) {
+        } else if EditingTools.accepts(input) && !current.editor.exportsWithoutMovie(input) {
             self = .editing
         } else {
             return nil
@@ -85,9 +98,12 @@ enum ConversationTool {
             guard !descriptor.blocksExternalTransmission else { throw UserIssue(descriptor.summary) }
             message = "Local · " + (try await worker.productivity.perform(prompt, display: display))
         case .visual:
+            let earlier = worker.visual.lastArtifactURL
             message = try await worker.visual.perform(prompt, display: display)
+            if let saved = worker.visual.lastArtifactURL, saved != earlier { worker.tools.recordSaved(saved) }
         case .editing:
             message = try await worker.editor.perform(prompt, display: display)
+            if let saved = worker.editor.savedFile { worker.tools.recordSaved(saved) }
         case .playback(let command):
             switch command {
             case .selectLocalMedia(let path), .discoverLocalMedia(_, .some(let path)), .analyzeVisualClues(let path, _):

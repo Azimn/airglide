@@ -320,7 +320,7 @@ static class ProductivityRTF
                 else if (c is '\\' or '{' or '}') rtf.Append('\\').Append(c);
                 else if (c == '\t') rtf.Append(@"\tab ");
                 else if (c is >= ' ' and < (char)127) rtf.Append(c);
-                else if (c >= ' ') rtf.Append(@"\u").Append((short)c).Append('?');
+                else if (c >= ' ') rtf.Append(@"\u").Append(((short)c).ToString(CultureInfo.InvariantCulture)).Append('?');
             }
             if (on) rtf.Append(@"\ulnone ");
         }

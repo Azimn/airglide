@@ -1110,9 +1110,16 @@ sealed class ProductivityTools
 
     // Persistence
 
+    /// Where drafts and exports go: a visible folder in the person's home, as ~/Airglide is on the Mac.
+    /// Tests point it elsewhere.
+    public static string DefaultFolder { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Airglide", "Productivity");
+    /// Where earlier Windows builds kept them, still read when recovering a draft.
+    static string LegacyFolder => Path.Combine(AppPaths.Data, "Productivity");
+
     string EnsureStorageDirectory()
     {
-        string directory = storageOverride ?? Path.Combine(AppPaths.Data, "Productivity");
+        string directory = storageOverride ?? DefaultFolder;
         Directory.CreateDirectory(directory);
         return directory;
     }
@@ -1144,9 +1151,9 @@ sealed class ProductivityTools
 
     EmailDraft? LoadLatestPersistedDraft()
     {
-        string directory = Path.Combine(EnsureStorageDirectory(), "Drafts");
-        if (!Directory.Exists(directory)) return null;
-        string? latest = Directory.EnumerateFiles(directory, "*.json")
+        var directories = new List<string> { Path.Combine(EnsureStorageDirectory(), "Drafts") };
+        if (storageOverride == null) directories.Add(Path.Combine(LegacyFolder, "Drafts"));
+        string? latest = directories.Where(Directory.Exists).SelectMany(directory => Directory.EnumerateFiles(directory, "*.json"))
             .Where(file => !Path.GetFileName(file).StartsWith('.'))
             .OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
         return latest == null ? null : Json.Decode<EmailDraft>(File.ReadAllText(latest, Encoding.UTF8));

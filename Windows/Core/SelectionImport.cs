@@ -45,7 +45,7 @@ sealed partial class SelectionImport
     {
         var rows = text.Split(new[] { '\n', '\r', '\u000B', '\u000C', '\u0085', (char)0x2028, (char)0x2029 },
                 StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => line.Split('\t').Select(cell => cell.Trim(' ', '\t', (char)0xA0)).ToArray()).ToArray();
+            .Select(line => line.Split('\t').Select(cell => cell.Trim()).ToArray()).ToArray();
         if (rows.Length == 0) throw new UserIssue("Select some text first.");
 
         if (this == Recipe)
@@ -91,8 +91,8 @@ sealed partial class SelectionImport
                 var links = row[3].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
                     .Where(word => SecureLink(word) is { UserInfo.Length: 0 }).ToArray();
                 var snippet = new StringInfo(row[3]);
-                return new InboxMessage(NewID(), row[0], row[1], row[2],
-                    snippet.SubstringByTextElements(0, Math.Min(160, snippet.LengthInTextElements)), row[3], links,
+                string preview = snippet.LengthInTextElements == 0 ? "" : snippet.SubstringByTextElements(0, Math.Min(160, snippet.LengthInTextElements));
+                return new InboxMessage(NewID(), row[0], row[1], row[2], preview, row[3], links,
                     true, false, score);
             }).ToArray());
         }

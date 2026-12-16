@@ -6,7 +6,8 @@ namespace Airglide;
 // The Windows half of the ElevenLabs client: the saved key and the simple queue the bar uses.
 sealed partial class Voice
 {
-    public static Task<Voice> Load() => Task.FromResult(new Voice(Vault.Read(SpeechSettings.Account)));
+    // Credential Manager reads can block. Keep them off the interface thread.
+    public static Task<Voice> Load() => Task.Run(() => new Voice(Vault.Read(SpeechSettings.Account)));
 
     public bool Playing {get;private set;}
     public Action<string>? Failure;

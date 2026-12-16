@@ -151,9 +151,17 @@ public class AudioVisualTriggersTests
 
         // 4. Denied/unavailable access statuses surface actionable messages.
         Assert.Null(AudioAccessStatus.Authorized.IssueMessage);
-        Assert.NotNull(AudioAccessStatus.Denied.IssueMessage);
+        Assert.Equal("Microphone access is denied. Enable Microphone in Airglide → Permissions.", AudioAccessStatus.Denied.IssueMessage);
         Assert.NotNull(AudioAccessStatus.Restricted.IssueMessage);
         Assert.NotNull(AudioAccessStatus.NoDevice.IssueMessage);
+
+        // 5. The monitor gives the Permissions panel's answer; a policy for every app restricts it.
+        Assert.Same(AudioAccessStatus.Restricted, AudioAccessStatus.From(PermissionGrant.Restricted));
+        Assert.Same(AudioAccessStatus.Denied, AudioAccessStatus.From(PermissionGrant.Denied));
+        Assert.Same(AudioAccessStatus.Authorized, AudioAccessStatus.From(PermissionGrant.Granted));
+        Assert.Same(AudioAccessStatus.NoDevice, AudioAccessStatus.From(PermissionGrant.NeedsSettings));
+        Assert.Same(AudioAccessStatus.Restricted, AudioAccessStatus.From(PermissionGrant.Granted, policyDenies: true));
+        Assert.Same(AudioAccessStatus.Restricted, AudioAccessStatus.From(LivePermissionClient.MapConsent("Deny", null, null, true)));
     }
 
     // Audio, visual and deictic signals
@@ -212,7 +220,7 @@ public class AudioVisualTriggersTests
     {
         var engine = new EventTriggerEngine();
         var mailTarget = new TriggerTargetContext(AppName: "Mail", WindowTitle: "Re: Demo Draft");
-        var sendTrigger = new EventTrigger(new EventCondition.Audio(new AudioCueKind.Snap(), SignalCertainty.Moderate), "Hit send")
+        var sendTrigger = new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Snap(), SignalCertainty.Moderate), "Hit send")
         {
             Cooldown = 0.8,
             ExpectedTarget = mailTarget
@@ -400,7 +408,7 @@ public class AudioVisualTriggersTests
 
         // Bridges cleanly into EventTriggerEngine.
         var engine = new EventTriggerEngine();
-        engine.Register(new EventTrigger(new EventCondition.GameWinner("Luke"), "Take photo without countdown"));
+        engine.Register(new SignalTrigger(new EventCondition.GameWinner("Luke"), "Take photo without countdown"));
         if (afterSwap.ToTriggerSignal(348.0) is TriggerSignal signal &&
             engine.Evaluate(signal, now: 348.1) is TriggerDispatchDecision.Fire bridged)
             Assert.False(bridged.RequiresReview);
@@ -467,10 +475,10 @@ public class EventTriggerTests
         foreach (string action in new[] { "", "   ", "Exit full screen", "Scroll down", "Resend later", "Open the postbox", "Play music" })
             Assert.False(ConsequentialActionClassifier.RequiresReview(action), action);
 
-        var harmless = new EventTrigger(new EventCondition.Audio(new AudioCueKind.Clap()), "Scroll down");
+        var harmless = new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Clap()), "Scroll down");
         Assert.False(harmless.RequiresReview);
         Assert.True((harmless with { RequiresReviewOverride = true }).RequiresReview);
-        Assert.False(new EventTrigger(new EventCondition.Audio(new AudioCueKind.Clap()), "Send") { RequiresReviewOverride = false }.RequiresReview);
+        Assert.False(new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Clap()), "Send") { RequiresReviewOverride = false }.RequiresReview);
     }
 
     [Fact]
@@ -501,7 +509,7 @@ public class EventTriggerTests
     {
         var engine = new EventTriggerEngine();
         var mail = new TriggerTargetContext(AppName: " mail ", WindowTitle: "Draft");
-        var trigger = new EventTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Hit send") { ExpectedTarget = mail, Cooldown = 0 };
+        var trigger = new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Hit send") { ExpectedTarget = mail, Cooldown = 0 };
         engine.Register(trigger);
         var active = new TriggerTargetContext(AppName: "Mail", BundleIdentifier: "mail.exe", WindowTitle: "draft");
 
@@ -536,7 +544,7 @@ public class EventTriggerTests
     public void UncertainSuppressedAndOneShotSignalsAreLabeledInTheTrace()
     {
         var engine = new EventTriggerEngine();
-        var trigger = new EventTrigger(new EventCondition.Audio(new AudioCueKind.Snap(), SignalCertainty.High), "Exit full screen")
+        var trigger = new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Snap(), SignalCertainty.High), "Exit full screen")
         {
             OneShot = true
         };
@@ -571,7 +579,7 @@ public class EventTriggerTests
     public void VisualStatesAndRulesMapToTriggers()
     {
         var engine = new EventTriggerEngine();
-        engine.Register(new EventTrigger(new EventCondition.VisualState("Door", " Open "), "Highlight the door"));
+        engine.Register(new SignalTrigger(new EventCondition.VisualState("Door", " Open "), "Highlight the door"));
         var seen = new VisualStateEvent("open", 0.9, SignalCertainty.High, 4) { Subject = "door" };
         Assert.IsType<TriggerDispatchDecision.Fire>(engine.Evaluate(new TriggerSignal.Visual(seen)));
         var other = new VisualStateEvent("open", 0.9, SignalCertainty.High, 6) { Subject = "window" };
@@ -579,9 +587,9 @@ public class EventTriggerTests
         var unnamed = new VisualStateEvent("open", 0.9, SignalCertainty.High, 8);
         Assert.IsType<TriggerDispatchDecision.Rejected>(engine.Evaluate(new TriggerSignal.Visual(unnamed)));
 
-        Assert.Null(EventTrigger.From(new Rule(new RuleTrigger.Phrase("go"), "Scroll down")));
+        Assert.Null(SignalTrigger.From(new Rule(new RuleTrigger.Phrase("go"), "Scroll down")));
         var rule = new Rule(new RuleTrigger.Sound(SoundCue.Clap), "Scroll down", enabled: false);
-        var mapped = EventTrigger.From(rule, new TriggerTargetContext(AppName: "Notepad"));
+        var mapped = SignalTrigger.From(rule, new TriggerTargetContext(AppName: "Notepad"));
         Assert.NotNull(mapped);
         Assert.Equal(rule.Id, mapped.Id);
         Assert.False(mapped.Enabled);
@@ -610,12 +618,12 @@ public class EventTriggerTests
         Assert.Equal("door bell", heard.Cue.DisplayName);
         Assert.Equal("I likely heard a door bell (competing music).", heard.SpokenSummary);
 
-        var trigger = new EventTrigger(new EventCondition.VisualState(null, "open", SignalCertainty.High), "Scroll down")
+        var trigger = new SignalTrigger(new EventCondition.VisualState(null, "open", SignalCertainty.High), "Scroll down")
         {
             OneShot = true,
             ExpectedTarget = new TriggerTargetContext(AppName: "Notepad")
         };
-        Assert.Equal(trigger, Json.Decode<EventTrigger>(Json.Encode(trigger)));
+        Assert.Equal(trigger, Json.Decode<SignalTrigger>(Json.Encode(trigger)));
 
         var label = new SceneLabel("Luke", SpatialSlot.FullFrame);
         string text = Json.Encode(label);

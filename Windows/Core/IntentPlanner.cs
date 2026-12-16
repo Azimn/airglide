@@ -1850,7 +1850,7 @@ sealed class PlanLoopGuard
     static string Label(Step step) => step.Action switch
     {
         "click" => "Click at the pointer",
-        "scroll" => $"Scroll {step.Pixels ?? 0} px",
+        "scroll" => Step.ScrollLabel(step.Pixels),
         "type" => $"Type “{step.Text}”",
         "key" => $"Press {step.Text}",
         "done" => step.Message is { Length: > 0 } done ? done : "Done",

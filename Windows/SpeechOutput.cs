@@ -16,33 +16,6 @@ sealed partial class SpeechOutput
     static partial void StoredKey(ref bool stored) => stored = Vault.Read(SpeechSettings.Account).Length > 0;
 }
 
-static partial class TranslationHandoff
-{
-    public static Task<TranslationResult> Handoff(string utterance,string targetLanguage,Profile settings,string? key=null,
-        string workspace="",CancellationToken token=default) =>
-        Handoff(utterance,targetLanguage,(prompt,cancel)=>ProviderText.Message(settings,key,prompt,cancel),workspace,token);
-}
-
-static partial class RecapHandoff
-{
-    public static Task<RecapDeck> Handoff(string request,IReadOnlyList<string> sessionEvents,RecapDeck currentDeck,
-        Profile settings,string? key=null,bool largeText=true,CancellationToken token=default) =>
-        Handoff(request,sessionEvents,currentDeck,(prompt,cancel)=>ProviderText.Message(settings,key,prompt,cancel),largeText,token);
-}
-
-file static class ProviderText
-{
-    /// Asks the selected model with text only and returns the message of its answer.
-    public static async Task<string> Message(Profile profile,string? key,string prompt,CancellationToken token)
-    {
-        if (key==null) return (await Provider.Next(profile,prompt,"",token)).Message ?? "";
-        using var request=Provider.Request(profile,key,prompt,"");
-        using var response=await Provider.Http.SendAsync(request,token);
-        response.EnsureSuccessStatusCode();
-        return Provider.Decode(profile,await response.Content.ReadAsStringAsync(token)).Message ?? "";
-    }
-}
-
 #if DEBUG
 static class SpeechOutputChecks
 {
@@ -220,6 +193,46 @@ static class SpeechOutputChecks
         try { await pending.WaitAsync(TimeSpan.FromSeconds(10)); }
         catch (OperationCanceledException) { cancelled=true; }
         Checks.Check(cancelled,"Stopping cancels the Windows voice while it renders");
+    }
+
+    [Check]
+    static async Task SystemLocalSpeechIgnoresStaleUtteranceCallbacks()
+    {
+        // Long enough that both cancellations land while the voice is still rendering.
+        string text=string.Join(" ",Enumerable.Repeat("This sentence is long enough to be cut off.",80));
+        var speech=new SystemLocalSpeech();
+        var staleLevels=new List<double>();
+        var activeLevels=new List<double>();
+        var stale=speech.Speak(text,staleLevels.Add);
+        int before=staleLevels.Count;
+        var active=speech.Speak(text,activeLevels.Add);
+
+        static async Task<Exception?> Outcome(Task task)
+        {
+            try { await task.WaitAsync(TimeSpan.FromSeconds(10)); return null; }
+            catch (Exception e) { return e; }
+        }
+        var superseded=await Outcome(stale);
+        if (superseded is UserIssue { Message: SystemLocalSpeech.NoVoice })
+        {
+            speech.Stop();
+            await Outcome(active);
+            Checks.Skip("Stale Windows voice callbacks: "+superseded.Message);
+            return;
+        }
+        Checks.Check(superseded is OperationCanceledException && !staleLevels.Skip(before).Contains(0) && !active.IsCompleted,
+            "A superseded Windows voice clip ends as cancelled and leaves the current clip alone");
+
+        var clock=Stopwatch.StartNew();
+        speech.Stop();
+        var stopped=await Outcome(active);
+        if (stopped is UserIssue { Message: Speaker.NoOutput or SystemLocalSpeech.NoVoice })
+        {
+            Checks.Skip("Stopping the Windows voice: "+stopped.Message);
+            return;
+        }
+        Checks.Check(stopped is OperationCanceledException && clock.ElapsedMilliseconds<3000,
+            "Stopping cancels the current Windows voice clip promptly");
     }
 
     [Check]

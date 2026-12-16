@@ -81,7 +81,11 @@ public class FoundationTests
         Assert.Equal(3, style.Scale);
         Assert.Null(ReplyStyle.Edit("don't make it bigger"));
         Assert.Null(ReplyStyle.Edit("make the chart bigger"));
-        Assert.Equal("#FFFFFF", new ReplyStyle().Apply(new("black")).Color);
+        var black = new ReplyStyle().Apply(new("black"));
+        Assert.Equal("black", black.Color);
+        Assert.Equal(0xffffffu, black.Ink);
+        // The requested dark ink comes back once the fill turns light, as on the Mac.
+        Assert.Equal(0x000000u, black.Apply(new ReplyStyle(background: "orange")).Ink);
         Assert.Equal("#FF334F", style.Apply(new("no such color")).Color);
     }
 

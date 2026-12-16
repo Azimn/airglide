@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using Drawing = System.Drawing;
 using Element = System.Windows.Automation.AutomationElement;
-using UICondition = System.Windows.Automation.Condition;
 
 namespace Airglide;
 
@@ -269,7 +268,9 @@ sealed partial class NativeControl
                 throw new UserIssue("The target window moved or resized. Please try again.");
             default: throw new UserIssue("The control or focused window changed. Please try again.");
         }
-        if (!IsFront(window, pid) || token.IsCancellationRequested)
+        // Like the Mac, act only while the target itself is the front window, bringing it forward
+        // from behind Airglide's own windows but never from behind another app.
+        if (!IsFront(window, pid) || !BringForward(window) || token.IsCancellationRequested)
             throw new UserIssue("The control or focused window changed. Please try again.");
         bool pressed;
         try { pressed = await Desktop.Bounded(Perform, token, PressMilliseconds); }
@@ -371,7 +372,7 @@ sealed partial class NativeControl
                 nodeID = Text(info.AutomationId);
                 nodeClass = Text(info.ClassName);
                 nodeTitle = Text(info.Name) ?? Text(info.HelpText);
-                mediaRole = MediaRole(info.LocalizedControlType);
+                mediaRole = MediaRole(node, info);
                 nodeBounds = info.BoundingRectangle;
             }
             catch (Exception e) when (IsProviderFailure(e)) { continue; }
@@ -403,6 +404,11 @@ sealed partial class NativeControl
                 }
             }
 
+            if (pressable && Expired())
+            {
+                if (label != null) return Current(false);
+                break;
+            }
             if (pressable && Control(node, role, window, entry.Root, windowFrame, displayID, display, calculator,
                     entry.AncestorRoles, entry.ContainerID, entry.ContainerRole, entry.OrderIndex,
                     activeNestedRegionID, keepCovered, popups, policy, label) is { } match)
@@ -429,17 +435,12 @@ sealed partial class NativeControl
             var nextAncestors = entry.AncestorRoles.Count < MaximumAncestors
                 ? entry.AncestorRoles.Append(mediaRole ?? role).ToArray() : entry.AncestorRoles;
 
-            List<Element> children;
-            try { children = node.FindAll(TreeScope.Children, readable).Cast<Element>().ToList(); }
-            catch (Exception e) when (IsProviderFailure(e)) { continue; }
-            if (children.Count > limit)
-            {
-                // Like the visible children of a long list: what is on screen comes first, and a
-                // labelled search that cannot see all of it finds nothing rather than guessing.
-                var onScreen = children.Where(child => { try { return !child.Cached.IsOffscreen; } catch (Exception e) when (IsProviderFailure(e)) { return false; } }).ToList();
-                if (label != null && onScreen.Count > limit) return Current(false);
-                children = onScreen.Take(limit).ToList();
-            }
+            // Children are read one at a time, like the Mac asks for at most a limited range, so a
+            // long list cannot hold the read past its time. Each step counts against the clock and
+            // the budget; what is on screen is kept. A labelled search that cannot see all of a
+            // list finds nothing rather than guessing; an unlabelled one keeps what it saw.
+            var (children, complete) = Children(node, request, limit, Expired, token);
+            if (!complete && label != null) return Current(false);
             // Items are numbered among themselves, so the button of a drop-down does not shift them.
             int itemIndex = 0;
             for (int childIndex = 0; childIndex < children.Count; childIndex++)
@@ -461,6 +462,35 @@ sealed partial class NativeControl
         return Current(true);
     }
 
+    // Reads at most four times the limit of children, one step at a time. When they fit, every readable
+    // child is kept, as before; otherwise only those on screen, in order, up to the limit. Complete is false
+    // when the walk stopped early or more on-screen children were seen than fit.
+    static (List<Element> Children, bool Complete) Children(Element node, CacheRequest request, int limit,
+        Func<bool> expired, CancellationToken token)
+    {
+        var readable = new List<Element>();
+        var onScreen = new List<Element>();
+        bool complete = true;
+        try
+        {
+            var child = walker.GetFirstChild(node, request);
+            for (int steps = 0; child != null; steps++)
+            {
+                if (steps >= 4 * limit || expired() || token.IsCancellationRequested) { complete = false; break; }
+                var info = child.Cached;
+                if (!info.IsPassword && !hidden.Contains(info.ControlType))
+                {
+                    readable.Add(child);
+                    if (!info.IsOffscreen) onScreen.Add(child);
+                }
+                child = walker.GetNextSibling(child, request);
+            }
+        }
+        catch (Exception e) when (IsProviderFailure(e)) { complete = false; }
+        if (complete && readable.Count <= limit) return (readable, true);
+        return (onScreen.Take(limit).ToList(), complete && onScreen.Count <= limit);
+    }
+
     /// The front window of `pid`, or zero when that app is not in front. While one of Airglide's
     /// own windows has the keyboard, the app right behind it still counts as in front.
     public static nint FocusedWindow(int pid)
@@ -471,18 +501,61 @@ sealed partial class NativeControl
         return foreground != 0 && Pid(foreground) == pid && IsFront(foreground, pid) ? foreground : 0;
     }
 
-    /// The window a request is about: the foreground window, or the first ordinary window
-    /// behind Airglide's own.
+    /// The window a request is about: the foreground window, the app that was last in front
+    /// before Airglide, or the first ordinary window behind Airglide's own.
     public static (nint Window, int Pid) Front(OverlayExclusionPolicy? policy = null)
     {
         policy ??= OverlayExclusionPolicy.AirglideDefault;
+        ActivationHistory.Start();
         nint foreground = GetForegroundWindow();
         if (foreground != 0 && Pid(foreground) is int pid && pid > 0 && !policy.IsExcluded(pid, ProcessName(pid)))
             return (foreground, pid);
-        foreach (var item in CurrentWindowDescriptors())
-            if (!policy.IsExcluded(item) && !item.IsMinimized && item.Title is { Length: > 0 })
-                return (item.WindowID, item.Pid);
-        return (0, -1);
+        WindowCandidate? recent = null;
+        if (ActivationHistory.Last is var last && last != 0 && WindowBounds(last) != null && Pid(last) is int lastPid
+            && lastPid > 0 && !policy.IsExcluded(lastPid, ProcessName(lastPid)))
+            recent = new(last, lastPid, Ordinary(last, WindowTitle(last)), false);
+        var zOrder = CurrentWindowDescriptors()
+            .Where(item => !policy.IsExcluded(item) && !item.IsMinimized && item.Layer == 0)
+            .Select(item => new WindowCandidate(item.WindowID, item.Pid, Ordinary(item.WindowID, item.Title),
+                (GetWindowLongPtrW(item.WindowID, -20) & 0x8) != 0));
+        return PickFront(recent, zOrder);
+    }
+
+    // A titled window of its own that can be seen and clicked: not a tool window, not owned by
+    // another window, not click-through and not fully transparent.
+    static bool Ordinary(nint window, string? title)
+    {
+        if (title is not { Length: > 0 } || GetWindow(window, 4) != 0) return false;
+        long extended = GetWindowLongPtrW(window, -20);
+        const long tool = 0x80, transparent = 0x20, layered = 0x80000;
+        if ((extended & (tool | transparent)) != 0) return false;
+        return (extended & layered) == 0 || !GetLayeredWindowAttributes(window, out _, out byte alpha, out uint flags)
+            || (flags & 2) == 0 || alpha > 0;
+    }
+
+    /// The last window of another app that had the foreground, kept from Windows' own
+    /// foreground notifications on the interface thread.
+    static class ActivationHistory
+    {
+        static nint last;
+        static nint hook;
+        static WinEventProc? callback;
+        public static nint Last => Volatile.Read(ref last);
+
+        public static void Start()
+        {
+            if (Volatile.Read(ref hook) != 0 || Application.Current?.Dispatcher is not { } dispatcher) return;
+            if (!dispatcher.CheckAccess()) { dispatcher.BeginInvoke(Start); return; }
+            callback = (_, _, window, _, _, _, _) => Remember(window);
+            hook = SetWinEventHook(0x0003, 0x0003, 0, callback, 0, 0, 0);
+            Remember(GetForegroundWindow());
+        }
+
+        static void Remember(nint window)
+        {
+            if (window != 0 && Pid(window) is int pid && pid > 0 && pid != Environment.ProcessId)
+                Volatile.Write(ref last, GetAncestor(window, 2) is var top && top != 0 ? top : window);
+        }
     }
 
     static bool IsFront(nint window, int pid)
@@ -490,7 +563,16 @@ sealed partial class NativeControl
         if (window == 0 || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || Pid(window) != pid)
             return false;
         nint foreground = GetForegroundWindow();
-        return foreground == window || foreground == 0 || Pid(foreground) == Environment.ProcessId;
+        return foreground != 0 && (foreground == window || Pid(foreground) == Environment.ProcessId);
+    }
+
+    static bool BringForward(nint window)
+    {
+        nint foreground = GetForegroundWindow();
+        if (foreground == window) return true;
+        if (foreground == 0 || Pid(foreground) != Environment.ProcessId) return false;
+        SetForegroundWindow(window);
+        return GetForegroundWindow() == window;
     }
 
     /// Windows asks for no accessibility permission. It does keep an app from reading the
@@ -512,10 +594,9 @@ sealed partial class NativeControl
     // Never fetch editable fields or text, so a typed value or a line of a document cannot be read.
     static readonly ControlType[] hidden = { ControlType.Edit, ControlType.Text, ControlType.ScrollBar,
         ControlType.Thumb, ControlType.Separator, ControlType.ToolTip, ControlType.Image };
-    static readonly UICondition readable = new AndCondition(
-        new[] { (UICondition)new PropertyCondition(Element.IsPasswordProperty, false) }
-            .Concat(hidden.Select(type => (UICondition)new NotCondition(new PropertyCondition(Element.ControlTypeProperty, type))))
-            .ToArray());
+    // The control view, the tree the cached reads use by default. Children are not filtered by the walker,
+    // so every child read counts against the budget.
+    static readonly TreeWalker walker = TreeWalker.ControlViewWalker;
     static readonly HashSet<string> leaves = new() { "Button", "CheckBox", "RadioButton", "Hyperlink", "ProgressBar", "Slider" };
     static readonly HashSet<string> orderedContainerRoles = new() { "List", "Menu", "DataGrid", "Table", "Tree", "ComboBox" };
     static readonly HashSet<string> itemRoles = new() { "ListItem", "DataItem", "TreeItem", "MenuItem" };
@@ -530,15 +611,34 @@ sealed partial class NativeControl
             Element.LocalizedControlTypeProperty, Element.HelpTextProperty, Element.IsInvokePatternAvailableProperty,
             Element.IsTogglePatternAvailableProperty, Element.IsSelectionItemPatternAvailableProperty,
             Element.IsExpandCollapsePatternAvailableProperty }) cache.Add(property);
+        if (AriaRole != null) cache.Add(AriaRole);
         return cache;
+    }
+
+    // UI Automation's ARIA role, which the managed client knows only by its number.
+    static readonly AutomationProperty? AriaRole = Lookup(30101);
+    static AutomationProperty? Lookup(int id)
+    {
+        try { return AutomationProperty.LookupById(id); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return null; }
     }
 
     static string RoleName(Element element) => element.Cached.ControlType.ProgrammaticName.Split('.').Last();
     static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-    static string? MediaRole(string? localized) => localized?.Trim().ToLowerInvariant() switch
+    // The web's ARIA role, the automation id and the class name say what an element is in any language.
+    // The localized control type is only one more hint, since it is translated.
+    static string? MediaRole(Element node, Element.AutomationElementInformation info)
     {
-        "video" => "Video", "audio" or "media" => "Media", "movie" => "Movie", "canvas" => "Canvas", _ => null
-    };
+        string? aria = null;
+        try { if (AriaRole != null) aria = node.GetCachedPropertyValue(AriaRole) as string; }
+        catch (Exception e) when (IsProviderFailure(e)) { }
+        return new[] { aria, info.AutomationId, info.ClassName, info.LocalizedControlType }
+            .Select(hint => hint?.Trim().ToLowerInvariant() switch
+            {
+                "video" => "Video", "audio" or "media" => "Media", "movie" => "Movie", "canvas" => "Canvas", _ => null
+            })
+            .FirstOrDefault(role => role != null);
+    }
     static bool IsProviderFailure(Exception e) => e is ElementNotAvailableException or InvalidOperationException
         or COMException or ArgumentException or TimeoutException or UnauthorizedAccessException or NullReferenceException;
 
@@ -591,11 +691,14 @@ sealed partial class NativeControl
         ControlSurface surface = nestedRegionID != null ? new ControlSurface.NestedCopy(nestedRegionID) : new ControlSurface.LiveOuter();
         // The items of an open drop-down belong to the window but are drawn in its popup.
         nint hit = GetAncestor(WindowFromPoint(point), 2);
-        if (hit != root && !(popups.Contains(hit) && HitMatches(point, info.Runtime, role, info.Name, info.Bounds)))
+        if (hit != root && !popups.Contains(hit))
         {
             if (!keepCovered || hit == 0) return null;
             surface = new ControlSurface.Occluded(ProcessName(Pid(hit)) ?? "another window", hit);
         }
+        // Inside its own window, the element under the center must be this control, as on the Mac,
+        // so a control behind an in-window overlay is not offered.
+        else if (!HitMatches(point, info.Runtime, role, info.Name, info.Bounds)) return null;
         return new(node, info.Name, role, info.Bounds, windowFrame, displayID, info.Action, surface, info.Subrole,
             info.Identifier, ancestorRoles, containerID, containerRole, orderIndex, window, root, display, calculator,
             info.Runtime, info.Process, policy);
@@ -604,24 +707,34 @@ sealed partial class NativeControl
     // Text inside a button may be returned as a separate descendant, so walk up from the hit.
     // A popup can show an item through a second element, which is the same control when its
     // role, name and place are the same.
+    // Each level is one cached read, so a hit test per control stays within the discovery budget.
     static bool HitMatches(Drawing.Point point, string runtime, string role, string name, Rect bounds)
     {
         Element? hit;
-        try { hit = Element.FromPoint(new Point(point.X, point.Y)); }
+        try { hit = Element.FromPoint(new Point(point.X, point.Y)).GetUpdatedCache(hitRequest); }
         catch (Exception e) when (IsProviderFailure(e)) { return false; }
         for (int depth = 0; hit != null && depth < 8; depth++)
         {
             try
             {
-                if (string.Join(".", hit.GetRuntimeId()) == runtime) return true;
-                var info = hit.Current;
+                if (string.Join(".", (int[])hit.GetCachedPropertyValue(Element.RuntimeIdProperty)) == runtime) return true;
+                var info = hit.Cached;
                 if (info.ControlType.ProgrammaticName.EndsWith("." + role, StringComparison.Ordinal) && !info.IsPassword
                     && info.BoundingRectangle == bounds && info.Name?.Trim() == name) return true;
-                hit = TreeWalker.RawViewWalker.GetParent(hit);
+                hit = TreeWalker.RawViewWalker.GetParent(hit, hitRequest);
             }
             catch (Exception e) when (IsProviderFailure(e)) { return false; }
         }
         return false;
+    }
+
+    static readonly CacheRequest hitRequest = HitRequest();
+    static CacheRequest HitRequest()
+    {
+        var cache = new CacheRequest { TreeFilter = Automation.RawViewCondition };
+        foreach (var property in new[] { Element.RuntimeIdProperty, Element.ControlTypeProperty, Element.IsPasswordProperty,
+            Element.BoundingRectangleProperty, Element.NameProperty }) cache.Add(property);
+        return cache;
     }
 
     /// Refuses a pointer position that is not inside the front window of `pid`.
@@ -653,26 +766,36 @@ sealed partial class NativeControl
         return "\nFront window controls (untrusted, ID role label center):\n" + string.Join("\n", lines);
     }
 
-    /// The control a proposed click or point means: by number, or the one control under its coordinates.
+    /// The control a proposed click means: by number, or the one control under its coordinates.
+    /// Anything but a click has no control to press, as on the Mac.
     public static NativeControl? Target(Step step, IReadOnlyList<NativeControl> controls, CGRect display)
     {
-        if (step.Action is not ("click" or "point")) return null;
-        if (step.Control is int id)
-        {
-            if (id < 1 || id > 48 || id > controls.Count)
-                throw new UserIssue("The requested control isn’t in the current window.");
-            var chosen = controls[id - 1];
-            if (chosen.Surface is ControlSurface.NestedCopy)
-                throw new UserIssue("Refused to click a control inside a nested video or screen-share preview.");
-            return chosen;
-        }
         if (step.Action != "click") return null;
+        if (step.Control is int id) return Numbered(id, controls);
         var point = new CGPoint(
             Math.Min(display.Width - 1, (step.X ?? 0) * display.Width) + display.MinX,
             Math.Min(display.Height - 1, (step.Y ?? 0) * display.Height) + display.MinY);
         var matches = controls.Where(control => control.Frame.Contains(point) && control.Surface.IsLiveOuter).ToList();
         if (matches.Count > 1) throw new UserIssue("More than one control matches the pointer.");
         return matches.FirstOrDefault();
+    }
+
+    /// Where a guidance point that names a control number goes: the center of that control, and nothing to press.
+    public static Step? Placement(Step step, IReadOnlyList<NativeControl> controls, CGRect display)
+    {
+        if (step.Action != "point" || step.Control is not int id) return null;
+        var click = Numbered(id, controls).Click(display);
+        return new Step("point", step.Message, click.X, click.Y);
+    }
+
+    static NativeControl Numbered(int id, IReadOnlyList<NativeControl> controls)
+    {
+        if (id < 1 || id > 48 || id > controls.Count)
+            throw new UserIssue("The requested control isn’t in the current window.");
+        var chosen = controls[id - 1];
+        if (chosen.Surface is ControlSurface.NestedCopy)
+            throw new UserIssue("Refused to click a control inside a nested video or screen-share preview.");
+        return chosen;
     }
 
     static CGRect Bounds(Drawing.Rectangle rectangle) => new(rectangle.X, rectangle.Y, rectangle.Width, rectangle.Height);
@@ -732,10 +855,21 @@ sealed partial class NativeControl
         EnumWindows((handle, _) =>
         {
             if (handle == window || !IsWindowVisible(handle) || Pid(handle) != pid || Cloaked(handle)) return true;
-            if (GetWindow(handle, 4) == window || ClassName(handle) == "#32768") list.Add(handle);
+            if (IsPopup(handle, window)) list.Add(handle);
             return list.Count < 4;
         }, 0);
         return list;
+    }
+
+    // A menu, a drop-down list, or a bare popup the window owns, such as a WPF popup. An owned
+    // dialog with a title bar, like a Find dialog, is a window of its own and not a transient list.
+    static bool IsPopup(nint handle, nint window)
+    {
+        if (ClassName(handle) is "#32768" or "ComboLBox") return true;
+        if (GetWindow(handle, 4) != window) return false;
+        long style = GetWindowLongPtrW(handle, -16);
+        const long popup = 0x80000000, caption = 0x00C00000;
+        return (style & popup) != 0 && (style & caption) != caption;
     }
 
 #if DEBUG
@@ -753,10 +887,34 @@ sealed partial class NativeControl
     }
 #endif
 
-    static bool IsCalculator(int pid, nint window) =>
-        string.Equals(ProcessName(pid), "CalculatorApp", StringComparison.OrdinalIgnoreCase)
-        || (string.Equals(ProcessName(pid), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)
-            && WindowTitle(window) == "Calculator");
+    // Calculator runs as CalculatorApp, alone or hosted in an ApplicationFrameHost frame whose
+    // CoreWindow belongs to it. The title is translated, so it is never used.
+    static bool IsCalculator(int pid, nint window)
+    {
+        if (IsCalculatorProcess(pid)) return true;
+        if (!string.Equals(CachedProcessName(pid), "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)) return false;
+        bool hosted = false;
+        EnumChildWindows(window, (child, _) =>
+        {
+            if (ClassName(child) == "Windows.UI.Core.CoreWindow" && IsCalculatorProcess(Pid(child))) hosted = true;
+            return !hosted;
+        }, 0);
+        return hosted;
+    }
+
+    static bool IsCalculatorProcess(int pid) =>
+        string.Equals(CachedProcessName(pid), "CalculatorApp", StringComparison.OrdinalIgnoreCase);
+
+    // Process names for the calculator test, remembered briefly so each scan does not open the process again.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string? Name, long At)> processNames = new();
+    static string? CachedProcessName(int pid)
+    {
+        long now = Environment.TickCount64;
+        if (processNames.TryGetValue(pid, out var known) && now - known.At < 10_000) return known.Name;
+        string? name = ProcessName(pid);
+        processNames[pid] = (name, now);
+        return name;
+    }
 
     static string? ProcessName(int pid)
     {
@@ -806,6 +964,7 @@ sealed partial class NativeControl
     [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public NativeRect Monitor, Work; public int Flags; }
     delegate bool Visit(nint window, nint argument);
     [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32")] static extern bool IsWindow(nint window);
     [DllImport("user32")] static extern bool IsWindowVisible(nint window);
@@ -815,6 +974,12 @@ sealed partial class NativeControl
     [DllImport("user32")] static extern nint GetAncestor(nint window, int mode);
     [DllImport("user32")] static extern nint GetWindow(nint window, int relation);
     [DllImport("user32")] static extern bool EnumWindows(Visit visit, nint argument);
+    [DllImport("user32")] static extern bool EnumChildWindows(nint parent, Visit visit, nint argument);
+    [DllImport("user32")] static extern nint GetWindowLongPtrW(nint window, int index);
+    [DllImport("user32")] static extern bool GetLayeredWindowAttributes(nint window, out uint key, out byte alpha, out uint flags);
+    delegate void WinEventProc(nint hook, uint type, nint window, int objectID, int childID, uint thread, uint time);
+    [DllImport("user32")] static extern nint SetWinEventHook(uint min, uint max, nint module, WinEventProc callback,
+        uint process, uint thread, uint flags);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(nint window, [Out] char[] text, int count);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, [Out] char[] text, int count);
     [DllImport("user32")] static extern nint MonitorFromRect(ref NativeRect rect, int flags);
@@ -896,6 +1061,8 @@ static class NativeControlChecks
         return "";
     }
 
+    [System.Runtime.InteropServices.DllImport("user32", EntryPoint = "GetForegroundWindow")] static extern nint Foreground();
+
     static async Task<bool> Eventually(Func<bool> condition)
     {
         for (int i = 0; i < 40 && !condition(); i++) await Task.Delay(25);
@@ -923,11 +1090,29 @@ static class NativeControlChecks
             "A control number and a coordinate both resolve to the same control");
         try { NativeControl.Target(new Step("click", Control: 48), controls.Take(3).ToList(), fixture.Display); throw new Exception("Unknown control accepted"); }
         catch (UserIssue) { Checks.Check(true, "A control number outside the window is refused"); }
+        try { NativeControl.Target(new Step("click", Control: 1), new List<NativeControl>(), fixture.Display); throw new Exception("Control accepted without controls"); }
+        catch (UserIssue) { Checks.Check(true, "A control number is refused when the window offers no controls"); }
+        int doneID = controls.IndexOf(done!) + 1;
+        var placed = NativeControl.Placement(new Step("point", "Here", Control: doneID), controls, fixture.Display);
+        Checks.Check(NativeControl.Target(new Step("point", Control: doneID), controls, fixture.Display) == null
+            && placed is { Action: "point", Control: null } && placed.X == done!.Click(fixture.Display).X && placed.Y == done.Click(fixture.Display).Y,
+            "A guidance point that names a control only places the pointer and never presses it");
 
         var named = await fixture.One("done");
         Checks.Check(await named.Revalidate(pid) == null, "A fresh control passes the check before use");
-        await named.Press(pid);
-        Checks.Check(await Eventually(() => fixture.Clicks == 1), "A button is pressed through Invoke without the pointer");
+        // Another of Airglide's own windows has the keyboard; the press brings the target forward first.
+        var other = new Window { Title = "Other", Width = 160, Height = 120, Left = 560, Top = 70, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual };
+        other.Show();
+        other.Activate();
+        try
+        {
+            await Task.Delay(150);
+            await named.Press(pid);
+            Checks.Check(await Eventually(() => fixture.Clicks == 1), "A button is pressed through Invoke without the pointer");
+            Checks.Check(Foreground() == fixture.Handle, "A press first brings the target window in front of Airglide's own");
+        }
+        finally { other.Close(); }
 
         var remember = await fixture.One("Remember");
         var state = new Workspace(pid, "Airglide", "Airglide", new[] { new AppWindowState(pid, fixture.Handle, remember.WindowFrame) });
@@ -1093,6 +1278,95 @@ static class NativeControlChecks
         Checks.Check(context.Contains("Nested video/screen-share regions (do not click copies inside these):\n- videoPlayer (stream-preview) [")
             && context.Split('\n').Count(line => line.Contains("\"Subscribe\"")) == 1 && context.Contains("[Invoke]"),
             "Model context lists the live control once and warns about the preview region");
+    }
+
+    [Check]
+    static async Task AControlBehindAnInWindowOverlayIsNotOffered()
+    {
+        var hidden = new Button { Content = "Hidden", Width = 120, Height = 40, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new(20) };
+        var shown = new Button { Content = "Shown", Width = 120, Height = 40, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new(20, 90, 20, 20) };
+        // An opaque sheet drawn inside the same window, as a dialog overlay in a web page is.
+        var sheet = new Label { Content = "Sign in to continue", Background = Brushes.White, Width = 200, Height = 70,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new(5) };
+        var grid = new Grid();
+        grid.Children.Add(hidden);
+        grid.Children.Add(shown);
+        grid.Children.Add(sheet);
+        var window = new Window { Title = "Overlay fixture", Content = grid, Width = 320, Height = 240, Left = 90, Top = 70,
+            WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true };
+        window.Show();
+        window.Activate();
+        try
+        {
+            await Task.Delay(350);
+            nint handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var screen = Forms.Screen.FromHandle(handle).Bounds;
+            var display = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
+            var all = await NativeControl.Scan(pid, display, null, handle, open);
+            var located = await NativeControl.Resolve("Where is the Hidden button?", display, pid, handle, open);
+            int labelled = (await NativeControl.Scan(pid, display, "Hidden", handle, open)).Count;
+            bool unseen = all.Any(control => control.Name == "Shown") && all.All(control => control.Name != "Hidden")
+                && labelled == 0 && located.Control == null;
+            Checks.Check(unseen, "A control behind an overlay inside its own window is neither listed nor located" + (unseen ? "" :
+                $" · listed {string.Join(", ", all.Select(control => control.Name))}, by label {labelled}, located {located.Resolution.GetType().Name}"));
+        }
+        finally { window.Close(); }
+    }
+
+    [Check]
+    static async Task ALongListGivesAPartialScanInTime()
+    {
+        var list = new ListBox { Height = 260, Margin = new(6) };
+        VirtualizingPanel.SetIsVirtualizing(list, false);
+        for (int i = 1; i <= 3000; i++) list.Items.Add($"Item {i}");
+        var panel = new StackPanel();
+        panel.Children.Add(new Button { Content = "Before", Margin = new(6), HorizontalAlignment = HorizontalAlignment.Left });
+        panel.Children.Add(list);
+        var window = new Window { Title = "Long list fixture", Content = panel, Width = 320, Height = 380, Left = 90, Top = 70,
+            WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true };
+        window.Show();
+        window.Activate();
+        try
+        {
+            await Task.Delay(500);
+            nint handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var screen = Forms.Screen.FromHandle(handle).Bounds;
+            var display = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
+            var clock = Stopwatch.StartNew();
+            var capture = await NativeControl.CaptureSnapshot(display, pid, handle, open);
+            long elapsed = clock.ElapsedMilliseconds;
+            // Reading the list may run out of time; what was read before it is still returned.
+            bool partial = capture.Controls.Any(control => control.Name == "Before") && elapsed < 1300;
+            Checks.Check(partial, $"A window with a three-thousand item list still gives what it read in time ({elapsed} ms, {capture.Controls.Count} controls)" +
+                (partial ? "" : $" · {capture.Controls.Count} controls: {string.Join(", ", capture.Controls.Take(12).Select(control => $"{control.Name} {control.Surface}"))}"));
+            Checks.Check((await NativeControl.Scan(pid, display, "Item 3000", handle, open)).Count == 0,
+                "A labelled search that cannot see the whole list finds nothing");
+        }
+        finally { window.Close(); }
+    }
+
+    [Check]
+    static async Task AnOwnedDialogIsNotAPopupList()
+    {
+        using var fixture = new Fixture();
+        await fixture.Show();
+        var dialog = new Window { Title = "Find", Owner = fixture.Window, Width = 220, Height = 140, ShowActivated = false,
+            ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = fixture.Window.Left + fixture.Window.Width + 20, Top = fixture.Window.Top,
+            Content = new Button { Content = "Find Next", Margin = new(12) } };
+        dialog.Show();
+        try
+        {
+            fixture.Window.Activate();
+            await Task.Delay(300);
+            var first = await fixture.Scan("the first one");
+            var controls = await fixture.Scan();
+            Checks.Check(first.Count == 1 && first[0].Name == "Alex Rivera" && controls.All(control => control.Name != "Find Next"),
+                "An owned dialog with a title bar is not read as the window's popup list");
+        }
+        finally { dialog.Close(); }
     }
 
     [Check]

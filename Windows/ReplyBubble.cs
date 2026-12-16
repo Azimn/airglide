@@ -132,8 +132,13 @@ sealed partial class Bubble : Grid
     {
         if (words.Length == 0) { Clear(); return; }
         var wanted = style ?? new();
-        if (Reply is Reply current && current.Text == words && current.Style != wanted) Show(current.Styled(wanted));
-        else Show(new Reply(words).Styled(wanted));
+        if (Reply is Reply current && current.Text == words)
+        {
+            // Nothing new keeps the reveal and zoom already on screen, as on the Mac.
+            if (current.Style != wanted) Show(current.Styled(wanted));
+            return;
+        }
+        Show(new Reply(words).Styled(wanted));
     }
 
     /// Shows a reply as laid out for a display of this size, in device-independent units.
@@ -164,6 +169,7 @@ sealed partial class Bubble : Grid
         thumb.Margin = new(0, 0, -9 * size, 0);
         thumb.Background = new SolidColorBrush(Tint(style.Ink, 0.5));
         body.Background = new SolidColorBrush(fill);
+        body.Effect ??= CoachingShadow.Make(0.14, 12, 3);
         body.CornerRadius = new(21 * size);
         body.Padding = new(15 * size, 9 * size, 15 * size, 9 * size);
         double diameter = 16 * Math.Min(1.6, size);
@@ -441,6 +447,21 @@ partial class Bubble
                 "The reply window hugs the bubble instead of covering the display");
         }
         finally { overlay.Close(); }
+    }
+
+    [Check]
+    static void ARepeatedWriteKeepsTheReplyOnScreen()
+    {
+        var bubble = new Bubble();
+        var bold = new ReplyStyle(bold: true, scale: 2);
+        bubble.Write("Ready", bold);
+        var first = bubble.Reply;
+        bubble.Write("Ready", bold);
+        Checks.Check(first != null && ReferenceEquals(first, bubble.Reply),
+            "Writing the same words in the same style again keeps the reply, its reveal and its zoom");
+        bubble.Write("Ready", new ReplyStyle(bold: true, scale: 3));
+        Checks.Check(bubble.Reply is { Text: "Ready" } restyled && !ReferenceEquals(first, restyled) && restyled.Style.Scale == 3,
+            "The same words in a new style restyle the reply that is there");
     }
 
     [Check]

@@ -32,6 +32,27 @@ sealed partial class NativeControl
         return digit < 0 ? null : digit.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    /// One top-level window, front to back, as seen while Airglide has the keyboard. Only an
+    /// ordinary window can be the app a request is about: not a tool window, an owned window, or
+    /// one that cannot be seen or clicked.
+    internal readonly record struct WindowCandidate(nint Window, int Pid, bool Ordinary, bool Topmost);
+
+    /// The app most recently in front, or else the first ordinary window behind Airglide's own.
+    /// A window that stays on top of everything, such as picture-in-picture or meeting controls,
+    /// counts only when nothing else is there.
+    internal static (nint Window, int Pid) PickFront(WindowCandidate? recent, IEnumerable<WindowCandidate> zOrder)
+    {
+        if (recent is { Ordinary: true } last) return (last.Window, last.Pid);
+        WindowCandidate? onTop = null;
+        foreach (var candidate in zOrder)
+        {
+            if (!candidate.Ordinary) continue;
+            if (!candidate.Topmost) return (candidate.Window, candidate.Pid);
+            onTop ??= candidate;
+        }
+        return onTop is { } chosen ? (chosen.Window, chosen.Pid) : (0, -1);
+    }
+
     public static string? ControlName(string? title, string? description, string? attributed, string? calculatorID)
     {
         if (calculatorID != null && Digit(calculatorID) is string number) return number;

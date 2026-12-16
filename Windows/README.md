@@ -64,7 +64,7 @@ Vision requests send the selected display as JPEG, app names, up to 48 visible f
 - Point or click also accepts normalized x and y. For coordinate clicks inside a recognized control Airglide uses the center of the smallest matching control. Other coordinate clicks rely on window and position checks. Highlight adds width and height. Scroll adds signed pixels up to 1200 in magnitude, positive up.
 - Use type with single-line text up to 240 UTF-16 units or key with text equal to return, tab, escape, left, right, up, down or delete.
 - Use done with message and optional style fields color (#RRGGBB), scale (0.75–4), bold, italic and underline.
-- Enable **Review individual desktop inputs** in a vision profile to review each click, type, scroll or key. Check the proposed action and target before **Allow once**. The app rechecks foreground window, process, focused control, geometry and pointer destination. Repeated unchanged attempts pause and a turn has a ten-step limit. Apps can reject synthetic input.
+- Enable **Review individual desktop inputs** in a vision profile to review each click, type, scroll or key. Check the proposed action and target before **Allow once**. The app rechecks foreground window, process, focused control, geometry and pointer destination. Repeated unchanged attempts pause and a turn has a ten-step limit. Apps can reject synthetic input. A scroll amount is a Windows wheel delta, 120 for one notch of the wheel; how far a notch moves is up to each app.
 
 ## Build from source
 

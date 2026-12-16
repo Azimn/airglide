@@ -266,7 +266,7 @@ public class ProviderLimitsTests
         var asked = Assert.IsType<ReviewDecision.RequireReview>(
             ReviewPolicy.Evaluate(new Step("scroll", X: .5, Y: .5, Pixels: -300), manual)).Request;
         Assert.Equal("Approve action once", asked.Title);
-        Assert.Equal("Scroll -300 px", asked.ActionLabel);
+        Assert.Equal("Scroll -300 (wheel delta, 120 per notch)", asked.ActionLabel);
         Assert.Equal("App: Notepad", asked.Summary);
         Assert.False(asked.RequiresExplicitAffirmation);
         Assert.Null(asked.ShortcutHint);

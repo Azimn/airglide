@@ -283,7 +283,9 @@ static class GuidanceChecks
         try
         {
             bool good = await Prove("composited", primary, false);
-            if (good && Desktop.GuidanceComposited) Checks.Check(true, "A compositor-blended pointer window is transparent and click-through on this renderer");
+            if (!Desktop.GuidanceComposited)
+                MotionReport.Skip($"Compositor-blended pointer window: {Desktop.GuidanceCompositedIssue ?? "unavailable"}. Airglide fell back to the layered window, which passed the same proof: {good}.");
+            else if (good) Checks.Check(true, "A compositor-blended pointer window is transparent and click-through on this renderer");
             else MotionReport.Skip("Compositor-blended pointer window is not transparent on this renderer. Airglide keeps the layered window.");
         }
         finally
@@ -544,6 +546,23 @@ partial class Bar
             }
             bar.Actions.OnDrag!(new CGSize(-1600, 0), true);
             MotionReport.Add(pacing.Stop());
+            // The same drag with the window narrowed to the mark, to show what the wide transparent window costs.
+            double wide = bar.Width;
+            bar.Actions.OnResetPosition!();
+            bar.Left += (wide - 200) / 2;
+            bar.Width = 200;
+            await Task.Delay(300);
+            pacing = FramePacing.Start("drag with a window as narrow as the mark");
+            for (int step = 1; step <= 40; step++)
+            {
+                bar.Actions.OnDrag!(new CGSize(-step * 40, step % 3), false);
+                await Task.Delay(15);
+            }
+            bar.Actions.OnDrag!(new CGSize(-1600, 0), true);
+            MotionReport.Add(pacing.Stop(), own: false);
+            bar.Actions.OnResetPosition!();
+            await Task.Delay(300);
+            bar.Actions.OnDrag!(new CGSize(-1600, 0), true);
             double left = area.Left / scale + CompactWidth / 2 + 14;
             Checks.Check(bar.dock is PanelDock.TopLeft && Math.Abs(bar.Left + bar.Width / 2 - left) <= 1 && Math.Abs(bar.Top - (area.Top / scale + 2)) <= 1,
                 "A drag to the corner snaps the mark to the top left of the work area");

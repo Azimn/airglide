@@ -404,7 +404,11 @@ sealed partial class NativeControl
                     entry.AncestorRoles, entry.ContainerID, entry.ContainerRole, entry.OrderIndex,
                     activeNestedRegionID, keepCovered, popups, policy, label) is { } match)
             {
-                results.Add(match);
+                // A popup can be reached from its own window and from the control that opened it.
+                // Keep one entry, the one that knows its list.
+                int known = results.FindIndex(item => item.runtime == match.runtime);
+                if (known < 0) results.Add(match);
+                else if (results[known].ContainerRole == null && match.ContainerRole != null) results[known] = match;
                 if (label != null && results.Count(item => item.Surface.IsLiveOuter) > 1) return Current(true);
             }
 
@@ -969,7 +973,7 @@ static class NativeControlChecks
                 && third.Count == 1 && third[0].Name == "Blue";
             string seen = resolved ? "" : $" · open {colors.IsDropDownOpen}, popups {NativeControl.Trace(handle, pid)}, controls " +
                 string.Join("; ", (await NativeControl.CaptureSnapshot(display, pid, handle, open)).Controls.Select(control =>
-                    $"{control.Role} {control.Name} #{control.OrderIndex} in {control.ContainerRole} {control.Surface}"));
+                    $"{control.Role} {control.Name} #{control.OrderIndex} in {control.ContainerRole} under {string.Join(">", control.AncestorRoles)}"));
             Checks.Check(resolved, "The first one resolves against the open drop-down, which is a window of its own" + seen);
             var covered = await NativeControl.Scan(pid, display, "Apply", handle, open);
             var center = below.PointToScreen(new Point(below.ActualWidth / 2, below.ActualHeight / 2));

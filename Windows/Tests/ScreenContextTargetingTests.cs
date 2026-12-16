@@ -28,7 +28,7 @@ public class ScreenContextTargetingTests
     // The first one: screen and app context
 
     [Fact]
-    public void TestSD11FirstOneSelectsFirstVisibleContactAndCapturesTransientList()
+    public void TestFirstOneSelectsFirstVisibleContactAndCapturesTransientList()
     {
         var query = TargetQuery.Parse("The first one");
         Assert.NotNull(query);
@@ -74,7 +74,7 @@ public class ScreenContextTargetingTests
     }
 
     [Fact]
-    public void TestSD11MultipleOrderedRegionsDetectAmbiguity()
+    public void TestMultipleOrderedRegionsDetectAmbiguity()
     {
         var query = TargetQuery.Parse("The first one")!;
         var windowFrame = new CGRect(0, 0, 1200, 800);
@@ -99,7 +99,7 @@ public class ScreenContextTargetingTests
     }
 
     [Fact]
-    public void TestSD11ScrollOrListChangeInvalidatesStaleTarget()
+    public void TestScrollOrListChangeInvalidatesStaleTarget()
     {
         var windowFrame = new CGRect(100, 100, 800, 600);
         var window = new WindowDescriptor(103, appPID, "Outlook", windowFrame, ZIndex: 0);
@@ -121,7 +121,7 @@ public class ScreenContextTargetingTests
     // Locate controls in a recursive screen share
 
     [Fact]
-    public void TestSD66RecursiveScreenShareSeparatesOuterLiveControlFromNestedVideoCopy()
+    public void TestRecursiveScreenShareSeparatesOuterLiveControlFromNestedVideoCopy()
     {
         var query = TargetQuery.Parse("Where is the Subscribe button on the show's YouTube page?");
         Assert.NotNull(query);
@@ -173,7 +173,7 @@ public class ScreenContextTargetingTests
     }
 
     [Fact]
-    public void TestSD66NestedOnlyCopyRefusedWhenOuterControlMissing()
+    public void TestNestedOnlyCopyRefusedWhenOuterControlMissing()
     {
         var query = TargetQuery.Parse("Click the Subscribe button")!;
         var browserFrame = new CGRect(0, 25, 1440, 875);
@@ -193,7 +193,7 @@ public class ScreenContextTargetingTests
     }
 
     [Fact]
-    public void TestSD66PresenterTileOcclusionAndChannelChangeDetected()
+    public void TestPresenterTileOcclusionAndChannelChangeDetected()
     {
         var browserFrame = new CGRect(0, 25, 1440, 875);
         var browserWindow = new WindowDescriptor(203, appPID, "Google Chrome", browserFrame, ZIndex: 1);

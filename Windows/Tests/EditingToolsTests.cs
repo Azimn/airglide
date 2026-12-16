@@ -141,11 +141,11 @@ public class EditingToolsTests : IDisposable
     }
 
     [Fact]
-    public Task TestSD41AndSD42MovieEditingExportCancelRetryAndVerify() => MovieEditingExportCancelRetryAndVerify(false);
+    public Task TestMovieEditingExportCancelRetryAndVerify() => MovieEditingExportCancelRetryAndVerify(false);
 
     /// The same conversation against the real media tools, on systems that have them.
     [Fact]
-    public async Task TestSD41AndSD42MovieEditingWithInstalledMediaTools()
+    public async Task TestMovieEditingWithInstalledMediaTools()
     {
         if (!FfmpegEngine.Installed) return;
         await MovieEditingExportCancelRetryAndVerify(true);
@@ -222,7 +222,7 @@ public class EditingToolsTests : IDisposable
     // MARK: - Shader code and live visual iteration
 
     [Fact]
-    public async Task TestSD31ShaderIterationGridCountAndSeparateSave()
+    public async Task TestShaderIterationGridCountAndSeparateSave()
     {
         var tools = new EditingTools(tempDir);
 
@@ -257,7 +257,7 @@ public class EditingToolsTests : IDisposable
     // MARK: - Vector clock, timed repeated edits, cancellation and reopen
 
     [Fact]
-    public async Task TestSD34AndSD36VectorClockTimedEditsCancelAndReopen()
+    public async Task TestVectorClockTimedEditsCancelAndReopen()
     {
         var tools = new EditingTools(tempDir) { SecondsHandStepInterval = TimeSpan.FromMilliseconds(10) };
 
@@ -310,7 +310,7 @@ public class EditingToolsTests : IDisposable
     // MARK: - Shortcut workflow creation and permission separation
 
     [Fact]
-    public async Task TestSD52ShortcutsCreationPermissionAndDenial()
+    public async Task TestShortcutsCreationPermissionAndDenial()
     {
         var mock = new MockShortcutHost { Installed = { "Morning Brief" } };
         var tools = new EditingTools(tempDir, mock);
@@ -353,7 +353,7 @@ public class EditingToolsTests : IDisposable
     // MARK: - Non-destructive photo editing, overexposure refinement and save verification
 
     [Fact]
-    public async Task TestSD64PhotoEditingLayersRefinementAndReopenVerification()
+    public async Task TestPhotoEditingLayersRefinementAndReopenVerification()
     {
         string photoURL = MakeUnderexposedPhoto("underexposed-dog.png");
         var tools = new EditingTools(tempDir);

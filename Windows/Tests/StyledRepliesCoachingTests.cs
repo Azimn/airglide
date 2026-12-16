@@ -3,7 +3,7 @@ namespace Airglide;
 public class StyledRepliesCoachingTests
 {
     [Fact]
-    public void TestSD09OnScreenAnswersSizingRepositionAndDismissal()
+    public void TestOnScreenAnswersSizingRepositionAndDismissal()
     {
         var reply = new Reply("Yes, I can hear you");
         var redAction = reply.Edit("Write that in red");
@@ -47,7 +47,7 @@ public class StyledRepliesCoachingTests
     }
 
     [Fact]
-    public void TestSD10ContextualCoachingAnchoredArrowAndGreenBackground()
+    public void TestContextualCoachingAnchoredArrowAndGreenBackground()
     {
         var store = new AnnotationStore();
         var display = new CGRect(0, 0, 1440, 900);
@@ -101,7 +101,7 @@ public class StyledRepliesCoachingTests
     }
 
     [Fact]
-    public void TestSD10ChangedTargetMovedControlAndDeniedAccess()
+    public void TestChangedTargetMovedControlAndDeniedAccess()
     {
         var store = new AnnotationStore();
         var display = new CGRect(0, 0, 1440, 900);
@@ -155,7 +155,7 @@ public class StyledRepliesCoachingTests
     }
 
     [Fact]
-    public void TestSD35VisualDesignProposalLiveChecklistAndRecovery()
+    public void TestVisualDesignProposalLiveChecklistAndRecovery()
     {
         var store = new AnnotationStore();
         var sketch = new[]
@@ -214,7 +214,7 @@ public class StyledRepliesCoachingTests
     }
 
     [Fact]
-    public void TestSD47MandarinAnnotationsStagedDrawingResizeOcclusionAndClearScreen()
+    public void TestMandarinAnnotationsStagedDrawingResizeOcclusionAndClearScreen()
     {
         var store = new AnnotationStore();
         var screen = new CGSize(1440, 900);

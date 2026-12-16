@@ -29,7 +29,7 @@ public class IntentPlannerTests
     // MARK: - Context, correction and ambiguity
 
     [Fact]
-    public void SD14AmbiguousRecipientTracksChipsClarifiesAndStopsWithDraft()
+    public void AmbiguousRecipientTracksChipsClarifiesAndStopsWithDraft()
     {
         var context = new PlanContext();
         var caps = new PlannerCapabilities();
@@ -59,7 +59,7 @@ public class IntentPlannerTests
     }
 
     [Fact]
-    public void SD14NoTheOtherOneWrongTargetCorrectionAndWeakModelGuard()
+    public void NoTheOtherOneWrongTargetCorrectionAndWeakModelGuard()
     {
         var context = new PlanContext();
         var caps = new PlannerCapabilities();
@@ -92,7 +92,7 @@ public class IntentPlannerTests
     }
 
     [Fact]
-    public void SD14RelativeFollowUpAndStoppingCriterionNarrowing()
+    public void RelativeFollowUpAndStoppingCriterionNarrowing()
     {
         var context = new PlanContext();
         context.Referents[ReferentKind.TargetApp] = "Premiere";
@@ -117,7 +117,7 @@ public class IntentPlannerTests
     // MARK: - Redirect around waiting and paint incrementally
 
     [Fact]
-    public void SD44RedirectAroundWaitIncrementalStagesDialogInterruptAndIndependentResume()
+    public void RedirectAroundWaitIncrementalStagesDialogInterruptAndIndependentResume()
     {
         var context = new PlanContext { WaitingOn = new PendingWait("Game Launcher", "update pending", "Launch game") };
         var caps = new PlannerCapabilities();
@@ -160,7 +160,7 @@ public class IntentPlannerTests
     }
 
     [Fact]
-    public void SD44DeniedAccessWithoutScreenOrCanvasTool()
+    public void DeniedAccessWithoutScreenOrCanvasTool()
     {
         var context = new PlanContext { WaitingOn = new PendingWait("Launcher", "update pending") };
         var deniedCaps = new PlannerCapabilities(
@@ -180,7 +180,7 @@ public class IntentPlannerTests
     // MARK: - From guidance to execution and constraint changes
 
     [Fact]
-    public void SD51GuidanceToExecutionAndPartialConstraintPreservation()
+    public void GuidanceToExecutionAndPartialConstraintPreservation()
     {
         var context = new PlanContext();
         var caps = new PlannerCapabilities();
@@ -221,7 +221,7 @@ public class IntentPlannerTests
     }
 
     [Fact]
-    public void SD51DeniedExecutionWhenAccessibilityRevoked()
+    public void DeniedExecutionWhenAccessibilityRevoked()
     {
         var context = new PlanContext();
         var readOnlyCaps = new PlannerCapabilities(
@@ -241,7 +241,7 @@ public class IntentPlannerTests
     // MARK: - Correct a mishearing and consult a source
 
     [Fact]
-    public void SD65MishearingRecoverySourceExtractionAndUnrelatedEditBlock()
+    public void MishearingRecoverySourceExtractionAndUnrelatedEditBlock()
     {
         var context = new PlanContext();
         var caps = new PlannerCapabilities();
@@ -286,7 +286,7 @@ public class IntentPlannerTests
     }
 
     [Fact]
-    public void SD65AmbiguousSourceLookupClarifiesAndResolves()
+    public void AmbiguousSourceLookupClarifiesAndResolves()
     {
         var context = new PlanContext();
         var caps = new PlannerCapabilities();

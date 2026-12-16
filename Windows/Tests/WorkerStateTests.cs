@@ -68,7 +68,7 @@ public class WorkerStateTests
     }
 
     [Fact]
-    public void TestFocusModeAndForegroundChangeTracking_SD13()
+    public void TestFocusModeAndForegroundChangeTracking()
     {
         var coordinator = new WorkerCoordinator { FocusMode = FocusMode.KeepFocusInAirglide };
 
@@ -96,7 +96,7 @@ public class WorkerStateTests
     }
 
     [Fact]
-    public void TestSteeringSecondTaskAndCancellationIsolation_SD50()
+    public void TestSteeringSecondTaskAndCancellationIsolation()
     {
         var coordinator = new WorkerCoordinator();
         var lane = new WorkLane();
@@ -138,7 +138,7 @@ public class WorkerStateTests
     }
 
     [Fact]
-    public void TestListingCurrentPendingAndHistoricalWork_SD55()
+    public void TestListingCurrentPendingAndHistoricalWork()
     {
         var coordinator = new WorkerCoordinator();
         var t0 = Epoch.AddSeconds(2_000);

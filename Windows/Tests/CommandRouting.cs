@@ -29,6 +29,29 @@ public class CommandRouting
     });
 
     [Fact]
+    public void TestDeniedReviewCancelsOnlyThatRequest() => MainActor.Run(async () =>
+    {
+        var (session, _, _) = Sessions.Make();
+        session.Submit("Can you hear me?");
+        var first = session.Current;
+        session.Submit("Show my task history");
+        for (int i = 0; i < 100 && session.Pending == null; i++) await Task.Delay(10);
+        var waiting = session.PendingWorker;
+        Assert.NotNull(waiting);
+        Assert.Equal(WorkerStatus.WaitingForApproval, waiting!.Status);
+        var task = waiting.Task;
+        session.DenyReview();
+        await task!.Value;
+        Assert.Null(session.Pending);
+        Assert.Equal(WorkerStatus.Cancelled, waiting.Status);
+        Assert.Null(waiting.Result);
+        Assert.Null(waiting.Error);
+        Assert.Equal("I can read your message", first.Result?.Text);
+        Assert.False(session.InputLane.Occupied);
+        session.Stop();
+    });
+
+    [Fact]
     public void TestIndependentRequestsDoNotInheritConversation() => MainActor.Run(() =>
     {
         var (session, _, _) = Sessions.Make();

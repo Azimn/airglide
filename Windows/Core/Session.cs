@@ -268,7 +268,9 @@ sealed class Session
         token.ThrowIfCancellationRequested();
         if (humanControl) throw new UserIssue("You have control. Say “go ahead and take control” to resume.");
         worker.SetStatus(WorkerStatus.WaitingForApproval, "Needs approval");
-        var decision = review = new TaskCompletionSource<bool>();
+        // The answer is delivered after the caller returns, so a cancellation that
+        // comes with it is seen first.
+        var decision = review = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         PendingWorker = worker;
         Pending = step;
         Publish();

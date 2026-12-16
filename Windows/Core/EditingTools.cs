@@ -410,7 +410,8 @@ sealed class EditingTools
         {
             if (lower.Contains("square") && Has(lower, "document", "make a square", "new square"))
                 return new Intent.VectorNewSquare(ExtractFirstPositiveNumber(lower));
-            if (Has(lower, "draw a clock", "draw an analog clock", "draw the clock")) return new Intent.VectorDrawClock();
+            // Whisper drops the article: "Draw clock."
+            if (Regex.IsMatch(lower, @"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock\b", RegexOptions.CultureInvariant)) return new Intent.VectorDrawClock();
             if (Has(lower, "fine ticks", "add ticks")) return new Intent.VectorAddFineTicks();
             if (Has(lower, "move the seconds hand", "move seconds hand"))
                 return new Intent.VectorMoveSecondsHand(ExtractFirstPositiveNumber(lower) is double steps ? (int)Math.Min(steps, 1000) : 9);
@@ -486,12 +487,12 @@ sealed class EditingTools
 }
 
 /// A clock time the way speech recognizers write one. Neither Whisper nor Windows speech reliably writes
-/// the colon: "10:10", "10.10", "10 10", "1010", "10.10 p.m." and "ten ten" all count. Digits without a
+/// the colon: "10:10", "10.10", "10/10", "10 10", "1010", "10.10 p.m." and "ten ten" all count. Digits without a
 /// separator, such as "905", count only when they make a valid time.
 static class SpokenTime
 {
     const string Half = @"(?:\s*([ap])\.?\s?m\.?)?";
-    const string Separated = @"([0-9]{1,2})[:.\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])" + Half;
+    const string Separated = @"([0-9]{1,2})[:./\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])" + Half;
     const string Joined = @"([0-9]{1,2})([0-9]{2})(?![0-9])" + Half;
 
     /// The first time in the text: digits with or without a separator, then number words.

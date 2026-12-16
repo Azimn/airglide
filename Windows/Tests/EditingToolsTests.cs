@@ -105,6 +105,9 @@ public class EditingToolsTests : IDisposable
         Assert.True(EditingTools.Accepts("Make a two-by-two grid"));
         Assert.True(EditingTools.Accepts("Make a new square document"));
         Assert.True(EditingTools.Accepts("Could you draw a clock"));
+        Assert.True(EditingTools.Accepts("Draw clock."));
+        Assert.True(EditingTools.Accepts("draw an analogue clock"));
+        Assert.True(EditingTools.Accepts("Draw the analog clock!"));
         Assert.True(EditingTools.Accepts("Make that the current time"));
         Assert.True(EditingTools.Accepts("Can you move the seconds hand?"));
         Assert.True(EditingTools.Accepts("Let's export this and title it I Love Me"));
@@ -261,8 +264,9 @@ public class EditingToolsTests : IDisposable
     {
         var tools = new EditingTools(tempDir);
         await tools.Perform("Make a new square document 600", display);
-        await tools.Perform("Draw a clock", display);
-        foreach (string spoken in new[] { "Set the clock to 10:10", "Set the clock to 10.10", "set the clock to 10 10",
+        await tools.Perform("Draw clock.", display);
+        Assert.Equal(12, tools.Vector.InspectClock().NumeralCount);
+        foreach (string spoken in new[] { "Set the clock to 10:10", "Set the clock to 10.10", "set the clock to 10 10", "Set the clock to 10/10",
             "Set the clock to 1010", "Set the clock to 10:10am", "Set the clock to 10.10 p.m.", "Set the clock to ten ten" })
         {
             await tools.Perform("Set clock to 3:00", display);

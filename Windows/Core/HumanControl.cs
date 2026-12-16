@@ -62,6 +62,8 @@ abstract record ControlDecision
     public sealed record PausedForPrivacy(PrivacyPauseReason Reason) : ControlDecision;
     public sealed record Stopped(StopSource Source) : ControlDecision;
     public sealed record BusyWithAnotherAssistant(Guid OwnerWorkerID) : ControlDecision;
+    /// Whether a password field has the keyboard could not be read in time, so this attempt waits.
+    public sealed record SecureInputUnknown : ControlDecision;
 
     public bool IsAllowed => this is Allowed;
 
@@ -71,6 +73,7 @@ abstract record ControlDecision
         YieldToHuman yielded => new UserIssue(yielded.Reason.Message),
         PausedForPrivacy paused => new UserIssue(paused.Reason.Message),
         Stopped => new UserIssue("Stopped. Send a new request to continue."),
+        SecureInputUnknown => new UserIssue("Couldn’t confirm that no password field has the keyboard. Try again."),
         _ => new UserIssue("Another assistant currently owns desktop input.")
     };
 }
@@ -134,8 +137,9 @@ sealed record ControlHandoffComparison(
 /// independent hardware keyboards: shared input has a single lane and the person wins it.
 sealed class HumanControlCoordinator
 {
-    /// Tells whether a password field or the secure desktop has the keyboard. The Windows half installs it.
-    public static Func<bool>? SystemSecureInputCheck { get; set; }
+    /// Tells whether a password field or the secure desktop has the keyboard, or null when that could not be
+    /// read in time. The Windows half installs it.
+    public static Func<bool?>? SystemSecureInputCheck { get; set; }
 
     public ControlOwner Owner { get; private set; } = new ControlOwner.Idle();
     public PointerContentionEvent? LastContention { get; private set; }
@@ -148,7 +152,7 @@ sealed class HumanControlCoordinator
 
     readonly List<ControlTimelineEvent> timeline = new();
     readonly Func<DateTimeOffset> clock;
-    readonly Func<bool> secureInputCheck;
+    readonly Func<bool?> secureInputCheck;
     DateTimeOffset? lastHumanActivityAt;
     ContentionReason lastHumanReason = new ContentionReason.HumanPointerMoved(0);
     CGPoint? lastAssistantPoint;
@@ -159,12 +163,14 @@ sealed class HumanControlCoordinator
         double pointerMoveThreshold = 24.0,
         TimeSpan? humanCooldown = null,
         Func<DateTimeOffset>? clock = null,
-        Func<bool>? secureInputCheck = null)
+        Func<bool>? secureInputCheck = null,
+        Func<bool?>? secureInputReading = null)
     {
         PointerMoveThreshold = pointerMoveThreshold;
         HumanCooldown = humanCooldown ?? TimeSpan.FromSeconds(1.5);
         this.clock = clock ?? SteadyClock.Now;
-        this.secureInputCheck = secureInputCheck ?? (() => SystemSecureInputCheck?.Invoke() ?? false);
+        this.secureInputCheck = secureInputReading ?? (secureInputCheck is { } check ? () => check()
+            : () => SystemSecureInputCheck is { } system ? system() : false);
     }
 
     public void RegisterSideDeskWorker(Guid workerID, uint on) => sideDeskWorkers[workerID] = on;
@@ -216,11 +222,18 @@ sealed class HumanControlCoordinator
     {
         if (Owner is ControlOwner.Stopped stopped) return new ControlDecision.Stopped(stopped.Source);
         if (Owner is ControlOwner.PausedForPrivacy paused) return new ControlDecision.PausedForPrivacy(paused.Reason);
-        if (usesSharedInput && secureInputCheck())
+        if (usesSharedInput)
         {
-            var reason = new PrivacyPauseReason.SecureInputActive();
-            PauseForPrivacy(reason);
-            return new ControlDecision.PausedForPrivacy(reason);
+            // An answer that did not come in time refuses this attempt only. Pausing on it would never clear.
+            switch (secureInputCheck())
+            {
+                case true:
+                    var reason = new PrivacyPauseReason.SecureInputActive();
+                    PauseForPrivacy(reason);
+                    return new ControlDecision.PausedForPrivacy(reason);
+                case null:
+                    return new ControlDecision.SecureInputUnknown();
+            }
         }
         // Non-disruptive SideDesk work does not inject input events or compete for the shared pointer.
         if (!usesSharedInput) return new ControlDecision.Allowed();
@@ -393,5 +406,52 @@ sealed class HumanControlCoordinator
     {
         timeline.Add(new ControlTimelineEvent(kind, clock(), workerID, displayID, detail));
         Changed?.Invoke();
+    }
+}
+
+/// Reads whether a password field has the keyboard without holding the caller up: a quick check first, then
+/// a slower read that gets a short time limit. A read that runs over the limit keeps going in the background,
+/// and a later call uses its answer while it is fresh.
+sealed class SecureInputReader
+{
+    readonly Func<bool> quick;
+    readonly Func<bool> slow;
+    readonly TimeSpan limit, freshFor;
+    readonly Func<double> now;
+    Task<bool>? reading;
+    sealed record Known(bool Value, double At);
+    Known? last;
+
+    public SecureInputReader(Func<bool> quick, Func<bool> slow, TimeSpan? limit = null, TimeSpan? freshFor = null, Func<double>? now = null)
+    {
+        (this.quick, this.slow) = (quick, slow);
+        this.limit = limit ?? TimeSpan.FromMilliseconds(150);
+        this.freshFor = freshFor ?? TimeSpan.FromMilliseconds(300);
+        this.now = now ?? (() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
+    }
+
+    /// True or false when known, null when the answer could not be read in time.
+    public bool? Read()
+    {
+        if (quick()) return true;
+        if (Volatile.Read(ref last) is { } known && now() - known.At < freshFor.TotalSeconds) return known.Value;
+        var running = Volatile.Read(ref reading);
+        if (running == null)
+        {
+            var started = new Task<bool>(slow);
+            running = Interlocked.CompareExchange(ref reading, started, null) ?? started;
+            if (running == started)
+            {
+                started.ContinueWith(done =>
+                {
+                    if (done.Status == TaskStatus.RanToCompletion) Volatile.Write(ref last, new Known(done.Result, now()));
+                    Volatile.Write(ref reading, null);
+                }, TaskScheduler.Default);
+                started.Start(TaskScheduler.Default);
+            }
+        }
+        try { if (!running.Wait(limit)) return null; }
+        catch (AggregateException) { return null; }
+        return running.Status == TaskStatus.RanToCompletion ? running.Result : null;
     }
 }

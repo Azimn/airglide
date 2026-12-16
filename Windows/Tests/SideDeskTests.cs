@@ -502,4 +502,29 @@ public class SideDeskTests
         var issue = Assert.Throws<UserIssue>(() => DisplayRequest.Note("add milk", new Step("answer", Text: "4")));
         Assert.Equal("Write a note on the other screen first.", issue.Message);
     }
+
+    [Fact]
+    public void ASlowSecureInputReadRefusesOneAttemptAndNeverPauses()
+    {
+        var control = new HumanControlCoordinator(secureInputReading: () => null);
+        var worker = Guid.NewGuid();
+        var decision = control.CanAssistantAct(worker, 1, usesSharedInput: true);
+        Assert.IsType<ControlDecision.SecureInputUnknown>(decision);
+        Assert.Equal("Couldn’t confirm that no password field has the keyboard. Try again.", decision.Issue?.Message);
+        Assert.IsNotType<ControlOwner.PausedForPrivacy>(control.Owner);
+        Assert.True(control.CanAssistantAct(worker, 1, usesSharedInput: false).IsAllowed);
+
+        double now = 0;
+        using var release = new ManualResetEventSlim();
+        int reads = 0;
+        var reader = new SecureInputReader(() => false, () => { reads++; release.Wait(5000); return true; },
+            limit: TimeSpan.FromMilliseconds(50), freshFor: TimeSpan.FromSeconds(1), now: () => now);
+        Assert.Null(reader.Read());
+        Assert.Null(reader.Read());
+        release.Set();
+        Assert.True(SpinWait.SpinUntil(() => reader.Read() == true, 2000));
+        Assert.Equal(1, reads);
+        Assert.True(new SecureInputReader(() => true, () => throw new InvalidOperationException()).Read());
+        Assert.False(new SecureInputReader(() => false, () => false).Read());
+    }
 }

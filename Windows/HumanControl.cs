@@ -21,7 +21,7 @@ static class HumanInput
     internal static void Install()
     {
         HumanTakeoverMonitor.LiveProbe = () => LiveHumanInputProbe.Shared;
-        HumanControlCoordinator.SystemSecureInputCheck = SecureInput.Active;
+        HumanControlCoordinator.SystemSecureInputCheck = SecureInput.Reading;
     }
 
     /// The extra information on every input event that Airglide posts.
@@ -333,8 +333,10 @@ static class HumanInput
             monitor.ResumeAssistantControl();
             Checks.Check(paused.StartsWith("Paused because you took control") && !monitor.ExplicitHumanControl &&
                 monitor.CheckTakeover() == null, "Explicit hand-back holds until the person says to take control again");
-            var secure = Task.Run(SecureInput.Active);
-            Checks.Check(await Task.WhenAny(secure, Task.Delay(3000)) == secure, "Secure input is read without waiting on another app");
+            var clock = Stopwatch.StartNew();
+            bool? reading = SecureInput.Reading();
+            Checks.Check(clock.ElapsedMilliseconds < 1000 && (reading != null || await Checks.Until(() => SecureInput.Reading() != null, 2000)),
+                "Secure input is read without waiting long on another app");
         }
         finally { Stop(); }
     }
@@ -359,13 +361,11 @@ sealed class LiveHumanInputProbe : HumanInputProbe
 /// shows sign-in and elevation prompts, or a password field holding the keyboard.
 static class SecureInput
 {
-    static readonly Stopwatch clock = Stopwatch.StartNew();
-    static readonly object gate = new();
-    static Task<bool>? reading;
-    static bool lastPassword;
-    static long lastReadAt = long.MinValue / 2;
+    // Browsers and modern apps only say a field is a password through UI Automation, which can be slow.
+    static readonly SecureInputReader reader = new(() => SecureDesktop() || ClassicPasswordFocused(), AutomationPassword);
 
-    public static bool Active() => SecureDesktop() || PasswordFieldFocused();
+    /// True or false when known, null when UI Automation did not answer in time.
+    public static bool? Reading() => reader.Read();
 
     public static bool SecureDesktop()
     {
@@ -375,37 +375,24 @@ static class SecureInput
         return false;
     }
 
-    public static bool PasswordFieldFocused()
+    static bool ClassicPasswordFocused()
     {
         nint window = GetForegroundWindow();
         if (window == 0 || GetWindowThreadProcessId(window, out int pid) == 0 || pid == Environment.ProcessId) return false;
         var info = new GuiThread { Size = Marshal.SizeOf<GuiThread>() };
-        if (GetGUIThreadInfo(0, ref info) && info.Focus != 0)
-        {
-            var name = new StringBuilder(64);
-            const int style = -16, password = 0x20;
-            if (GetClassNameW(info.Focus, name, name.Capacity) > 0 && name.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
-                (GetWindowLongW(info.Focus, style) & password) != 0) return true;
-        }
-        // Browsers and modern apps only say so through UI Automation, which can be slow. Never wait long for it.
-        lock (gate)
-        {
-            long now = clock.ElapsedMilliseconds;
-            if (reading == null && now - lastReadAt < 300) return lastPassword;
-            bool started = reading == null;
-            reading ??= Task.Run(() =>
-            {
-                try { return AutomationElement.FocusedElement?.Current.IsPassword == true; }
-                catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or TimeoutException) { return false; }
-            });
-            if (reading.IsCompleted || started && reading.Wait(120))
-            {
-                lastPassword = reading.Status == TaskStatus.RanToCompletion && reading.Result;
-                lastReadAt = clock.ElapsedMilliseconds;
-                reading = null;
-            }
-            return lastPassword;
-        }
+        if (!GetGUIThreadInfo(0, ref info) || info.Focus == 0) return false;
+        var name = new StringBuilder(64);
+        const int style = -16, password = 0x20;
+        return GetClassNameW(info.Focus, name, name.Capacity) > 0 && name.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
+            (GetWindowLongW(info.Focus, style) & password) != 0;
+    }
+
+    static bool AutomationPassword()
+    {
+        nint window = GetForegroundWindow();
+        if (window == 0 || GetWindowThreadProcessId(window, out int pid) == 0 || pid == Environment.ProcessId) return false;
+        try { return AutomationElement.FocusedElement?.Current.IsPassword == true; }
+        catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or TimeoutException) { return false; }
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -208,7 +208,7 @@ static class SoundMonitorChecks
         {
             var engine = new EventTriggerEngine();
             var notepad = new TriggerTargetContext(AppName: "Notepad");
-            engine.Register(new EventTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Hit send") { ExpectedTarget = notepad });
+            engine.Register(new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Hit send") { ExpectedTarget = notepad });
             var decisions = new List<TriggerDispatchDecision>();
             monitor.Start(Watched, sound =>
             {

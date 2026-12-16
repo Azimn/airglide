@@ -241,7 +241,7 @@ public class SoundClassifierTests
     {
         var monitor = new SoundMonitor();
         var engine = new EventTriggerEngine();
-        engine.Register(new EventTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Exit full screen"));
+        engine.Register(new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Exit full screen"));
         int fired = 0, heard = 0;
         void Handle(AudioTriggerEvent sound)
         {

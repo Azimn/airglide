@@ -144,7 +144,7 @@ static class ConsequentialActionClassifier
     }
 }
 
-sealed record EventTrigger(EventCondition Condition, string Action)
+sealed record SignalTrigger(EventCondition Condition, string Action)
 {
     public Guid Id { get; init; } = Guid.NewGuid();
     public bool Enabled { get; init; } = true;
@@ -156,10 +156,10 @@ sealed record EventTrigger(EventCondition Condition, string Action)
     [JsonIgnore]
     public bool RequiresReview => RequiresReviewOverride ?? ConsequentialActionClassifier.RequiresReview(Action);
 
-    public static EventTrigger? From(Rule rule, TriggerTargetContext? expectedTarget = null)
+    public static SignalTrigger? From(Rule rule, TriggerTargetContext? expectedTarget = null)
     {
         if (rule.Trigger is not RuleTrigger.Sound sound) return null;
-        return new EventTrigger(new EventCondition.Audio(AudioCueKind.From(sound.Cue), SignalCertainty.Moderate), rule.Task)
+        return new SignalTrigger(new EventCondition.Audio(AudioCueKind.From(sound.Cue), SignalCertainty.Moderate), rule.Task)
         {
             Id = rule.Id,
             Enabled = rule.Enabled,
@@ -194,26 +194,26 @@ sealed record TriggerTrace(Guid Id, double TransientTimestamp, SignalCertainty C
 
 abstract record TriggerDispatchDecision
 {
-    public sealed record Fire(EventTrigger Trigger, TriggerSignal Signal, bool RequiresReview, TriggerTrace Trace) : TriggerDispatchDecision;
+    public sealed record Fire(SignalTrigger Trigger, TriggerSignal Signal, bool RequiresReview, TriggerTrace Trace) : TriggerDispatchDecision;
     public sealed record Rejected(TriggerRejectionReason Reason, TriggerTrace Trace) : TriggerDispatchDecision;
 }
 
 sealed class EventTriggerEngine
 {
-    readonly List<EventTrigger> triggers = new();
+    readonly List<SignalTrigger> triggers = new();
     readonly List<TriggerTrace> traces = new();
     readonly HashSet<Guid> consumedEventIDs = new();
     readonly Dictionary<Guid, double> lastFiredByTrigger = new();
-    readonly Dictionary<Guid, (EventTrigger Trigger, TriggerSignal Signal)> pendingReview = new();
+    readonly Dictionary<Guid, (SignalTrigger Trigger, TriggerSignal Signal)> pendingReview = new();
 
-    public IReadOnlyList<EventTrigger> Triggers => triggers;
+    public IReadOnlyList<SignalTrigger> Triggers => triggers;
     public IReadOnlyList<TriggerTrace> Traces => traces;
     public bool IsSuppressed { get; private set; }
     public string? SuppressionReason { get; private set; }
 
     public HashSet<Guid> PendingReviewIDs => new(pendingReview.Keys);
 
-    public void Register(EventTrigger trigger)
+    public void Register(SignalTrigger trigger)
     {
         int index = triggers.FindIndex(item => item.Id == trigger.Id);
         if (index >= 0) triggers[index] = trigger;
@@ -222,7 +222,7 @@ sealed class EventTriggerEngine
 
     public void Sync(IEnumerable<Rule> rules)
     {
-        var ruleTriggers = rules.Select(rule => EventTrigger.From(rule)).OfType<EventTrigger>().ToList();
+        var ruleTriggers = rules.Select(rule => SignalTrigger.From(rule)).OfType<SignalTrigger>().ToList();
         var ruleIDs = ruleTriggers.Select(item => item.Id).ToHashSet();
         triggers.RemoveAll(item => !ruleIDs.Contains(item.Id));
         foreach (var item in ruleTriggers) Register(item);

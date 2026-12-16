@@ -71,18 +71,18 @@ sealed record PlannerCapabilities
         AvailableTools = new HashSet<ToolSurface>(availableTools ?? Enum.GetValues<ToolSurface>());
     }
 
-    /// A missing profile, or the offline one, is the Mac's offline preview.
+    /// A missing profile is the offline preview.
     public static PlannerCapabilities From(
         Profile? settings,
         bool screenPermissionGranted,
         bool accessibilityGranted,
         IEnumerable<ToolSurface>? extraTools = null)
     {
-        bool demo = settings == null || settings == Profile.Offline;
-        bool local = demo || settings!.Kind == Profile.Tools;
-        // A Windows profile has no screen context switch: a model profile always reads the screen.
-        bool usesScreen = true;
-        bool allowActions = !demo && settings!.Control;
+        settings ??= Profile.Offline;
+        bool demo = settings.Kind == Profile.Demo;
+        bool local = demo || settings.Kind == Profile.Tools;
+        bool usesScreen = settings.UsesScreen;
+        bool allowActions = settings.AllowActions;
         var tools = new HashSet<ToolSurface> { ToolSurface.DirectApp };
         if (local || (usesScreen && allowActions && accessibilityGranted))
         {

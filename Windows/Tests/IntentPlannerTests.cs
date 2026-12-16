@@ -378,7 +378,7 @@ public class IntentPlannerTests
     public void ThreeWayWrongTargetClarificationMalformedActionRetryAndCapabilityMapping()
     {
         var context = new PlanContext();
-        var settings = new Profile { Kind = Profile.Chat, Endpoint = Profile.Endpoints[Profile.Chat], Model = "gpt-test", Control = true };
+        var settings = new Profile { Kind = Profile.Chat, Endpoint = Profile.Endpoints[Profile.Chat], Model = "gpt-test", AllowActions = true, ScreenContext = true };
         var caps = PlannerCapabilities.From(settings, screenPermissionGranted: true, accessibilityGranted: true);
         Assert.True(caps.CanExecuteDesktopActions);
         Assert.Contains(ToolSurface.Vision, caps.AvailableTools);
@@ -430,11 +430,25 @@ public class IntentPlannerTests
         Assert.Contains(ToolSurface.Tools, local.AvailableTools);
         Assert.DoesNotContain(ToolSurface.Vision, local.AvailableTools);
 
-        var watching = PlannerCapabilities.From(new Profile { Model = "m" }, screenPermissionGranted: true, accessibilityGranted: true);
+        var watching = PlannerCapabilities.From(new Profile { Model = "m", ScreenContext = true }, screenPermissionGranted: true, accessibilityGranted: true);
         Assert.False(watching.CanExecuteDesktopActions);
         Assert.Equal(
             new[] { ToolSurface.DirectApp, ToolSurface.Vision, ToolSurface.BrowserSearch, ToolSurface.DraftComposer, ToolSurface.CanvasPaint },
             watching.AvailableTools.OrderBy(t => t));
+
+        // A profile without screen context sees nothing and gets no screen tools, as on the Mac.
+        var blind = PlannerCapabilities.From(
+            new Profile { Model = "m", ScreenContext = false, AllowActions = true }, screenPermissionGranted: true, accessibilityGranted: true);
+        Assert.False(blind.UsesScreen);
+        Assert.False(blind.CanObserveScreen);
+        Assert.True(blind.CanExecuteDesktopActions);
+        Assert.Equal(new[] { ToolSurface.DirectApp }, blind.AvailableTools);
+        var seeing = PlannerCapabilities.From(
+            new Profile { Model = "m", ScreenContext = true, AllowActions = true }, screenPermissionGranted: true, accessibilityGranted: true);
+        Assert.Equal(Enum.GetValues<ToolSurface>().Where(t => t != ToolSurface.MovieEdit), seeing.AvailableTools.OrderBy(t => t));
+        // A profile saved before the option existed keeps using the screen.
+        Assert.True(PlannerCapabilities.From(new Profile { Model = "m", ScreenContext = null }, true, true).UsesScreen);
+        Assert.False(PlannerCapabilities.From(new Profile { Model = "m" }, true, true).UsesScreen);
 
         var extra = PlannerCapabilities.From(new Profile { Model = "m" }, false, false, new[] { ToolSurface.MovieEdit });
         Assert.Contains(ToolSurface.MovieEdit, extra.AvailableTools);

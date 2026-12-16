@@ -1,17 +1,19 @@
 using System.Windows.Automation;
-using System.Windows.Shapes;
+using System.Windows.Input;
 
 namespace Airglide;
 
 partial class Bar
 {
+    // The compact mark with its padding, the size placement and snapping work with.
+    const double CompactWidth = 104;
+
     // Each agent has a separate HWND. Only the original window owns the tray
     // and hotkey, and starting another request never activates the new window.
     void ArrangeAgents()
     {
         var screen = desktop.Screen;
-        double scale = IsLoaded ? VisualTreeHelper.GetDpi(this).DpiScaleX :
-            Forms.Screen.PrimaryScreen!.Bounds.Width / SystemParameters.PrimaryScreenWidth;
+        double scale = Scale();
         double width = screen.Width / scale;
         double height = screen.Height / scale - 60;
         int columns = Math.Clamp((int)(width/410),1,agents.Count);
@@ -24,11 +26,19 @@ partial class Bar
             int count = Math.Min(columns,agents.Count-row*columns);
             double cell = width/count;
             double center = screen.Left/scale + (i%columns+.5)*cell;
+            double top = screen.Top/scale+8+row*rowHeight;
+            if (agent.dock != null)
+            {
+                // A mark that was dragged somewhere stays docked there.
+                var anchor = PanelPlacement.Downward(PanelPlacement.Anchor(agent.dock,agent.WorkArea(),CompactWidth));
+                center = anchor.X;
+                top = anchor.Y;
+            }
             double oldCenter = agent.Left + agent.Width/2;
             agent.Width = Math.Min(1100,cell);
             agent.MaxHeight = Math.Max(120,row == rows-1 ? height-row*rowHeight : rowHeight);
             agent.Left = center-agent.Width/2;
-            agent.Top = screen.Top/scale+8+row*rowHeight;
+            agent.Top = top;
             agent.draft.Width = Math.Clamp(agent.Width-235,80,340);
             agent.answer.MaxWidth = Math.Max(100,agent.Width-92);
             agent.desktop.Approval.MaxWidth = Math.Min(500,agent.Width-20);
@@ -38,32 +48,49 @@ partial class Bar
                 agent.logoSlide.BeginAnimation(TranslateTransform.XProperty,null);
                 agent.logoSlide.X = 29-agent.composer.ActualWidth/2;
             }
-            if (agent.IsVisible && Animate && oldCenter != center)
-            {
-                var slide = new TranslateTransform();
-                agent.root.RenderTransform = slide;
-                Ease(slide,TranslateTransform.XProperty,
-                    Math.Clamp(oldCenter-center,-cell*.30,cell*.30),0,340);
-            }
+            if (!agent.IsVisible) { if (agent == primary) agent.Appear(); }
+            else if (oldCenter != center)
+                Glide(agent.slide,TranslateTransform.XProperty,0,Motion.Panel,Math.Clamp(oldCenter-center,-cell*.30,cell*.30));
             agent.Refresh();
         }
     }
 
+    double Scale() => IsLoaded ? VisualTreeHelper.GetDpi(this).DpiScaleX :
+        Forms.Screen.PrimaryScreen!.Bounds.Width / SystemParameters.PrimaryScreenWidth;
+
+    // The part of this agent's display that is free of the taskbar, growing upward as placement expects.
+    CGRect WorkArea()
+    {
+        var area = Forms.Screen.FromRectangle(desktop.Screen).WorkingArea;
+        double scale = Scale();
+        return PanelPlacement.Upward(new(area.Left/scale,area.Top/scale,area.Width/scale,area.Height/scale));
+    }
+
+    readonly ScaleTransform appear = new();
+    readonly TranslateTransform slide = new();
+
+    // A mark grows out of its top edge while it fades in.
     void Appear()
     {
-        if (!Animate) return;
-        var grow = new ScaleTransform();
-        root.RenderTransformOrigin = new(.5,0);
-        root.RenderTransform = grow;
-        Ease(grow,ScaleTransform.ScaleXProperty,.5,1,360);
-        Ease(grow,ScaleTransform.ScaleYProperty,.5,1,360);
-        root.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(180)));
+        if (Reduce)
+        {
+            appear.BeginAnimation(ScaleTransform.ScaleXProperty,null);
+            appear.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+            appear.ScaleX = appear.ScaleY = 1;
+        }
+        else
+        {
+            Glide(appear,ScaleTransform.ScaleXProperty,1,Motion.Panel,Motion.AppearScale);
+            Glide(appear,ScaleTransform.ScaleYProperty,1,Motion.Panel,Motion.AppearScale);
+        }
+        Glide(root,OpacityProperty,1,Motion.Panel,0);
     }
 
     readonly System.Windows.Shapes.Path pointer = Desktop.Arrow();
     readonly TranslateTransform travel = new();
     readonly TranslateTransform drift = new();
-    readonly double tempo = .55 + Random.Shared.NextDouble()*.35;
+    readonly ScaleTransform hover = new();
+    (double x,double y)? rest;
     bool moving;
 
     Grid AgentSurface()
@@ -71,15 +98,137 @@ partial class Bar
         var layer = new Canvas { IsHitTestVisible=false };
         layer.Children.Add(pointer);
         pointer.Visibility = Visibility.Collapsed;
-        pointer.RenderTransform = new TransformGroup
-        {
-            Children = { new ScaleTransform(.8,.8),travel,drift }
-        };
+        pointer.RenderTransform = new TransformGroup { Children = { travel,drift } };
+        root.RenderTransformOrigin = new(.5,0);
+        root.RenderTransform = new TransformGroup { Children = { appear,slide } };
+        logo.RenderTransformOrigin = new(.5,.5);
+        logo.RenderTransform = hover;
+        launcher.MouseEnter += (_,_) => Hover(true);
+        launcher.MouseLeave += (_,_) => Hover(false);
+        launcher.PreviewMouseLeftButtonDown += (_,e) => press = Hand(e);
+        launcher.PreviewMouseMove += (_,e) => Drag(e,false);
+        launcher.PreviewMouseLeftButtonUp += (_,e) => Drag(e,true);
+        launcher.LostMouseCapture += (_,_) => { if (dragging) EndDrag(); };
+        launcher.ContextMenu = new ContextMenu();
+        launcher.ContextMenuOpening += (_,_) => FillMarkMenu(launcher.ContextMenu);
         root.SizeChanged += (_,_) => UpdatePointer();
         answer.SizeChanged += (_,_) => UpdatePointer();
+        IsVisibleChanged += (_,_) => UpdatePointer();
+        MotionChanged += UpdatePointer;
+        Closed += (_,_) =>
+        {
+            MotionChanged -= UpdatePointer;
+            Circle(false);
+        };
+        desktop.Approval.IsVisibleChanged += (_,_) => Refresh();
         desktop.FlightChanged = UpdatePointer;
         desktop.Origin = () => new Point(Left+Width/2+40,Top+39);
+        Desktop.WarmGuidance();
         return new Grid { Children = {root,layer} };
+    }
+
+    void Hover(bool over)
+    {
+        double scale = over && !dragging && !Reduce ? Motion.HoverScale : 1;
+        EaseOut(hover,ScaleTransform.ScaleXProperty,scale,Motion.HoverDuration);
+        EaseOut(hover,ScaleTransform.ScaleYProperty,scale,Motion.HoverDuration);
+    }
+
+    // What the Mac app calls on the mark. The session can replace any of them.
+    ControlActions? actions;
+    public ControlActions Actions
+    {
+        get => actions ??= new(onDrag: MovePanel,onResetPosition: ResetPosition,onMinimize: Hide);
+        set => actions = value;
+    }
+    PanelDock? dock;
+    CGPoint? dragOrigin;
+    Point? press;
+    bool dragging;
+
+    // The pointer in interface units on the whole desktop, which stays put while the window moves.
+    Point Hand(MouseEventArgs e)
+    {
+        var point = PointToScreen(e.GetPosition(this));
+        double scale = Scale();
+        return new(point.X/scale,point.Y/scale);
+    }
+
+    void Drag(MouseEventArgs e,bool ended)
+    {
+        if (press is not Point start) return;
+        var now = Hand(e);
+        var moved = new CGSize(now.X-start.X,now.Y-start.Y);
+        if (!dragging && !ended && e.LeftButton == MouseButtonState.Pressed &&
+            Math.Sqrt(moved.Width*moved.Width+moved.Height*moved.Height) >= 6)
+        {
+            dragging = true;
+            Hover(false);
+        }
+        if (dragging) Actions.OnDrag?.Invoke(moved,ended);
+        if (!ended) return;
+        // A drag is not a click on the mark.
+        if (dragging) e.Handled = true;
+        EndDrag();
+    }
+
+    void EndDrag()
+    {
+        bool was = dragging;
+        dragging = false;
+        press = null;
+        dragOrigin = null;
+        if (was && launcher.IsMouseCaptured) launcher.ReleaseMouseCapture();
+        if (was) Hover(launcher.IsMouseOver);
+    }
+
+    // Moving a window never redraws it, so the mark follows the hand without a frame of delay.
+    void MovePanel(CGSize translation,bool ended)
+    {
+        var origin = dragOrigin ?? new CGPoint(Left+Width/2,-Top);
+        var result = PanelPlacement.Dragged(origin,translation,WorkArea(),CompactWidth,Math.Max(62,ActualHeight));
+        dragOrigin = ended ? null : origin;
+        dock = result.Dock;
+        var anchor = PanelPlacement.Downward(result.Anchor);
+        Left = anchor.X-Width/2;
+        Top = anchor.Y;
+        UpdatePointer();
+    }
+
+    void ResetPosition()
+    {
+        dock = null;
+        primary.ArrangeAgents();
+    }
+
+    void Quit()
+    {
+        if (Actions.OnQuit is { } quit) { quit(); return; }
+        if (primary.tray != null) primary.tray.Visible = false;
+        Application.Current.Shutdown();
+    }
+
+    void FillMarkMenu(ContextMenu menu)
+    {
+        menu.Items.Clear();
+        void Add(string title,Action? action)
+        {
+            if (action == null) return;
+            var item = new MenuItem { Header = title };
+            item.Click += (_,_) => action();
+            menu.Items.Add(item);
+        }
+        if (agents.Count > 1) Add("Stop All",primary.ResetSession);
+        Add(mic != null ? "Stop Listening" : "Start Listening",Listen);
+        if (expanded) Add("Fold Command Field",() => SetExpanded(false));
+        Add("Minimize",Actions.OnMinimize);
+        if (dock != null) Add("Reset Position",Actions.OnResetPosition);
+        menu.Items.Add(new Separator());
+        Add("Manage Models…",() => Configure());
+        Add("Voice Settings…",() => Configure(true));
+        Add("Send Feedback…",Actions.OnSendFeedback);
+        menu.Items.Add(new Separator());
+        Add("Quit Airglide",Quit);
     }
 
     void UpdatePointer()
@@ -98,20 +247,35 @@ partial class Bar
                 x = Math.Min(Width-32,Width/2+answer.ActualWidth/2+3);
                 y = answer.TranslatePoint(new Point(0,answer.ActualHeight*.55),root).Y;
             }
-            Ease(travel,TranslateTransform.XProperty,arriving ? Width/2 : travel.X,x,330);
-            Ease(travel,TranslateTransform.YProperty,arriving ? 30 : travel.Y,y,330);
-        }
-        bool animate = visible && working && Animate;
-        if (animate == moving) return;
-        moving = animate;
-        DoubleAnimation? Sway(double distance,double seconds) => !moving ? null :
-            new DoubleAnimation(0,distance,TimeSpan.FromSeconds(seconds))
+            if (arriving || rest != (x,y))
             {
-                AutoReverse=true, RepeatBehavior=RepeatBehavior.Forever,
-                EasingFunction=new SineEase { EasingMode=EasingMode.EaseInOut }
-            };
-        drift.BeginAnimation(TranslateTransform.XProperty,Sway(18,tempo));
-        drift.BeginAnimation(TranslateTransform.YProperty,Sway(-16,tempo*1.43));
+                rest = (x,y);
+                Glide(travel,TranslateTransform.XProperty,x,Motion.Panel,arriving ? Width/2 : null);
+                Glide(travel,TranslateTransform.YProperty,y,Motion.Panel,arriving ? 30 : null);
+            }
+        }
+        // A resting pointer circles while its own assistant works, each at its own phase.
+        Circle(visible && working && Animate && IsVisible);
+    }
+
+    void Circle(bool circle)
+    {
+        if (circle == moving) return;
+        moving = circle;
+        if (moving) CompositionTarget.Rendering += Drift;
+        else
+        {
+            CompositionTarget.Rendering -= Drift;
+            drift.X = drift.Y = 0;
+        }
+    }
+
+    void Drift(object? sender,EventArgs args)
+    {
+        double seconds = ((RenderingEventArgs)args).RenderingTime.TotalSeconds;
+        var offset = Motion.RestingCursorOffset(seconds,logo.Phase,true,false);
+        drift.X = offset.X;
+        drift.Y = offset.Y;
     }
 
     void SetExpanded(bool open)
@@ -129,28 +293,43 @@ partial class Bar
         if (open) draft.Focus();
         else if (IsKeyboardFocusWithin) launcher.Focus();
         UpdatePointer();
-        if (!Animate || !IsVisible || width == 0)
+        if (Reduce || !IsVisible || width == 0)
         {
+            // Reduced motion places the mark at once and only fades the field.
+            foreach (var property in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
+            {
+                logoScale.BeginAnimation(property,null);
+                logoScale.SetValue(property,scale);
+            }
+            logoSlide.BeginAnimation(TranslateTransform.XProperty,null);
+            logoSlide.X = x;
+            composer.Clip = null;
+            if (IsVisible && width != 0)
+            {
+                Glide(composer,OpacityProperty,opacity,Motion.Smooth,done:() =>
+                {
+                    if (!expanded) composer.Visibility = Visibility.Hidden;
+                });
+                return;
+            }
+            composer.BeginAnimation(OpacityProperty,null);
             composer.Visibility = open ? Visibility.Visible : Visibility.Hidden;
             composer.Opacity = opacity;
-            logoScale.ScaleX = logoScale.ScaleY = scale;
-            logoSlide.X = x;
             return;
         }
 
-        // Reveal the field at its real size so the text never stretches.
-        var duration = TimeSpan.FromMilliseconds(open ? 300 : 230);
-        var ease = new CubicEase { EasingMode=EasingMode.EaseInOut };
-        DoubleAnimation Tween(double to) => new(to,duration) { EasingFunction=ease };
-        logoScale.BeginAnimation(ScaleTransform.ScaleXProperty,Tween(scale));
-        logoScale.BeginAnimation(ScaleTransform.ScaleYProperty,Tween(scale));
-        logoSlide.BeginAnimation(TranslateTransform.XProperty,Tween(x));
-        composer.BeginAnimation(OpacityProperty,Tween(opacity));
+        // The mark rides the panel spring. The field is revealed at its real size, so the
+        // text never stretches, on the quicker spring the Mac uses for its command field.
+        Glide(logoScale,ScaleTransform.ScaleXProperty,scale,Motion.Panel);
+        Glide(logoScale,ScaleTransform.ScaleYProperty,scale,Motion.Panel);
+        Glide(logoSlide,TranslateTransform.XProperty,x,Motion.Panel);
+        Glide(composer,OpacityProperty,opacity,Motion.Smooth);
         var full = new Rect(0,0,width,height);
         var folded = new Rect((width-height)/2,0,height,height);
         var clip = new RectangleGeometry((composer.Clip as RectangleGeometry)?.Rect ?? (open ? folded : full),22,22);
         composer.Clip = clip;
-        var reveal = new RectAnimation(open ? full : folded,duration) { EasingFunction=ease };
+        var reveal = new RectAnimation(open ? full : folded,TimeSpan.FromSeconds(Motion.Smooth.SettlingDuration()))
+            { EasingFunction=new SpringEase(Motion.Smooth) };
         reveal.Completed += (_,_) =>
         {
             if (composer.Clip != clip) return;
@@ -160,10 +339,30 @@ partial class Bar
         clip.BeginAnimation(RectangleGeometry.RectProperty,reveal);
     }
 
+    readonly ScaleTransform badgeScale = new();
+
+    /// How the Mac app would present this assistant right now: the state of its mark and its status strip.
+    StatusPresentation Presentation => StatusPresentation.Resolve(
+        workerTitle: agents.Count > 1 ? worker.Prompt : "",
+        workerProgress: "",
+        workerRunning: worker.Busy,
+        workerError: null,
+        sessionStatus: notice.Length > 0 ? notice : worker.Status,
+        selected: true,
+        team: agents.Count > 1,
+        folded: !expanded,
+        pending: desktop.Approval.IsVisible ? new Step("click") : null,
+        listening: mic != null,
+        speaking: mic != null && voice.Playing,
+        synthesizing: false,
+        previewing: false,
+        workerCancelled: worker.Status == "Stopped");
+
     void Refresh()
     {
-        speak.Content = prefs.Voice.Enabled ? "\uE767" : "\uE74F";
+        speak.Content = prefs.Voice.Enabled ? "" : "";
         logo.Busy = mic != null || worker.Busy;
+        logo.State = Presentation.State;
         string state = notice.Length > 0 ? notice : worker.Status;
         if (state == "" && mic != null) state = voice.Playing ? "Speaking" : "Listening";
         if (agents.Count > 1 && worker.Prompt.Length > 0)
@@ -171,13 +370,32 @@ partial class Bar
             string prompt = worker.Prompt.Length > 32 ? worker.Prompt[..32]+"…" : worker.Prompt;
             state = state.Length == 0 ? prompt : state+"  ·  "+prompt;
         }
+        bool shown = status.Visibility == Visibility.Visible;
+        bool changed = badge.Text != state;
         badge.Text = state;
         badge.MaxWidth = Math.Max(80,Width-140);
         badge.TextWrapping = TextWrapping.Wrap;
-        stop.Content = logo.Busy ? "\uE71A" : "\uE711";
+        stop.Content = logo.Busy ? "" : "";
         stop.ToolTip = logo.Busy ? "Stop this task" : this == primary ? "Dismiss reply" : "Close this Airglide";
         AutomationProperties.SetName(stop,(string)stop.ToolTip);
         status.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (state.Length != 0 && IsVisible)
+        {
+            if (!shown)
+            {
+                // The status strip grows out of its top edge under the mark.
+                status.RenderTransformOrigin = new(.5,0);
+                status.RenderTransform = badgeScale;
+                if (!Reduce)
+                {
+                    Glide(badgeScale,ScaleTransform.ScaleXProperty,1,Motion.Panel,Motion.BadgeScale);
+                    Glide(badgeScale,ScaleTransform.ScaleYProperty,1,Motion.Panel,Motion.BadgeScale);
+                }
+                Glide(status,OpacityProperty,1,Motion.Panel,0);
+            }
+            else if (changed)
+                EaseOut(badge,OpacityProperty,1,Motion.CaptionFadeDuration,Motion.CaptionFadeDelay,0);
+        }
         UpdatePointer();
     }
 }

@@ -114,7 +114,8 @@ sealed partial class Bar : Window, IDisposable
         else
         {
             var sounds = new SoundMonitor();
-            session = new Session(new Host(this),new Speech(sounds),prefs,sounds: sounds) { LaunchSettings = launch };
+            session = new Session(new Host(this),new Speech(sounds),prefs,sounds: sounds,
+                inputLane: Desktop.Lane,takeover: Desktop.Takeover) { LaunchSettings = launch };
         }
         assistant = forked ?? session.Current;
         worker = new(this);

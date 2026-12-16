@@ -63,7 +63,7 @@ sealed class Session
     public IReadOnlyList<Worker> Workers => team.Workers;
     public Worker? Selected => team.Selected;
     public Worker? PendingWorker { get; private set; }
-    readonly WorkLane inputLane = new();
+    readonly WorkLane inputLane;
     public WorkLane InputLane => inputLane;
     public bool Running => team.Workers.Any(worker => worker.Running);
     public bool Listening { get; private set; }
@@ -110,7 +110,8 @@ sealed class Session
     CancellationTokenSource? voiceTask, silence;
     Guid voiceTurn = Guid.NewGuid();
     string partial = "";
-    readonly HumanTakeoverMonitor takeover = new();
+    readonly HumanTakeoverMonitor takeover;
+    public HumanTakeoverMonitor Takeover => takeover;
     readonly ReviewGate reviewGate = new();
     public ReviewGate ReviewGate => reviewGate;
 
@@ -123,9 +124,12 @@ sealed class Session
     public Func<double> Uptime = () => Environment.TickCount64 / 1000.0;
 
     public Session(ISessionDesktop desktop, Dictation speech, Preferences? models = null, UserDefaults? ruleDefaults = null,
-        SoundMonitor? sounds = null, SpeechOutput? narration = null, LocalSpeech? localSpeech = null)
+        SoundMonitor? sounds = null, SpeechOutput? narration = null, LocalSpeech? localSpeech = null,
+        WorkLane? inputLane = null, HumanTakeoverMonitor? takeover = null)
     {
         Desktop = desktop;
+        this.inputLane = inputLane ?? new WorkLane();
+        this.takeover = takeover ?? new HumanTakeoverMonitor();
         this.speech = speech;
         this.sounds = sounds ?? new SoundMonitor();
         this.narration = narration ?? new SpeechOutput();

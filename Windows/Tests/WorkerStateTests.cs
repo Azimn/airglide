@@ -409,4 +409,25 @@ public class WorkerStateTests
         Assert.Equal("Drawn", first.Result?.Text);
         Assert.Equal(WorkerStatus.Cancelled, second.Status);
     });
+
+    [Fact]
+    public async Task AStepInsideTheLaneUsesTheDesktopAgainWhileOthersWait()
+    {
+        var lane = new WorkLane();
+        var order = new List<string>();
+        var release = new TaskCompletionSource();
+        var outer = lane.Run(async () =>
+        {
+            await lane.Run(async () => { order.Add("inner"); await Task.Yield(); });
+            await release.Task;
+            order.Add("outer");
+        });
+        var other = lane.Run(async () => { order.Add("other"); await Task.Yield(); });
+        Assert.Equal(new[] { "inner" }, order);
+        Assert.Equal(1, lane.WaiterCount);
+        release.SetResult();
+        await Task.WhenAll(outer, other);
+        Assert.Equal(new[] { "inner", "outer", "other" }, order);
+        Assert.False(lane.Occupied);
+    }
 }

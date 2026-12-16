@@ -269,7 +269,13 @@ static class FocusedEditChecks
             Checks.Check(locked == "Place the caret in an editable document or text field, then try again.",
                 "A read-only field is not offered for typing");
         }
-        finally { form.Close(); form.Dispose(); }
+        finally
+        {
+            form.Close();
+            form.Dispose();
+        }
+        await Task.Delay(100);
+        Checks.Check(form.IsDisposed, "The check's window closes and leaves the app running");
     }
 
     [Check]
@@ -307,6 +313,7 @@ static class FocusedEditChecks
                 return;
             }
             box.Select(8, 4);
+            Checks.Check(box.IsKeyboardFocused && box.SelectedText == "noon", "A text field in a window of its own holds the keyboard");
             FocusedEdit.Selection selection;
             try { selection = await Soon(Task.Run(() => new FocusedEdit.Selection(pid))); }
             catch (UserIssue issue)

@@ -121,6 +121,9 @@ partial class Bar
         {
             var snapshot = Permissions;
             var state = new Workspace(Bounds);
+            var front = state.Windows.FirstOrDefault(window => window.Pid == state.Front);
+            var type = new StringBuilder(256);
+            if (front != null) GetClassName(front.Id,type,type.Capacity);
             return new ReviewContext(
                 Prompt: prompt,
                 Provider: profile == null || ReferenceEquals(profile,Profile.Offline) ? ReviewPolicy.Demo : profile.Kind,
@@ -130,8 +133,12 @@ partial class Bar
                 TargetFingerprint: target,
                 AutomaticActionsEnabled: automatic,
                 HasAccessibility: snapshot.CanControlDesktop,
-                HasScreenRecording: snapshot.CanCaptureScreen);
+                HasScreenRecording: snapshot.CanCaptureScreen,
+                // A command line is recognized by its window class too, so its input always asks first.
+                WindowClass: type.Length == 0 ? null : type.ToString());
         }
+
+        [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder text, int count);
 
         CGRect Bounds
         {

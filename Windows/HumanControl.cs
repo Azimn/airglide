@@ -126,7 +126,10 @@ static class HumanInput
                 bool own = Own(Marshal.ReadIntPtr(data, 24));
                 if (kind is { } seen)
                 {
+                    // The hook reports physical pixels. A press or the wheel reads the logical cursor instead,
+                    // as the keyboard path does, so the window under it is found in the same coordinates.
                     var at = new Spot { X = Marshal.ReadInt32(data, 0), Y = Marshal.ReadInt32(data, 4) };
+                    if (seen != HumanInputKind.PointerMove && GetCursorPos(out var logical)) at = logical;
                     bool toAirglide = !own && seen != HumanInputKind.PointerMove && Ours(WindowFromPoint(at));
                     Report(new HumanInputObservation(seen, new CGPoint(at.X, at.Y), own), toAirglide);
                 }

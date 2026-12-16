@@ -57,9 +57,11 @@ sealed record Edit(string Name, double Amount = 0, bool Relative = false, string
 
     /// Parses without knowing the last adjustment. A follow-up such as "go ten more"
     /// is kept and resolved against the movie's last adjustment when it is applied.
+    /// Without an editor to ask, a seek must name the playhead, so "go to page 4" stays a question for the model.
     public static Edit? Parse(string words)
     {
-        if (Parse(words, null) is Edit edit) return edit;
+        if (Parse(words, null) is Edit edit)
+            return edit.Name != "seek" || Regex.IsMatch(words, @"playhead|^\W*(seek|jump to) ", RegexOptions.IgnoreCase) ? edit : null;
         return Parse(words, Adjustment.Zoom) is { Control: not null } followUp ? followUp with { Name = "last" } : null;
     }
 

@@ -71,6 +71,10 @@ public class MovieEditTests
         Assert.Equal(125, movie.Zoom);
         Assert.Equal(Adjustment.Zoom, movie.Last);
         Assert.Null(Edit.Parse("Don't raise the volume by two."));
+        Assert.Null(Edit.Parse("go to page 4"));
+        Assert.Null(Edit.Parse("15:50"));
+        Assert.Equal(Edit.Seek(100), Edit.Parse("Put the playhead at 1 minute and 40 seconds."));
+        Assert.Equal(Edit.Seek(12), Edit.Parse("Jump to 12"));
         Assert.Throws<UserIssue>(() => movie.Apply(new("zoom", 500), 11));
         Assert.Throws<UserIssue>(() => new Movie().Apply(Edit.Parse("Go ten more.")!, 11));
         Assert.Equal(new Edit("zoom", 15, true), Edit.Adjust(Adjustment.Zoom, 15, true));

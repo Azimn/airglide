@@ -43,7 +43,7 @@ partial class Bar
             agent.answer.MaxWidth = Math.Max(100,agent.Width-92);
             agent.desktop.Approval.MaxWidth = Math.Min(500,agent.Width-20);
             agent.Compose();
-            if (!agent.IsVisible) { if (agent == primary) agent.Appear(); }
+            if (!agent.IsVisible || agent.reserved) { if (agent == primary) agent.Appear(); }
             else if (oldCenter != center)
                 Glide(agent.slide,TranslateTransform.XProperty,0,Motion.Panel,Math.Clamp(oldCenter-center,-cell*.30,cell*.30));
             agent.Refresh();

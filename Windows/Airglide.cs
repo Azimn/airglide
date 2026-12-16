@@ -482,6 +482,7 @@ sealed partial class Bar : Window, IDisposable
         ArrangeAgents();
         foreach (var clone in added)
         {
+            clone.reserved = false;
             clone.Show();
             clone.Appear();
         }
@@ -496,14 +497,13 @@ sealed partial class Bar : Window, IDisposable
     void Reserve()
     {
         if (!Prebuild || spare != null || released || !IsVisible) return;
-        spare = new Bar(this,session.Current,prefs,reserve: true);
-        new WindowInteropHelper(spare).EnsureHandle();
-        if (spare.Content is FrameworkElement content)
-        {
-            content.Measure(new Size(410,double.PositiveInfinity));
-            content.Arrange(new Rect(content.DesiredSize));
-        }
+        // Shown far off the display, so its window and first frame already exist.
+        spare = new Bar(this,session.Current,prefs,reserve: true)
+            { reserved = true, Left = -32000, Top = -32000, Width = 410 };
+        spare.Show();
     }
+    // Set while a bar waits off the display to become the next assistant's.
+    bool reserved;
 
     Bar Clone(Bar source, Airglide.Worker next)
     {
@@ -569,6 +569,7 @@ sealed partial class Bar : Window, IDisposable
         if (this != primary) { Close(); return; }
         if (spare != null)
         {
+            spare.reserved = false;
             spare.released = true;
             spare.Close();
             spare = null;

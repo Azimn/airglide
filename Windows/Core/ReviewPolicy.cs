@@ -90,8 +90,25 @@ sealed class ConsequenceCategory
 /// Identifies what an approval was given for: the process, its app, the window and the control.
 /// AppBundle carries the app's process name or path, WindowID the window handle.
 sealed record TargetFingerprint(int Pid, string? AppBundle = null, long? WindowID = null,
-    string? ControlName = null, CGRect? ControlFrame = null)
+    string? ControlName = null, [property: JsonConverter(typeof(TargetFingerprint.FrameConverter))] CGRect? ControlFrame = null)
 {
+    // A frame travels as x, y, width and height.
+    internal sealed class FrameConverter : JsonConverter<CGRect>
+    {
+        public override CGRect Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            double[] parts = JsonSerializer.Deserialize<double[]>(ref reader, options) ?? Array.Empty<double>();
+            if (parts.Length != 4) throw new JsonException("A frame needs four numbers.");
+            return new CGRect(parts[0], parts[1], parts[2], parts[3]);
+        }
+        public override void Write(Utf8JsonWriter writer, CGRect value, JsonSerializerOptions options)
+        {
+            writer.WriteStartArray();
+            foreach (double part in new[] { value.X, value.Y, value.Width, value.Height }) writer.WriteNumberValue(part);
+            writer.WriteEndArray();
+        }
+    }
+
     /// Parts that either side does not know are not compared.
     public bool Matches(TargetFingerprint current)
     {
@@ -444,7 +461,7 @@ static partial class ReviewPolicy
         // Consequential categories always need an explicit one-use review, even when actions run automatically.
         if (category.AlwaysRequiresReview)
             return new ReviewDecision.RequireReview(MakeRequest(category, actionLabel, context,
-                category == ConsequenceCategory.OutboundSend ? "Tab to confirm once, or Stop to cancel" : null));
+                category == ConsequenceCategory.OutboundSend ? "Alt+A to confirm once, or Esc to cancel" : null));
 
         // Ordinary input skips review only when automatic actions are on.
         if (context.AutomaticActionsEnabled) return new ReviewDecision.Allow(null);
@@ -633,8 +650,8 @@ static partial class ReviewPolicy
             DataBoundary: DataBoundaryNotice.ActionableReview(title, context.Provider));
     }
 
-    // What a step does, in the words shown on a review.
-    static string Label(Step step) => step.Action switch
+    /// What a step does, in the words shown on a review.
+    public static string Label(Step step) => step.Action switch
     {
         "click" => "Click at the pointer",
         "scroll" => $"Scroll {step.Pixels ?? 0} px",

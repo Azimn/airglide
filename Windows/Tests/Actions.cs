@@ -14,6 +14,10 @@ public class Actions
         Assert.Throws<UserIssue>(() => new Step("click", Control: 0).Validate(false));
         Assert.Throws<UserIssue>(() => new Step("click", X: 0.2, Y: 0.1, Control: 2).Validate(false));
         Assert.Throws<UserIssue>(() => new Step("type", Text: "hello", Control: 1).Validate(false));
+        // The gate the provider uses rejects a bad control with the Mac's words.
+        foreach (var bad in new[] { new Step("click", Control: 0), new Step("point", Control: 49),
+            new Step("click", X: 0.2, Y: 0.1, Control: 2), new Step("point", X: 0.2, Y: 0.1, Control: 2) })
+            Assert.Equal("Invalid action from model. Try again.", Assert.Throws<UserIssue>(() => bad.Validate(false)).Message);
     }
 
     [Fact]
@@ -48,6 +52,20 @@ public class Actions
         Assert.True(restyle.Restyle);
         Assert.Null(restyle.Dismiss);
         Assert.True(Json.Decode<Step>("""{"action":"done","dismiss":true}""")!.Validated().Dismiss);
+
+        // Explicit nulls read as absent fields, as the Mac decodes them.
+        var click = Json.Decode<Step>("""{"action":"click","x":0.5,"y":0.5,"text":null,"message":null}""")!;
+        Assert.Equal(("", ""), (click.Validated().Text, click.Validate(false).Message));
+        var done = Json.Decode<Step>("""{"action":"done","message":null,"text":null}""")!;
+        Assert.Equal("Done", done.Validate(false).Label);
+        Assert.Throws<UserIssue>(() => Json.Decode<Step>("""{"action":"key","text":null}""")!.Validated());
+        Assert.Throws<UserIssue>(() => Json.Decode<Step>("""{"action":"type","text":null}""")!.Validate(false));
+
+        // The message limit counts characters as a person sees them.
+        string emoji = string.Concat(Enumerable.Repeat("😀", 1100));
+        Assert.Equal(emoji, new Step("done", emoji).Validated().Message);
+        Assert.Equal(emoji, new Step("done", emoji).Validate(false).Message);
+        Assert.Throws<UserIssue>(() => new Step("done", string.Concat(Enumerable.Repeat("😀", 2049))).Validated());
     }
 
     [Fact]

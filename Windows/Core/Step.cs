@@ -40,6 +40,10 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
     double? Height = null,int? Pixels = null,string Text = "",ReplyStyle? Style = null,string? Title = null,
     string[]? Labels = null,double[]? Values = null,int? Control = null,bool? Restyle = null,bool? Dismiss = null)
 {
+    // A model that writes "text": null or "message": null means the field is absent, as the Mac reads it.
+    public string Message { get; init; } = Message ?? "";
+    public string Text { get; init; } = Text ?? "";
+
     public static readonly Dictionary<string,ushort> Keys = new()
     {
         ["return"]=13,["tab"]=9,["escape"]=27,["left"]=37,["right"]=39,["up"]=38,["down"]=40,["delete"]=8
@@ -81,25 +85,29 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
     /// The rules the Mac applies to a model action: one control number for a click, or a shape that fits its kind.
     public Step Validated()
     {
-        if (Message is { Length: > 2048 }) throw Malformed;
+        if (TooLong(Message)) throw Malformed;
         if (Control is int control)
         {
             if (Action != "click" || control is <1 or >48 || X != null || Y != null) throw Malformed;
             return this;
         }
-        if (!Shaped() || Message == null || Text == null) throw Malformed;
+        if (!Shaped()) throw Malformed;
         return this;
     }
 
+    /// Like Validated, and a control number may also place a pointer on Windows.
     public Step Validate(bool tools)
     {
         if (Control != null && (Control is <1 or >48 || Action is not ("click" or "point") || X!=null || Y!=null))
-            throw new UserIssue("Use one visible control number or a coordinate pair.");
+            throw Malformed;
         bool valid = tools ? Action is "bar" or "donut" or "document" or "reveal" or "calculate" or "answer"
             : Control != null || Shaped();
-        if (!valid || Message == null || Text == null || Message.Length > 2048) throw Malformed;
+        if (!valid || TooLong(Message)) throw Malformed;
         return this;
     }
+
+    // The Mac counts characters as a person sees them, not UTF-16 units.
+    static bool TooLong(string message) => new StringInfo(message).LengthInTextElements > 2048;
 
     public CGPoint Position(CGSize size) =>
         new(Math.Min(size.Width - 1, (X ?? 0) * size.Width), Math.Min(size.Height - 1, (Y ?? 0) * size.Height));

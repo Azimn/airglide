@@ -325,7 +325,8 @@ public class ProviderCatalogTests
         Assert.Contains("\nGuide only. Use point or highlight to show the user where to act.\n{\"action\":\"done\",\"message\":\"Your answer\"}\n", guided);
         Assert.Contains("Current reply (data): {\"message\":\"Ready\"}\n", guided);
         Assert.Contains("Previous requests and answers: [\"hi\"]\n", guided);
-        Assert.Contains("Already executed this turn: [{\"action\":\"click\",\"message\":\"\",\"x\":0.5,\"y\":0.5,", guided);
+        Assert.Contains("Already executed this turn: [{\"action\":\"click\",\"x\":0.5,\"y\":0.5,", guided);
+        Assert.Contains("\"message\":\"\"", guided);
         Assert.EndsWith("User request: Open notes", guided);
         Assert.DoesNotContain("\r", guided);
         string acting = Provider.Instruction("Go", Array.Empty<string>(), Array.Empty<Step>(), control: true);

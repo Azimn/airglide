@@ -61,54 +61,125 @@ static class UI
         return button;
     }
 
-    public static void Ease(Animatable obj, DependencyProperty prop, double from, double to, int ms)
-    {
-        obj.BeginAnimation(prop, new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(
-            Animate ? ms : 1)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-    }
+    /// Legacy helper: moves a value from one number to another on a cubic that comes to rest.
+    public static void Ease(Animatable obj, DependencyProperty prop, double from, double to, int ms) =>
+        FrameClock.Tween(obj, prop, from, to, Animate ? ms / 1000.0 : 0, 0, Motion.CubicOut, null);
 
     /// Moves a value to `to` on a spring. With reduced motion it is a 0.1 second linear change.
     /// Only use it on transforms, opacity and clips, which never trigger layout.
-    public static void Glide(IAnimatable obj, DependencyProperty prop, double to, Spring spring, double? from = null, Action? done = null)
+    public static void Glide(DependencyObject obj, DependencyProperty prop, double to, Spring spring, double? from = null, Action? done = null)
     {
-        var animation = Reduce
-            ? new DoubleAnimation(to, TimeSpan.FromSeconds(Motion.ReducedDuration))
-            : new DoubleAnimation(to, TimeSpan.FromSeconds(spring.SettlingDuration())) { EasingFunction = new SpringEase(spring) };
-        if (from is double start) animation.From = start;
-        if (done != null) animation.Completed += (_, _) => done();
-        animation.Freeze();
-        obj.BeginAnimation(prop, animation);
+        if (Reduce) FrameClock.Tween(obj, prop, from, to, Motion.ReducedDuration, 0, t => t, done);
+        else FrameClock.Tween(obj, prop, from, to, spring.SettlingDuration(), 0, spring.Ease, done);
     }
 
     /// Fades or moves a value on the ease-out curve, optionally after a delay. Reduced motion shows the end at once.
-    public static void EaseOut(IAnimatable obj, DependencyProperty prop, double to, double seconds, double delay = 0, double? from = null)
-    {
-        if (Reduce)
-        {
-            obj.BeginAnimation(prop, null);
-            ((DependencyObject)obj).SetValue(prop, to);
-            return;
-        }
-        var (x1, y1, x2, y2) = Motion.EaseOut;
-        var animation = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(seconds), BeginTime = TimeSpan.FromSeconds(delay) };
-        if (from is double start) animation.KeyFrames.Add(new DiscreteDoubleKeyFrame(start, KeyTime.FromPercent(0)));
-        animation.KeyFrames.Add(new SplineDoubleKeyFrame(to, KeyTime.FromPercent(1), new KeySpline(x1, y1, x2, y2)));
-        animation.Freeze();
-        obj.BeginAnimation(prop, animation);
-    }
+    public static void EaseOut(DependencyObject obj, DependencyProperty prop, double to, double seconds, double delay = 0, double? from = null, Action? done = null) =>
+        FrameClock.Tween(obj, prop, from, to, Reduce ? 0 : seconds, Reduce ? 0 : delay, Motion.EaseOutValue, done);
+
+    /// Stops any motion of a value and puts it at `to` now.
+    public static void Settle(DependencyObject obj, DependencyProperty prop, double to) =>
+        FrameClock.Tween(obj, prop, null, to, 0, 0, t => t, null);
 }
 
-/// Lets a WPF animation follow one of the Core springs.
-sealed class SpringEase : EasingFunctionBase
+/// The one clock every moving part of the interface follows. It listens to the display
+/// only while something moves, and hands each listener the time the frame will be shown.
+static class FrameClock
 {
-    readonly Spring spring;
-    public SpringEase(Spring spring)
+    sealed class Running
     {
-        this.spring = spring;
-        EasingMode = EasingMode.EaseIn;
+        public required DependencyObject Target;
+        public required DependencyProperty Property;
+        public required Func<double, double> Curve;
+        public double? From;
+        public double To, Duration, Delay;
+        public double? Began;
+        public Action? Done;
     }
-    protected override double EaseInCore(double normalizedTime) => spring.Ease(normalizedTime);
-    protected override Freezable CreateInstanceCore() => new SpringEase(spring);
+
+    [ThreadStatic] static List<Action<double>>? listeners;
+    [ThreadStatic] static List<Running>? motions;
+    [ThreadStatic] static TimeSpan shown;
+    [ThreadStatic] static bool listening, moving;
+
+    /// Calls `tick` once per displayed frame with that frame's time in seconds, until removed.
+    public static void Add(Action<double> tick)
+    {
+        listeners ??= new();
+        if (listeners.Contains(tick)) return;
+        listeners.Add(tick);
+        Listen();
+    }
+
+    public static void Remove(Action<double> tick)
+    {
+        if (listeners?.Remove(tick) == true) Listen();
+    }
+
+    /// Moves a number property along a curve. The motion is timed from the first frame that
+    /// shows it, so a busy moment before that frame never swallows its start.
+    public static void Tween(DependencyObject target, DependencyProperty property, double? from, double to,
+        double duration, double delay, Func<double, double> curve, Action? done)
+    {
+        motions ??= new();
+        motions.RemoveAll(m => m.Target == target && m.Property == property);
+        if (from is double start) target.SetValue(property, start);
+        if (duration <= 0 && delay <= 0)
+        {
+            target.SetValue(property, to);
+            done?.Invoke();
+            return;
+        }
+        motions.Add(new() { Target = target, Property = property, Curve = curve, From = from, To = to, Duration = Math.Max(0.001, duration), Delay = delay, Done = done });
+        if (!moving)
+        {
+            moving = true;
+            Add(Move);
+        }
+    }
+
+    static void Move(double now)
+    {
+        var finished = new List<Running>();
+        foreach (var motion in motions!.ToArray())
+        {
+            motion.Began ??= now;
+            double elapsed = now - motion.Began.Value - motion.Delay;
+            if (elapsed < 0) continue;
+            motion.From ??= (double)motion.Target.GetValue(motion.Property);
+            double fraction = elapsed / motion.Duration;
+            motion.Target.SetValue(motion.Property, Motion.Tween(motion.From.Value, motion.To, fraction, motion.Curve));
+            if (fraction >= 1) finished.Add(motion);
+        }
+        foreach (var motion in finished)
+        {
+            // A motion that was replaced while this frame ran is no longer ours to finish.
+            if (motions!.Remove(motion)) motion.Done?.Invoke();
+        }
+        if (motions!.Count == 0)
+        {
+            moving = false;
+            Remove(Move);
+        }
+    }
+
+    static void Listen()
+    {
+        bool wanted = listeners is { Count: > 0 };
+        if (wanted == listening) return;
+        listening = wanted;
+        if (wanted) CompositionTarget.Rendering += Frame;
+        else CompositionTarget.Rendering -= Frame;
+    }
+
+    static void Frame(object? sender, EventArgs args)
+    {
+        // Rendering can be raised more than once for a frame.
+        var time = ((RenderingEventArgs)args).RenderingTime;
+        if (time == shown) return;
+        shown = time;
+        foreach (var tick in listeners!.ToArray()) tick(time.TotalSeconds);
+    }
 }
 
 // The paired mark. Its two strokes are redrawn into one retained visual from the display
@@ -119,10 +190,10 @@ sealed class Mark : FrameworkElement
     static readonly Brush shade = Frozen(new SolidColorBrush(Color.FromArgb(22,0,0,0)));
     readonly DrawingVisual strokes = new();
     readonly MarkClock clock;
-    readonly double side;
     readonly bool outlined;
+    double side;
     Pen? outline, shadow;
-    bool ticking;
+    bool ticking, focused;
     (double phase, double level, double activity, MarkState state)? drawn;
 
     /// The sound level from the microphone, 0 to 1. It bends the waists while listening.
@@ -155,9 +226,19 @@ sealed class Mark : FrameworkElement
     protected override int VisualChildrenCount => 1;
     protected override Visual GetVisualChild(int index) => strokes;
 
+    /// Changes the size of the mark.
+    public void Resize(double side)
+    {
+        this.side = side;
+        Width = Height = side;
+        if (outlined) ShowFocus(focused);
+        else { drawn = null; Draw(); }
+    }
+
     public void ShowFocus(bool focused)
     {
         // Trace the strokes instead of drawing a rectangular focus adorner.
+        this.focused = focused;
         double width = side * MarkStroke.OutlineScale;
         outline = Frozen(new Pen(focused ? Brushes.White : Ink("#E0FFFFFF"), width * (focused ? .064 : MarkStroke.OutlineWidth)));
         shadow = Frozen(new Pen(shade, width * .11) { LineJoin = PenLineJoin.Round });
@@ -172,15 +253,15 @@ sealed class Mark : FrameworkElement
         if (follow != ticking)
         {
             ticking = follow;
-            if (follow) CompositionTarget.Rendering += Frame;
-            else CompositionTarget.Rendering -= Frame;
+            if (follow) FrameClock.Add(Frame);
+            else FrameClock.Remove(Frame);
         }
         if (!follow) { drawn = null; Draw(); }
     }
 
-    void Frame(object? sender, EventArgs args)
+    void Frame(double seconds)
     {
-        clock.Advance(epoch + ((RenderingEventArgs)args).RenderingTime, Shown, Level, false);
+        clock.Advance(epoch + TimeSpan.FromSeconds(seconds), Shown, Level, false);
         Draw();
     }
 

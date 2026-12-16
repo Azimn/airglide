@@ -32,6 +32,35 @@ static class Motion
     /// The cubic curve behind an ease-out: control points (0, 0) and (0.58, 1).
     public static readonly (double X1, double Y1, double X2, double Y2) EaseOut = (0, 0, 0.58, 1);
 
+    /// Progress along the ease-out curve for a fraction of its duration.
+    public static double EaseOutValue(double fraction) => Bezier(fraction, EaseOut.X1, EaseOut.Y1, EaseOut.X2, EaseOut.Y2);
+
+    /// Progress along a cubic that starts fast and comes to rest.
+    public static double CubicOut(double fraction)
+    {
+        double t = Math.Min(1, Math.Max(0, fraction));
+        return 1 - (1 - t) * (1 - t) * (1 - t);
+    }
+
+    /// The value of a progress curve at `fraction`, starting at `from` and resting exactly on `to`.
+    public static double Tween(double from, double to, double fraction, Func<double, double> curve) =>
+        fraction >= 1 ? to : fraction <= 0 ? from : from + (to - from) * curve(fraction);
+
+    // A cubic curve through (0, 0) and (1, 1): find the parameter for x, then read y.
+    static double Bezier(double x, double x1, double y1, double x2, double y2)
+    {
+        if (x <= 0) return 0;
+        if (x >= 1) return 1;
+        static double At(double t, double a, double b) => 3 * (1 - t) * (1 - t) * t * a + 3 * (1 - t) * t * t * b + t * t * t;
+        double low = 0, high = 1;
+        for (int i = 0; i < 40; i++)
+        {
+            double mid = (low + high) / 2;
+            if (At(mid, x1, x2) < x) low = mid; else high = mid;
+        }
+        return At((low + high) / 2, y1, y2);
+    }
+
     public static CGPoint RestingCursorOffset(double seconds, double phase, bool running, bool reduceMotion)
     {
         double radius = running && !reduceMotion ? RestingCursorRadius : 0;

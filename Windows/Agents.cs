@@ -6,7 +6,7 @@ namespace Airglide;
 partial class Bar
 {
     // The compact mark with its padding, the size placement and snapping work with.
-    const double CompactWidth = 104;
+    const double CompactWidth = 90;
 
     // Each agent has a separate HWND. Only the original window owns the tray
     // and hotkey, and starting another request never activates the new window.
@@ -42,12 +42,7 @@ partial class Bar
             agent.draft.Width = Math.Clamp(agent.Width-235,80,340);
             agent.answer.MaxWidth = Math.Max(100,agent.Width-92);
             agent.desktop.Approval.MaxWidth = Math.Min(500,agent.Width-20);
-            if (agent.expanded)
-            {
-                agent.composer.UpdateLayout();
-                agent.logoSlide.BeginAnimation(TranslateTransform.XProperty,null);
-                agent.logoSlide.X = 29-agent.composer.ActualWidth/2;
-            }
+            agent.Compose();
             if (!agent.IsVisible) { if (agent == primary) agent.Appear(); }
             else if (oldCenter != center)
                 Glide(agent.slide,TranslateTransform.XProperty,0,Motion.Panel,Math.Clamp(oldCenter-center,-cell*.30,cell*.30));
@@ -74,9 +69,8 @@ partial class Bar
     {
         if (Reduce)
         {
-            appear.BeginAnimation(ScaleTransform.ScaleXProperty,null);
-            appear.BeginAnimation(ScaleTransform.ScaleYProperty,null);
-            appear.ScaleX = appear.ScaleY = 1;
+            Settle(appear,ScaleTransform.ScaleXProperty,1);
+            Settle(appear,ScaleTransform.ScaleYProperty,1);
         }
         else
         {
@@ -90,6 +84,23 @@ partial class Bar
     readonly TranslateTransform travel = new();
     readonly TranslateTransform drift = new();
     readonly ScaleTransform hover = new();
+    readonly ScaleTransform approvalScale = new();
+    readonly ScaleTransform fieldScale = new();
+    bool composed;
+
+    // The command field sits under the mark and grows out of its own top edge.
+    void Compose()
+    {
+        composer.Margin = new(0,Reduce ? 80 : 66,0,0);
+        if (composed) return;
+        composed = true;
+        composer.VerticalAlignment = VerticalAlignment.Top;
+        composer.RenderTransformOrigin = new(.5,0);
+        composer.RenderTransform = fieldScale;
+        // Folded, the field takes no room, so the status strip sits right under the mark.
+        if (!expanded) composer.Visibility = Visibility.Collapsed;
+    }
+
     (double x,double y)? rest;
     bool moving;
 
@@ -101,8 +112,12 @@ partial class Bar
         pointer.RenderTransform = new TransformGroup { Children = { travel,drift } };
         root.RenderTransformOrigin = new(.5,0);
         root.RenderTransform = new TransformGroup { Children = { appear,slide } };
+        // The mark is the Mac's size, so every offset around it is the Mac's too.
+        logo.Resize(62);
         logo.RenderTransformOrigin = new(.5,.5);
         logo.RenderTransform = hover;
+        launcher.RenderTransformOrigin = new(.5,0);
+        launcher.VerticalAlignment = VerticalAlignment.Top;
         launcher.MouseEnter += (_,_) => Hover(true);
         launcher.MouseLeave += (_,_) => Hover(false);
         close.MouseEnter += (_,_) => UpdateClose();
@@ -124,11 +139,22 @@ partial class Bar
         {
             MotionChanged -= UpdatePointer;
             Circle(false);
-            if (carrying) CompositionTarget.Rendering -= Carry;
+            FrameClock.Remove(Carry);
         };
-        desktop.Approval.IsVisibleChanged += (_,_) => Refresh();
+        desktop.Approval.RenderTransformOrigin = new(.5,0);
+        desktop.Approval.RenderTransform = approvalScale;
+        desktop.Approval.IsVisibleChanged += (_,_) =>
+        {
+            Refresh();
+            if (!desktop.Approval.IsVisible) return;
+            // A request for review grows out of its top edge like the status strip.
+            Glide(desktop.Approval,OpacityProperty,1,Motion.Panel,0);
+            foreach (var axis in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
+                if (Reduce) Settle(approvalScale,axis,1);
+                else Glide(approvalScale,axis,1,Motion.Panel,Motion.BadgeScale);
+        };
         desktop.FlightChanged = UpdatePointer;
-        desktop.Origin = () => new Point(Left+Width/2+40,Top+39);
+        desktop.Origin = () => new Point(Left+Width/2+31,Top+49);
         Desktop.WarmGuidance();
         return new Grid { Children = {root,layer,close} };
     }
@@ -158,7 +184,7 @@ partial class Bar
             }
         },
         Cursor = Cursors.Hand, Focusable = false, Opacity = 0, IsHitTestVisible = false, RenderTransformOrigin = new(.5,.5),
-        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new(0,42,88,0)
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new(0,32,72,0)
     };
     bool closing;
 
@@ -254,24 +280,18 @@ partial class Bar
         carried = PanelPlacement.Downward(result.Anchor);
         if (ended)
         {
-            if (carrying) CompositionTarget.Rendering -= Carry;
-            carrying = false;
-            Carry(null,EventArgs.Empty);
+            FrameClock.Remove(Carry);
+            Carry(0);
             UpdatePointer();
         }
-        else if (!carrying)
-        {
-            carrying = true;
-            CompositionTarget.Rendering += Carry;
-        }
+        else FrameClock.Add(Carry);
     }
 
     CGPoint? carried;
-    bool carrying;
 
     // The hand can report many moves between two frames. The window moves once per frame,
     // on both axes at the same time, and Windows reports the new place back to Left and Top.
-    void Carry(object? sender,EventArgs args)
+    void Carry(double now)
     {
         if (carried is not CGPoint anchor) return;
         carried = null;
@@ -329,7 +349,7 @@ partial class Bar
         pointer.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (visible)
         {
-            double x = Width/2+40, y = 39;
+            double x = Width/2+24, y = 34.5;
             if (result && !worker.Busy)
             {
                 x = Math.Min(Width-32,Width/2+answer.ActualWidth/2+3);
@@ -350,85 +370,78 @@ partial class Bar
     {
         if (circle == moving) return;
         moving = circle;
-        if (moving) CompositionTarget.Rendering += Drift;
+        if (moving) FrameClock.Add(Drift);
         else
         {
-            CompositionTarget.Rendering -= Drift;
+            FrameClock.Remove(Drift);
             drift.X = drift.Y = 0;
         }
     }
 
-    void Drift(object? sender,EventArgs args)
+    void Drift(double seconds)
     {
-        double seconds = ((RenderingEventArgs)args).RenderingTime.TotalSeconds;
         var offset = Motion.RestingCursorOffset(seconds,logo.Phase,true,false);
         drift.X = offset.X;
         drift.Y = offset.Y;
     }
 
+    // The Mac choreography: the mark shrinks toward its top edge while the field drops in
+    // below it. Only transforms and opacity move. Layout changes once, when the field takes or gives up its room.
     void SetExpanded(bool open)
     {
         if (expanded == open) return;
         expanded = open;
         AutomationProperties.SetName(launcher,open ? "Collapse Airglide composer" : "Open Airglide composer");
         composer.IsEnabled = open;
-        composer.Visibility = Visibility.Visible;
-        composer.UpdateLayout();
-        double width = composer.ActualWidth, height = composer.ActualHeight;
-        double scale = open ? .52 : 1;
-        double x = open ? 29-width/2 : 0;
-        double opacity = open ? 1 : 0;
-        if (open) draft.Focus();
+        Compose();
+        bool arriving = open && composer.Visibility != Visibility.Visible;
+        if (open)
+        {
+            composer.Visibility = Visibility.Visible;
+            composer.UpdateLayout();
+            draft.Focus();
+        }
         else if (IsKeyboardFocusWithin) launcher.Focus();
         UpdatePointer();
         UpdateClose();
-        if (Reduce || !IsVisible || width == 0)
+        // Reduced motion leaves the mark at full size and only fades the field.
+        double mark = open && !Reduce ? Motion.ExpandedMarkScale : 1;
+        double field = open || Reduce ? 1 : Motion.FieldScale;
+        Settle(logoSlide,TranslateTransform.XProperty,0);
+        var axes = new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty};
+        if (!IsVisible)
         {
-            // Reduced motion places the mark at once and only fades the field.
-            foreach (var property in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
+            foreach (var axis in axes)
             {
-                logoScale.BeginAnimation(property,null);
-                logoScale.SetValue(property,scale);
+                Settle(logoScale,axis,mark);
+                Settle(fieldScale,axis,1);
             }
-            logoSlide.BeginAnimation(TranslateTransform.XProperty,null);
-            logoSlide.X = x;
-            composer.Clip = null;
-            if (IsVisible && width != 0)
-            {
-                Glide(composer,OpacityProperty,opacity,Motion.Smooth,done:() =>
-                {
-                    if (!expanded) composer.Visibility = Visibility.Hidden;
-                });
-                return;
-            }
-            composer.BeginAnimation(OpacityProperty,null);
-            composer.Visibility = open ? Visibility.Visible : Visibility.Hidden;
-            composer.Opacity = opacity;
+            Settle(composer,OpacityProperty,open ? 1 : 0);
+            composer.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             return;
         }
-
-        // The mark rides the panel spring. The field is revealed at its real size, so the
-        // text never stretches, on the quicker spring the Mac uses for its command field.
-        Glide(logoScale,ScaleTransform.ScaleXProperty,scale,Motion.Panel);
-        Glide(logoScale,ScaleTransform.ScaleYProperty,scale,Motion.Panel);
-        Glide(logoSlide,TranslateTransform.XProperty,x,Motion.Panel);
-        Glide(composer,OpacityProperty,opacity,Motion.Smooth);
-        var full = new Rect(0,0,width,height);
-        var folded = new Rect((width-height)/2,0,height,height);
-        var clip = new RectangleGeometry((composer.Clip as RectangleGeometry)?.Rect ?? (open ? folded : full),22,22);
-        composer.Clip = clip;
-        var reveal = new RectAnimation(open ? full : folded,TimeSpan.FromSeconds(Motion.Smooth.SettlingDuration()))
-            { EasingFunction=new SpringEase(Motion.Smooth) };
-        reveal.Completed += (_,_) =>
+        foreach (var axis in axes)
         {
-            if (composer.Clip != clip) return;
-            if (!open) composer.Visibility = Visibility.Hidden;
-            composer.Clip = null;
-        };
-        clip.BeginAnimation(RectangleGeometry.RectProperty,reveal);
+            Glide(logoScale,axis,mark,Motion.Panel);
+            if (Reduce) Settle(fieldScale,axis,1);
+            else Glide(fieldScale,axis,field,Motion.Smooth,arriving ? Motion.FieldScale : null);
+        }
+        Glide(composer,OpacityProperty,open ? 1 : 0,Motion.Smooth,arriving ? 0 : null,() =>
+        {
+            if (!expanded) composer.Visibility = Visibility.Collapsed;
+        });
     }
 
     readonly ScaleTransform badgeScale = new();
+    bool leaving;
+
+    void LeaveStatus()
+    {
+        leaving = false;
+        status.MinWidth = 0;
+        Settle(status,OpacityProperty,1);
+        status.Visibility = Visibility.Collapsed;
+    }
 
     /// How the Mac app would present this assistant right now: the state of its mark and its status strip.
     StatusPresentation Presentation => StatusPresentation.Resolve(
@@ -460,7 +473,7 @@ partial class Bar
             string prompt = worker.Prompt.Length > 32 ? worker.Prompt[..32]+"…" : worker.Prompt;
             state = state.Length == 0 ? prompt : state+"  ·  "+prompt;
         }
-        bool shown = status.Visibility == Visibility.Visible;
+        bool shown = status.Visibility == Visibility.Visible && !leaving;
         bool changed = badge.Text != state;
         badge.Text = state;
         badge.MaxWidth = Math.Max(80,Width-140);
@@ -468,7 +481,25 @@ partial class Bar
         stop.Content = logo.Busy ? "" : "";
         stop.ToolTip = logo.Busy ? "Stop this task" : this == primary ? "Dismiss reply" : "Close this Airglide";
         AutomationProperties.SetName(stop,(string)stop.ToolTip);
-        status.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var axes = new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty};
+        if (state.Length == 0)
+        {
+            if (shown && IsVisible && !Reduce)
+            {
+                // The strip keeps its size while it shrinks back toward the mark and fades.
+                leaving = true;
+                status.MinWidth = status.ActualWidth;
+                foreach (var axis in axes) Glide(badgeScale,axis,Motion.BadgeScale,Motion.Panel);
+                Glide(status,OpacityProperty,0,Motion.Panel,done:() => LeaveStatus());
+            }
+            else if (!leaving) LeaveStatus();
+        }
+        else
+        {
+            leaving = false;
+            status.MinWidth = 0;
+            status.Visibility = Visibility.Visible;
+        }
         if (state.Length != 0 && IsVisible)
         {
             if (!shown)
@@ -483,7 +514,7 @@ partial class Bar
                 }
                 Glide(status,OpacityProperty,1,Motion.Panel,0);
             }
-            else if (changed)
+            else if (changed && !leaving)
                 EaseOut(badge,OpacityProperty,1,Motion.CaptionFadeDuration,Motion.CaptionFadeDelay,0);
         }
         UpdatePointer();

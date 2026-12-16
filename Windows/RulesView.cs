@@ -593,7 +593,12 @@ partial class RulesView
                 foreach (string text in ShownText(node)) yield return text;
     }
 
-    bool Shows(string text) => ShownText().Any(shown => shown.Contains(text));
+    bool Shows(string text)
+    {
+        // A section that was hidden joins the visible tree at its first layout.
+        UpdateLayout();
+        return ShownText().Any(shown => shown.Contains(text));
+    }
 
     [Check]
     static async Task RulesSaveThroughTheViewAndSurviveAReload()
@@ -672,7 +677,7 @@ partial class RulesView
             store.Markers.Evaluate(new SpeechUtterance("Um, I was— I mean, um, let's check the layout"));
             store.Memory.SetScore("Player 1", 2);
             Click(view.sectionButtons[(int)SectionTab.Memory]);
-            Checks.Check(view.memoryTab.IsVisible && !view.rulesTab.IsVisible && view.Shows("Um ×2 · false start") &&
+            Checks.Check(view.Shows("Um ×2 · false start") && view.memoryTab.IsVisible && !view.rulesTab.IsVisible &&
                 view.Shows("Score · Round 1 · default") && view.resetMemoryButton.IsEnabled, "Memory lists task state and live speech markers");
             Click(view.resetMemoryButton);
             Checks.Check(store.Memory.IsEmpty && store.Markers.ActiveMarkers.Count == 0 && view.Shows("No retained session memory") &&

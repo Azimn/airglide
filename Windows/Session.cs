@@ -244,60 +244,6 @@ partial class Bar
 }
 
 #if DEBUG
-static class CheckProgress
-{
-    static Timer? timer;
-    static string folder = "";
-
-    static void Note(string line)
-    {
-        try { File.AppendAllText(Path.Combine(folder,"checks-events.txt"),$"{DateTime.UtcNow:HH:mm:ss.fff} {line}\n"); }
-        catch (IOException) { }
-    }
-
-    // While the checks run, their report is copied where the workflow prints it even when a run times out,
-    // with any crash and whether the interface thread still answers.
-    [System.Runtime.CompilerServices.ModuleInitializer]
-    internal static void Start()
-    {
-        if (Program.Option("--test") is not { } report) return;
-        folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
-        Directory.CreateDirectory(folder);
-        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
-        AppDomain.CurrentDomain.UnhandledException += (_,e) => Note("crash " + e.ExceptionObject);
-        var recent = new Queue<string>();
-        Session.Trace = line =>
-        {
-            lock (recent)
-            {
-                recent.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {line}");
-                if (recent.Count > 80) recent.Dequeue();
-            }
-        };
-        ui.UnhandledException += (_,e) => Note("interface exception " + e.Exception);
-        TaskScheduler.UnobservedTaskException += (_,e) => Note("unobserved " + e.Exception.InnerException?.Message);
-        long answered = Environment.TickCount64;
-        timer = new Timer(_ =>
-        {
-            try
-            {
-                // The checks keep appending, so the report is read without locking it.
-                using (var source = new FileStream(report,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
-                using (var copy = File.Create(Path.Combine(folder,"checks-progress.txt"))) source.CopyTo(copy);
-                long quiet = Environment.TickCount64 - Interlocked.Read(ref answered);
-                if (quiet > 15000)
-                {
-                    string trail;
-                    lock (recent) trail = string.Join("\n  ",recent);
-                    Note($"interface thread silent for {quiet / 1000} s after:\n  {trail}");
-                }
-                ui.BeginInvoke(() => Interlocked.Exchange(ref answered,Environment.TickCount64));
-            }
-            catch (IOException) { }
-        },null,20000,10000);
-    }
-}
-
 static class SessionChecks
 {
     static async Task Until(Func<bool> done, int milliseconds = 3000)
@@ -569,6 +515,8 @@ static class SessionPictures
             Picture("session-bar-review",bar.Team);
             session.DenyReview();
             await Checks.Until(() => !session.Running);
+            session.Stop();
+            await Checks.Until(() => bar.Team.Count == 1);
             bar.Submit("/demo");
             bar.Submit("Meanwhile, can you hear me?");
             await Checks.Until(() => bar.Team.Count == 2 && bar.Team.All(agent => agent.IsVisible));

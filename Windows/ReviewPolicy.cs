@@ -318,6 +318,22 @@ static class ReviewChecks
         return "";
     }
 
+    // Saves a picture of the panel beside the check report, at twice its size.
+    static void Save(FrameworkElement view, string name)
+    {
+        view.UpdateLayout();
+        int width = (int)Math.Ceiling(view.ActualWidth * 2), height = (int)Math.Ceiling(view.ActualHeight * 2);
+        if (width <= 0 || height <= 0) throw new Exception("The review has no size to draw.");
+        var picture = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 192, 192, PixelFormats.Pbgra32);
+        picture.Render(view);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(picture));
+        string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
+        Directory.CreateDirectory(folder);
+        using var file = File.Create(Path.Combine(folder, name));
+        png.Save(file);
+    }
+
     [Check]
     static async Task ApprovalIsForOneUseOnOneTarget()
     {
@@ -371,6 +387,7 @@ static class ReviewChecks
             Checks.Check(allow.Focusable && allow.IsTabStop && decline.Focusable && decline.IsTabStop &&
                 AutomationProperties.GetAccessKey(allow) == "Alt+A" && AutomationProperties.GetAccessKey(decline) == "Alt+D",
                 "Allow once and Decline are reachable from the keyboard");
+            Save(panel, "review-panel-send.png");
             allow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
             bool heard = panel.Hear("uh yeah maybe");
             Checks.Check(!heard && !wait.IsCompleted && panel.Gate.StatusNote != null && Words(panel).Contains("ambiguous"),
@@ -402,6 +419,21 @@ static class ReviewChecks
             live = other;
             Checks.Check(await Within(wait) is ApprovalResolution.Invalidated && !panel.IsVisible,
                 "A target that changes during review ends the review");
+
+            // An ordinary named click asks once when actions do not run automatically.
+            live = mail;
+            var save = control with { Name = "Save" };
+            var manual = ReviewPanel.Context(target, save, "Click Save in Notepad", profile, automatic: false);
+            var plain = ((ReviewDecision.RequireReview)ReviewPolicy.Evaluate(
+                Desktop.NamedRequest.Parse("Click Save in Notepad")!, save.Name, manual)).Request;
+            wait = panel.Review(plain, null, () => ReviewPanel.Fingerprint(Read(live), save));
+            await Task.Delay(100);
+            Checks.Check(panel.IsVisible && Words(panel).Contains("Approve action once") &&
+                Words(panel).Contains("Click “Save” in " + manual.AppName) && !plain.RequiresExplicitAffirmation,
+                "A named control click shows what would be clicked and where");
+            Save(panel, "review-panel-click.png");
+            Checks.Check(panel.Hear("okay") && await Within(wait) is ApprovalResolution.Approved { Ticket.Source: ApprovalSource.ExplicitSpeech },
+                "Plain assent is enough for an ordinary click");
 
             // Decline, Esc and a cancelled task.
             live = mail;

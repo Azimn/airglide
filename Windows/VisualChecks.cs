@@ -278,9 +278,14 @@ static class VisualChecks
 
             if (!Environment.GetCommandLineArgs().Contains("--recordable"))
             {
+                nint chromeHandle = new System.Windows.Interop.WindowInteropHelper(chrome).Handle;
+                uint before = LiveScreenCaptureProvider.Affinity(chromeHandle);
                 var whole = await tools.CaptureRegion(new(0.3, 0.3, 0.4, 0.4), SystemDisplays.Display(screen));
                 var all = Png.Decode(File.ReadAllBytes(whole.Url));
-                Checks.Check(!Near(all, 40 * dpi, 40 * dpi, "#00FF00", 12), "Airglide's own windows are left out of captures");
+                Checks.Check(before == 0 && !Near(all, 40 * dpi, 40 * dpi, "#00FF00", 12),
+                    "An Airglide window with no exclusion of its own is left out of that capture");
+                Checks.Check(LiveScreenCaptureProvider.Affinity(chromeHandle) == 0,
+                    "After the capture the window can be captured again by other apps");
             }
             else Checks.Skip("Leaving Airglide's windows out is switched off for recordable runs");
 

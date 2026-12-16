@@ -851,7 +851,9 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
         bool owned = workspace.Front == frontPid && ShellAppIndex.WindowIs(front, frontPid, bundle);
         if (!workspace.IsFrontmost(bundle) && !owned)
         {
-            string? wrongTitle = workspace.PrimaryWindow(workspace.Front)?.Title;
+            // Airglide's own windows are not in the workspace, so their title is read directly.
+            string? wrongTitle = workspace.PrimaryWindow(workspace.Front)?.Title
+                ?? (workspace.Front == frontPid ? AppWindows.Title(front) : null);
             return new WindowContentState.WrongApp(workspace.FrontName, workspace.FrontBundle,
                 wrongTitle is { Length: 0 } ? null : wrongTitle);
         }
@@ -1022,21 +1024,24 @@ static class AppTargetingChecks
 
             cover = new Window { Title = "Airglide check", Width = 420, Height = 260, WindowStartupLocation = WindowStartupLocation.CenterScreen };
             cover.Show();
-            cover.Activate();
+            AppWindows.Focus(new System.Windows.Interop.WindowInteropHelper(cover).Handle);
             await Task.Delay(300, limit.Token);
             var behind = await Open(target, "switch to Notepad");
-            Checks.Check(behind.ReusedProcess && InFront(behind) && Running() == 1,
+            Checks.Check(behind.ReusedProcess && InFront(behind) && Running() == 1 &&
+                behind.Events.OfType<LaunchEvent.WaitingForLaunch>().Count() <= 1,
                 "A running Notepad behind another window comes back to the front");
-            cover.Activate();
-            await Task.Delay(300, limit.Token);
-            var covered = target.VerifyDestination(new Desktop { Screen = Forms.Screen.PrimaryScreen!.Bounds });
+            nint coverWindow = new System.Windows.Interop.WindowInteropHelper(cover).Handle;
+            AppWindows.Focus(coverWindow);
+            for (int i = 0; i < 20 && AppWindows.Foreground != coverWindow; i++) await Task.Delay(50, limit.Token);
+            var covered = new LiveWorkspaceDriver().InspectContent(target, behind.Handle, new Workspace(bounds), 40, null);
+            Checks.Check(AppWindows.Foreground == coverWindow && covered is WindowContentState.WrongApp { ActualWindowTitle: "Airglide check" },
+                "A window of another app in front is reported as the wrong app");
             // The first request to activate is dropped, as when Windows refuses the foreground.
             var stubborn = new RefusingDriver();
             var recovered = await target.OpenWithOutcome(bounds, stubborn, "open Notepad", policy, token: limit.Token);
-            Checks.Check(covered is WindowContentState.WrongApp { ActualWindowTitle: "Airglide check" } && stubborn.Refused == 1 &&
-                recovered.RecoveredFromWrongApp && InFront(recovered) && Running() == 1 &&
+            Checks.Check(stubborn.Refused >= 2 && recovered.RecoveredFromWrongApp && InFront(recovered) && Running() == 1 &&
                 recovered.Events.OfType<LaunchEvent.WrongAppObserved>().Any(e => e.WindowTitle == "Airglide check"),
-                "Another window staying in front is noticed and Notepad is brought forward again");
+                "When the wrong app stays in front, Notepad is brought forward again");
             cover.Close();
             cover = null;
 

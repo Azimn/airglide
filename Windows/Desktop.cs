@@ -8,7 +8,25 @@ namespace Airglide;
 
 sealed partial class Desktop
 {
-    public Drawing.Rectangle Screen;
+    // The display this Airglide works on, in the pixels Windows reports. Setting it also sets
+    // the identifier and bounds that input and observation are checked against.
+    Drawing.Rectangle screen;
+    public Drawing.Rectangle Screen
+    {
+        get => screen;
+        set
+        {
+            screen = value;
+            Id = LiveDesktopDriver.DisplayID(value);
+            Bounds = Frame = new CGRect(value.X,value.Y,value.Width,value.Height);
+        }
+    }
+    static HumanTakeoverMonitor? takeover;
+    /// Yields the desktop when the person takes the mouse or keyboard. One for the whole Windows session.
+    public static HumanTakeoverMonitor Takeover { get => takeover ??= new(); set => takeover = value; }
+    ActionLatencyTracker? latency;
+    /// How long the last request took to first feedback, first verified action and completion.
+    public ActionLatencySnapshot? Latency { get; private set; }
     // Physical input and the screen revision belong to the Windows session.
     // Targets, approvals and pointer windows belong to one Airglide.
     static readonly SemaphoreSlim input = new(1);
@@ -29,11 +47,8 @@ sealed partial class Desktop
 
     public static (string jpeg,byte[] sample) Capture(Drawing.Rectangle screen)
     {
-        using var bmp = new Drawing.Bitmap(screen.Width,screen.Height);
-        using (var g = Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(screen.Location,Drawing.Point.Empty,screen.Size);
-        using var bytes = new MemoryStream();
-        bmp.Save(bytes,Drawing.Imaging.ImageFormat.Jpeg);
-        return (Convert.ToBase64String(bytes.ToArray()),Sample(bmp));
+        var (jpeg,pixels) = LiveDesktopDriver.Capture(screen);
+        return (Convert.ToBase64String(jpeg),pixels);
     }
 
     public async Task Exclusive(Func<Task> op,CancellationToken token)
@@ -77,8 +92,10 @@ sealed partial class Desktop
         await input.WaitAsync(token);
         try
         {
-            await ReviewedInput(target,step,control,prompt,token);
-            return new($"Sent click to {control.Name} in {process.ProcessName}.");
+            var result = await ReviewedInput(target,step,control,prompt,token);
+            if (result.Observation.Outcome==ObservationOutcome.HumanTakeover) throw new UserIssue("You have control.");
+            return new(result.Observation.Changed ? $"Pressed {control.Name} · {process.ProcessName} changed"
+                : $"Pressed {control.Name} once. Check {process.ProcessName} for the result.");
         }
         finally { input.Release(); }
     }
@@ -89,62 +106,79 @@ sealed partial class Desktop
         string instructions = local ? Tools.Instructions + "\n"+tools.Context : Guide+(profile.Control ? Controls : "");
         var steps = new List<string>();
         var attempts = new List<Attempt>();
-        for (int iteration=0;iteration<10;iteration++)
+        var tracker = latency = new ActionLatencyTracker();
+        try
         {
-            Remember();
-            var target = ReadTarget();
-            var landmarks = local || target.Window==0 ? null : Landmarks(target,false,token);
-            var (image,sample) = local ? ("",Array.Empty<byte>()) : await Task.Run(()=>Capture(target.Display),token);
-            var controls = landmarks==null ? new List<Landmark>() : await landmarks;
-            var question = $"{instructions}\nHistory: {history}\nPrevious reply: {reply}\nCompleted steps: {string.Join("\n",steps)}\nRequest: {prompt}";
-            if (!local) question += "\n"+Summary()+ControlContext(controls);
-            var action = await Provider.Next(profile,question,image,token);
-            token.ThrowIfCancellationRequested();
-            if (local) return await tools.Perform(action,this,token);
-            if (target.Revision!=revision && !action.Input) continue;
-            Landmark? control = null;
-            if (action.Control is int number)
+            for (int iteration=0;iteration<10;iteration++)
             {
-                control = ByNumber(controls,number);
-                action = control.Place(action,target.Display);
-            }
-            if (!action.Input)
-            {
-                if (control!=null)
-                {
-                    await VerifyControl(target,control,token);
-                    Verify(target,false);
-                }
-                if (action.Action!="done") Show(action);
-                return new(action.Message,action.Style);
-            }
-            if (!profile.Control) throw new Exception("Desktop actions are disabled for this model.");
-            await input.WaitAsync(token);
-            try
-            {
+                Remember();
+                var target = ReadTarget();
+                var landmarks = local || target.Window==0 ? null : Landmarks(target,false,token);
+                var (jpeg,sample) = local ? (Array.Empty<byte>(),Array.Empty<byte>()) : await Screenshot(token);
+                string image = Convert.ToBase64String(jpeg);
+                var controls = landmarks==null ? new List<Landmark>() : await landmarks;
+                var question = $"{instructions}\nHistory: {history}\nPrevious reply: {reply}\nCompleted steps: {string.Join("\n",steps)}\nRequest: {prompt}";
+                if (!local) question += "\n"+Summary()+ControlContext(controls);
+                var action = await Provider.Next(profile,question,image,token);
                 token.ThrowIfCancellationRequested();
-                if (action.Action=="click" && control==null)
+                tracker.MarkFirstFeedback();
+                if (local) return await tools.Perform(action,this,token);
+                if (target.Revision!=revision && !action.Input) continue;
+                Landmark? control = null;
+                if (action.Control is int number)
                 {
-                    var point = Pixel(action,target.Display);
-                    control = controls.Where(c=>c.Bounds.Contains(point.X,point.Y))
-                        .OrderBy(c=>c.Bounds.Width*c.Bounds.Height).FirstOrDefault();
-                    if (control!=null) action = control.Place(action,target.Display);
+                    control = ByNumber(controls,number);
+                    action = control.Place(action,target.Display);
                 }
-                var attempt=new Attempt(action,sample,target.Process);
-                if (attempts.Count(attempt.Repeats)>=2) throw new Exception("The same action left the screen unchanged twice. Paused.");
-                await ReviewedInput(target,action,control,prompt,token);
-                attempts.Add(attempt);
-                steps.Add(Provider.Json(action with {Control=null}));
+                if (!action.Input)
+                {
+                    if (control!=null)
+                    {
+                        await VerifyControl(target,control,token);
+                        Verify(target,false);
+                    }
+                    if (action.Action!="done") Show(action);
+                    return new(action.Message,action.Style);
+                }
+                if (!profile.Control) throw new Exception("Desktop actions are disabled for this model.");
+                await input.WaitAsync(token);
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (action.Action=="click" && control==null)
+                    {
+                        var point = Pixel(action,target.Display);
+                        control = controls.Where(c=>c.Bounds.Contains(point.X,point.Y))
+                            .OrderBy(c=>c.Bounds.Width*c.Bounds.Height).FirstOrDefault();
+                        if (control!=null) action = control.Place(action,target.Display);
+                    }
+                    var attempt=new Attempt(action,sample,target.Process);
+                    if (attempts.Count(attempt.Repeats)>=2) throw new Exception("The same action left the screen unchanged twice. Paused.");
+                    var result = await ReviewedInput(target,action,control,prompt,token);
+                    // The input went out once. Whatever was seen afterwards, it is never sent again here.
+                    if (result.Observation.Outcome==ObservationOutcome.HumanTakeover) throw new UserIssue("You have control.");
+                    if (result.Observation.Outcome==ObservationOutcome.Stalled)
+                        throw new UserIssue("Input attempted once. Check the window before retrying.");
+                    attempts.Add(attempt);
+                    steps.Add(Provider.Json(action with {Control=null}));
+                }
+                finally { input.Release(); }
+                await Task.Delay(control!=null ? ActionPace.Current.ObservationDelay(action) : TimeSpan.FromMilliseconds(180),token);
             }
-            finally { input.Release(); }
-            await Task.Delay(180,token);
+            return new("Paused after ten steps.");
         }
-        return new("Paused after ten steps.");
+        finally
+        {
+            tracker.MarkCompleted();
+            Latency = tracker.Snapshot();
+        }
     }
 
-    async Task ReviewedInput(Target target,Step action,Landmark? control,string prompt,CancellationToken token)
+    async Task<ActionExecutionResult> ReviewedInput(Target target,Step action,Landmark? control,string prompt,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (Takeover.ExplicitHumanControl)
+            throw new UserIssue("You have control. Say “go ahead and take control” to resume.");
         Verify(target,false);
         if (action.Action is "key" or "type" && target.Focus == 0)
             throw new Exception("Focus the destination field, then open Airglide with Ctrl+Alt+G.");
@@ -155,7 +189,13 @@ sealed partial class Desktop
         }
         if (action.X != null) Show(action);
         if (!await Approve(target,action,control,prompt,token)) throw new Exception("Input declined.");
+        // Approving is the person handing this one input over, from wherever their pointer now rests.
+        Takeover.ResumeAssistantControl();
         token.ThrowIfCancellationRequested();
+        var pace = ActionPace.Current;
+        if (pace==ActionPace.Guided && action.X!=null) Show(action);
+        try { await pace.BeforeInput(token); }
+        finally { if (pace==ActionPace.Guided) Clear(); }
         Verify(target,false);
         if (GetForegroundWindow()!=target.Window)
         {
@@ -173,8 +213,8 @@ sealed partial class Desktop
         if (control!=null) await VerifyControl(target,control,token);
         token.ThrowIfCancellationRequested();
         Verify(target,true);
-        Send(action,target);
-        revision++;
+        try { return await Send(action,target,token); }
+        finally { revision++; }
     }
 
     async Task<bool> Approve(Target target, Step step,Landmark? control,string prompt,CancellationToken token)
@@ -199,7 +239,7 @@ sealed partial class Desktop
         finally { Approval.Visibility=Visibility.Collapsed; Approval.Child=null; Clear(); }
     }
 
-    internal record Target(nint Window,int Process,nint Focus,Bounds Rect,Drawing.Rectangle Display,int Revision)
+    internal record Target(nint Window,int Process,nint Focus,Bounds Rect,Drawing.Rectangle Display,int Revision,int Scale=0)
     {
         // Inactive threads may have no focus HWND. Never substitute a cached control
         // once the target is active, especially during the final check before Send.
@@ -216,7 +256,8 @@ sealed partial class Desktop
             uint thread=GetWindowThreadProcessId(window,out int pid);
             if (thread!=0) GetGUIThreadInfo(thread,ref gui);
             GetWindowRect(window,out var rect);
-            return new(window,pid,gui.Focus,rect,display,revision);
+            // The scale the window is drawn at. A change means its observed positions are stale.
+            return new(window,pid,gui.Focus,rect,display,revision,GetDpiForWindow(window));
         }
     }
 
@@ -241,45 +282,24 @@ sealed partial class Desktop
         new(d.Left+Math.Min(d.Width-1,(int)(step.X!.Value*d.Width)),
             d.Top+Math.Min(d.Height-1,(int)(step.Y!.Value*d.Height)));
 
-    static void Send(Step step,Target target)
+    // The one place approved input leaves Airglide. The display is sampled with the target already
+    // in front, the target is checked once more, and the input is sent once and then observed.
+    async Task<ActionExecutionResult> Send(Step step,Target target,CancellationToken token)
     {
-        var events = new List<InputEvent>();
-        void Key(ushort code,bool unicode)
+        var request = DesktopInput.FromAction(step);
+        var baseline = (await Screenshot(token)).Pixels;
+        token.ThrowIfCancellationRequested();
+        Verify(target,true);
+        if (request.FocusPoint is CGPoint focus)
         {
-            int flag = unicode ? 4 : 0;
-            foreach (int up in new[]{0,2})
-                events.Add(new() { Type=1, Virtual=unicode ? (ushort)0 : code, Scan=unicode ? code : (ushort)0, KeyFlags=flag|up });
-        }
-        if (step.Action=="key") Key(Step.Keys[step.Text],false);
-        else if (step.Action=="type") { foreach (char c in step.Text) Key(c,true); }
-        else
-        {
-            var point = Pixel(step,target.Display);
-            if (GetAncestor(WindowFromPoint(point),2)!=target.Window || !SetCursorPos(point.X,point.Y)
-                || GetAncestor(WindowFromPoint(point),2)!=target.Window || Forms.Cursor.Position!=point)
+            var point = GlobalPoint(focus);
+            if (GetAncestor(WindowFromPoint(new((int)Math.Floor(point.X),(int)Math.Floor(point.Y))),2)!=target.Window)
                 throw new Exception("The pointer is outside the approved window.");
-            if (step.Action=="click")
-            {
-                events.Add(new(){MouseFlags=2});
-                events.Add(new(){MouseFlags=4});
-            }
-            else events.Add(new(){MouseFlags=0x800,Data=step.Pixels!.Value});
         }
-        if (GetForegroundWindow()!=target.Window || SendInput(events.Count,events.ToArray(),40)!=events.Count)
-            throw new Exception("Windows blocked this input.");
+        var policy = ObservationPolicy.Default with { TargetWindowID=target.Window };
+        return await ExecuteAndObserve(request,target.Process,baseline,policy,takeover:Takeover,tracker:latency,token:token);
     }
 
-    [StructLayout(LayoutKind.Explicit,Size=40)]
-    struct InputEvent
-    {
-        [FieldOffset(0)] public int Type;
-        [FieldOffset(8)] public ushort Virtual;
-        [FieldOffset(10)] public ushort Scan;
-        [FieldOffset(12)] public int KeyFlags;
-        [FieldOffset(16)] public int Data;
-        [FieldOffset(20)] public int MouseFlags;
-    }
-    [StructLayout(LayoutKind.Sequential)] internal struct Bounds { public int L,T,R,B; }
     [StructLayout(LayoutKind.Sequential)] struct Gui { public int Size,Flags; public nint Active,Focus,Capture,Menu,Move,Caret; public Bounds Rect; }
     static int Pid(nint window) { GetWindowThreadProcessId(window,out int pid); return pid; }
     public static void Exclude(nint window)
@@ -297,6 +317,8 @@ sealed partial class Desktop
     [DllImport("user32")] static extern bool GetWindowRect(nint handle,out Bounds rect);
     [DllImport("user32")] static extern nint WindowFromPoint(Drawing.Point point);
     [DllImport("user32")] static extern nint GetAncestor(nint handle,int mode);
-    [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
-    [DllImport("user32")] static extern int SendInput(int count,InputEvent[] events,int size);
+    [DllImport("user32")] static extern int GetDpiForWindow(nint handle);
 }
+
+/// The edges of a window in the pixels Windows reports.
+[StructLayout(LayoutKind.Sequential)] struct Bounds { public int L,T,R,B; }

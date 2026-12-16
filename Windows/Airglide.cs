@@ -76,7 +76,7 @@ sealed partial class Bar : Window, IDisposable
     readonly Desktop desktop;
     readonly Bar primary;
     readonly List<Bar> agents;
-    readonly Border review;
+    readonly Border review, usage;
     Profile? profile => session.Settings;
     object? mic => session.Listening && session.Current == assistant ? session : null;
     string notice
@@ -161,6 +161,12 @@ sealed partial class Bar : Window, IDisposable
         // Every bar can show the one open review. Only the bar of the worker that asked does.
         review = new Border { Child = new ReviewPanel(session.ReviewGate), Visibility = Visibility.Collapsed };
         root.Children.Add(review);
+        usage = Pill(Row(
+            Btn("Continue",() => session.ResumeUsage(assistant,UsageRecoveryAction.ContinueWork)),
+            Btn("Continue with voice",() => session.ResumeUsage(assistant,UsageRecoveryAction.ResumeVoice))));
+        usage.Margin = new(0,4,0,0);
+        usage.Visibility = Visibility.Collapsed;
+        root.Children.Add(usage);
         root.Children.Add(desktop.Approval);
         PreviewKeyDown += (_,e) =>
         {
@@ -427,6 +433,8 @@ sealed partial class Bar : Window, IDisposable
         }
         bool asking = session.PendingWorker == assistant && session.Pending != null;
         review.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
+        usage.Visibility = assistant.Status == WorkerStatus.Paused && session.UsagePaused(assistant)
+            ? Visibility.Visible : Visibility.Collapsed;
         Refresh();
     }
 

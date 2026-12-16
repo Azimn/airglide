@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -69,6 +70,38 @@ public class CommandRouting
         Assert.Equal(WorkerStatus.Failed, waiting.Status);
         Assert.Null(session.Pending);
         session.Stop();
+    });
+
+    [Fact]
+    public void TestProviderUsagePausesOnlyAffectedWorkerAndPreservesNewDraft() => MainActor.Run(async () =>
+    {
+        var (session, _, _) = Sessions.Make();
+        var worker = session.Current;
+        worker.Draft = "Original";
+        var metadata = ProviderLimitParser.ExtractMetadata(200, new Dictionary<string, string>
+        {
+            ["x-ratelimit-limit-requests"] = "100", ["x-ratelimit-remaining-requests"] = "40"
+        }, Array.Empty<byte>(), Profile.Chat);
+        var paused = session.HandleUsage(metadata, worker);
+        for (int i = 0; i < 40 && !session.UsagePaused(worker); i++) await Task.Delay(10);
+        Assert.True(session.UsagePaused(worker));
+        Assert.Equal(WorkerStatus.Paused, worker.Status);
+        Assert.Equal(60, session.Allowance(worker).ActivePause?.UsagePercent);
+        worker.Draft = "Revised";
+        Assert.True(session.ResumeUsage(worker, UsageRecoveryAction.ContinueWork));
+        await paused;
+        Assert.Equal("Revised", worker.Draft);
+        Assert.False(session.UsagePaused(worker));
+        Assert.Null(session.Allowance(worker).ActivePause);
+        Assert.Equal(WorkerStatus.Running, worker.Status);
+        var second = new Worker();
+        var stopped = session.HandleUsage(metadata, second);
+        for (int i = 0; i < 40 && !session.UsagePaused(second); i++) await Task.Delay(10);
+        Assert.Equal(WorkerStatus.Paused, second.Status);
+        second.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
+        Assert.False(session.UsagePaused(second));
+        Assert.Equal(WorkerStatus.Running, worker.Status);
     });
 
     [Fact]

@@ -109,6 +109,21 @@ sealed class Session
     public IReadOnlyList<Rule> Rules { get; private set; }
     public Action OpenRules = () => { };
     readonly Dictionary<Guid, Rule> sourceRules = new();
+
+    // What the session keeps for one worker beside its task state.
+    sealed class Extras
+    {
+        public readonly UsageAllowanceTracker Allowance = new();
+        public TaskCompletionSource<UsageRecoveryAction>? UsageResume;
+    }
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<Worker, Extras> extras = new();
+    /// How much of the provider's allowance this worker has seen used.
+    public UsageAllowanceTracker Allowance(Worker worker) => extras.GetOrCreateValue(worker).Allowance;
+    /// True while the worker waits for the person to continue after a usage warning.
+    public bool UsagePaused(Worker worker) => extras.TryGetValue(worker, out var kept) && kept.UsageResume != null;
+    /// Continues a worker that paused on a usage warning. Returns false when none is waiting.
+    public bool ResumeUsage(Worker worker, UsageRecoveryAction action) =>
+        extras.TryGetValue(worker, out var kept) && kept.UsageResume?.TrySetResult(action) == true;
     DateTimeOffset nextAppTrigger = DateTimeOffset.MinValue;
     CancellationTokenSource? mic, narration;
     readonly HumanTakeoverMonitor takeover = new();
@@ -648,6 +663,61 @@ sealed class Session
             }
         });
         begin.SetResult();
+    }
+
+    /// Reads the limits a provider reported with a response. Past the warning threshold the
+    /// worker pauses here, before the response is interpreted, until the person continues.
+    public async Task HandleUsage(ProviderLimitMetadata metadata, Worker worker, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var kept = extras.GetOrCreateValue(worker);
+        var tracker = kept.Allowance;
+        if (metadata.HighestReportedUsage is { } usage && usage.Percent < 50 &&
+            tracker.Snapshots.TryGetValue(usage.Bucket, out var previous) && previous.UsagePercent >= 50)
+            tracker.RecordReset(usage.Bucket);
+        // Failed requests surface the provider's retry or billing instructions through the client.
+        if (metadata.StatusCode is < 200 or > 299)
+        {
+            if (metadata.StatusCode == 402 || metadata.IsQuotaExhaustedCode) StopVoice();
+            return;
+        }
+        var result = tracker.Ingest(metadata, worker.Draft, Listening);
+        if (result?.Kind != ProviderLimitState.StateKind.ThresholdPaused || tracker.ActivePause is not { } pause)
+        {
+            if (tracker.ActiveNotice is { } notice)
+            {
+                worker.Progress = notice.Message;
+                tracker.ClearNotice();
+            }
+            return;
+        }
+        StopVoice();
+        ulong generation = worker.Generation;
+        var resume = new TaskCompletionSource<UsageRecoveryAction>(TaskCreationOptions.RunContinuationsAsynchronously);
+        kept.UsageResume = resume;
+        worker.SetStatus(WorkerStatus.Paused, $"{pause.Bucket.RawValue} at {pause.UsagePercent}% · Paused");
+        Publish();
+        // A worker that is stopped or redirected while it waits never resumes.
+        void Watch() { if (!worker.IsCurrent(generation)) resume.TrySetCanceled(); }
+        worker.Changed += Watch;
+        try
+        {
+            // Suspend before interpreting the response. Continuing must never replay a request.
+            var action = await resume.Task.WaitAsync(token);
+            if (!worker.IsCurrent(generation) || tracker.Recover(action) is not UsageRecoveryOutcome.Resumed resumed)
+                throw new OperationCanceledException();
+            token.ThrowIfCancellationRequested();
+            if (worker.Draft.Length == 0) worker.Draft = resumed.Draft;
+            worker.SetStatus(WorkerStatus.Running, "Working");
+            if (resumed.ResumeListening && !Listening) ToggleMic();
+        }
+        finally
+        {
+            worker.Changed -= Watch;
+            kept.UsageResume = null;
+            tracker.Recover(UsageRecoveryAction.ContinueWork);
+            Publish();
+        }
     }
 
     static string Prefix(string text) => text.Length > 800 ? text[..800] : text;

@@ -4,230 +4,152 @@ using System.Windows.Media.Imaging;
 
 namespace Airglide;
 
-class Tools
+/// The Windows half of the local tools: it opens the chart window, Notepad, File Explorer
+/// and Calculator. The grammar, the chart data and the saved files live in Core/Tools.cs.
+partial class Tools
 {
-    public const string Instructions = """
-    Pick one Windows tool using this request and previous data. Return only one JSON object.
-    Chart {"action":"bar","title":"Visitors","labels":["Monday","Tuesday"],"values":[25,50]} or donut.
-    Use 2-8 nonnegative values. Omit labels and values together to reuse the previous chart.
-    Document {"action":"document","title":"Notes","text":"Complete prose based only on supplied facts."}
-    Files {"action":"reveal"}; arithmetic {"action":"calculate","text":"45*9"}; other {"action":"answer","text":"Your reply"}.
-    """;
-    public static string Downloads => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads");
-    readonly string folder=Path.Combine(Downloads,"Airglide "+Guid.NewGuid().ToString("N")[..6]);
-    Step? chart;
-    Step? last;
-    public string Context {get;private set;}="";
-    public Tools Fork() => (Tools)MemberwiseClone();
+    BitmapSource? lastImage;
+    Window? chartView;
 
-    public static Step? Direct(string words)
+    partial void Forked(Tools copy) => copy.chartView = null;
+
+    /// Opens the last reply, document or chart on the other display.
+    public string ShowLast(SideDesk side, string? fallback)
     {
-        string clean=Regex.Replace(words.Trim().TrimEnd('.','!','?'),@"^(?i:(?:please |can you |could you )+)","");
-        string s=clean.ToLowerInvariant();
-        if (Regex.IsMatch(s,@"^(show (my |the )?files( in (file )?explorer)?|show in explorer|open (file )?explorer)$")) return new("reveal");
-        var document=Regex.Match(clean,@"(?i)^(?:create (?:a )?(?:note|document)|write (?:a )?(?:note|document)|write in notepad)[: ]+(.+)$");
-        if (document.Success) return new("document",Text:document.Groups[1].Value);
-        if (s is "summarize the chart" or "write a summary in notepad" or "write a summary of the chart")
-            return new("summary");
-        string expression=Regex.Replace(s,@"^(calculate|what is|what's) ","")
-            .Replace("times","*").Replace("multiplied by","*").Replace("×","*").Replace("x","*")
-            .Replace("divided by","/").Replace("÷","/").Replace("plus","+").Replace("minus","-").Replace(" ","");
-        if (IsExpression(expression)) return new("calculate",Text:expression);
-        var match=Regex.Match(clean,@"(?i)^(?:(?:draw|make|create|show|change|turn) (?:it )?(?:to |into )?(?:a )?)?(bar|donut|doughnut|pie) chart(?: (?:of |for |with )?(.+))?$");
-        if (!match.Success) return null;
-        string kind=match.Groups[1].Value.Equals("bar",StringComparison.OrdinalIgnoreCase)?"bar":"donut";
-        string data=match.Groups[2].Value;
-        if (data=="") return new(kind);
-        var pairs=Regex.Matches(data,@"([\p{L}][\p{L} _-]*?)\s*[:=]?\s+(\d+(?:\.\d+)?)");
-        if (pairs.Count<2) return null;
-        return new(kind,Labels:pairs.Select(m=>Regex.Replace(m.Groups[1].Value,@"^and ","")).ToArray(),
-            Values:pairs.Select(m=>double.Parse(m.Groups[2].Value,CultureInfo.InvariantCulture)).ToArray());
+        if (LastOutput != null) side.Show(LastOutput);
+        else if (!string.IsNullOrEmpty(fallback)) side.Show(new("answer", Text: fallback));
+        else throw new UserIssue("Select a reply, document or chart to open on the other screen.");
+        return "Opened on the other screen";
     }
 
-    static bool IsExpression(string expression) => expression.Length<=32 && Regex.IsMatch(expression,@"\A[0-9]+([+*/-][0-9]+)+\z");
-    public static decimal Calculate(string expression)
+    public async Task<Result> OnSide(string prompt, string lastReply, Profile? profile, SideDesk side, Desktop desktop, CancellationToken token)
     {
-        if (!IsExpression(expression)) throw new Exception("Use whole numbers with +, −, × or ÷.");
-        var parts=Regex.Split(expression,@"([+*/-])");
-        decimal sum=0,term=decimal.Parse(parts[0]);
-        for (int i=1;i<parts.Length;i+=2)
-        {
-            decimal next=decimal.Parse(parts[i+1]);
-            if (parts[i]=="*") term*=next;
-            else if (parts[i]=="/") term/=next;
-            else { sum+=term; term=parts[i]=="+"?next:-next; }
-        }
-        return sum+term;
-    }
-
-    public static Step Data(Step step,Step? prior)
-    {
-        var labels=step.Labels??prior?.Labels;
-        var values=step.Values??prior?.Values;
-        if ((step.Labels==null)!=(step.Values==null) || labels==null || values==null || labels.Length!=values.Length ||
-            labels.Length is <2 or >8 || labels.Any(string.IsNullOrWhiteSpace) ||
-            values.Any(v=>v<0) || values.Sum()<=0 || !double.IsFinite(values.Sum()))
-            throw new Exception("Use 2–8 labels with nonnegative values, such as May 32, June 45.");
-        return step with {Title=step.Title??prior?.Title??"Overview",Labels=labels,Values=values};
-    }
-
-    public async Task<Result> OnSide(string prompt,string lastReply,Profile? profile,SideDesk side,Desktop desktop,CancellationToken token)
-    {
-        if (Regex.IsMatch(prompt,@"(?i)^(open|show|move) (that|it)$"))
-        {
-            if (last==null && lastReply=="") throw new Exception("Select a reply, document or chart first.");
-            side.Show(last??new("answer",Text:lastReply));
-            return new("Opened on the other screen");
-        }
-        var step=SideDesk.Note(prompt,last)??Direct(prompt);
-        if (step==null && profile?.Kind==Profile.Tools)
-            step=await Provider.Next(profile,Instructions+"\n"+Context+"\nRequest: "+prompt,"",token);
+        if (Regex.IsMatch(prompt, @"(?i)^(open|show|move) (that|it)$")) return new(ShowLast(side, lastReply));
+        var step = SideDesk.Note(prompt, LastOutput) ?? Direct(prompt);
+        if (step == null && profile?.Kind == Profile.Tools)
+            step = await Provider.Next(profile, Instructions + "\nLast output: " + Context + "\nUser: " + prompt, "", token);
         token.ThrowIfCancellationRequested();
-        if (step==null || step.Action=="reveal") throw new Exception("Try a note, a chart or a calculation on the other screen.");
-        return await Perform(step,desktop,token,side);
+        if (step == null) throw new UserIssue("Try “write a note saying Hello on the other screen” or select Windows tools.");
+        return await Perform(step, desktop, token, side);
     }
 
-    public async Task<Result> Perform(Step step,Desktop desktop,CancellationToken token,SideDesk? side=null)
+    public async Task<Result> Perform(Step step, Desktop desktop, CancellationToken token, SideDesk? side = null)
     {
-        if (step.Action=="answer") { last=step; side?.Show(step); return new(step.Text); }
-        if (step.Action=="summary")
+        if (step.Action == "answer")
         {
-            if (chart==null) throw new Exception("Make a chart first.");
-            var values=chart.Values!;
-            var labels=chart.Labels!;
-            int high=Array.IndexOf(values,values.Max());
-            step=new("document",Title:chart.Title,Text:$"{labels[high]} leads at {values[high]}. Total: {values.Sum()}.\n\n"+
-                string.Join("\n",labels.Zip(values,(label,value)=>$"{label}    {value}")));
+            string reply = KeepAnswer(step);
+            lastImage = null;
+            side?.Show(step);
+            return new(reply);
         }
-        string message="";
+        if (step.Action == "summary") step = Summary();
+        if (step.Action == "reveal" && side != null) throw new UserIssue("File Explorer requires foreground mode.");
+        string message = "";
         async Task Produce()
         {
-            string file=Path.Combine(folder,"Airglide "+Guid.NewGuid().ToString("N")[..6]);
-            Directory.CreateDirectory(folder);
             switch (step.Action)
             {
-                case "calculate":
-                    string expression=step.Text.Replace(" ","");
-                    var value=Calculate(expression);
-                    Context=message=$"{expression} = {value:G15}";
-                    last=new("answer",Text:message,Title:"Calculator");
-                    if (side!=null) { side.Show(last); break; }
-                    OpenView("Airglide Calculator",new StackPanel {Margin=new(28),Children={
-                        new TextBlock {Text=expression,Foreground=Ink("#566678"),FontSize=20},
-                        new TextBlock {Text=$"{value:G15}",FontWeight=FontWeights.SemiBold,FontSize=43,TextWrapping=TextWrapping.Wrap}
-                    }},490,220,desktop);
+                case "bar": case "donut":
+                    var chart = Chart(step);
+                    var rendered = ChartArtRenderer.RenderPNG(new ChartArt(chart));
+                    KeepChart(step, chart, rendered.Data);
+                    lastImage = Render(LastOutput!);
+                    if (side != null) { side.Show(LastOutput!); break; }
+                    ShowChart(chart.Title, lastImage, desktop);
+                    message = $"Opened {chart.Title} in Airglide";
                     break;
                 case "document":
-                    if (string.IsNullOrWhiteSpace(step.Text)) throw new Exception("Provide some document text.");
-                    string contents=(step.Title??"Notes")+"\r\n\r\n"+step.Text;
-                    await File.WriteAllTextAsync(file+".txt",contents,Encoding.UTF8,token);
-                    Context=contents[..Math.Min(1800,contents.Length)];
-                    last=step;
-                    if (side!=null) { side.Show(last); break; }
-                    await Launch("notepad.exe",file+".txt",desktop,token);
-                    message="Opened in Notepad";
+                    var (title, file) = KeepDocument(step);
+                    lastImage = null;
+                    if (side != null) { side.Show(LastOutput!); break; }
+                    await Launch("notepad.exe", file, desktop, token);
+                    message = $"Opened {title} in Notepad";
                     break;
                 case "reveal":
-                    await Launch("explorer.exe",folder,desktop,token);
-                    message="Here are your files";
+                    await Launch("explorer.exe", RevealFolder(), desktop, token);
+                    message = "Here are your files";
                     break;
-                case "bar": case "donut":
-                    var data=Data(step,chart);
-                    var bitmap=Render(data);
-                    var png=new PngBitmapEncoder();
-                    png.Frames.Add(BitmapFrame.Create(bitmap));
-                    using (var output=File.Open(file+".png",FileMode.CreateNew)) png.Save(output);
-                    chart=data;
-                    last=data;
-                    Context=Provider.Json(data);
-                    if (side!=null) { side.Show(last); break; }
-                    OpenView(data.Title!,new Image {Source=bitmap},790,510,desktop);
-                    message="Saved "+data.Action+" chart";
+                case "calculate":
+                    var (expression, result) = KeepCalculation(step);
+                    lastImage = null;
+                    if (side != null)
+                    {
+                        // The other display shows the answer in Airglide's own panel.
+                        var shown = new Step("answer", Text: result, Title: "Calculator");
+                        KeepAnswer(shown);
+                        side.Show(shown);
+                        break;
+                    }
+                    if (await Calculator.Enter(expression, desktop, token)) { message = $"Calculated {expression}"; break; }
+                    string value = result[(result.IndexOf('=') + 2)..];
+                    OpenView("Airglide Calculator", new StackPanel { Margin = new(28), Children = {
+                        new TextBlock { Text = expression, Foreground = Ink("#566678"), FontSize = 20 },
+                        new TextBlock { Text = value, FontWeight = FontWeights.SemiBold, FontSize = 43, TextWrapping = TextWrapping.Wrap }
+                    } }, 490, 220, desktop);
+                    message = result;
                     break;
-                default: throw new Exception("Unknown tool.");
+                default: throw new UserIssue("Unknown tool.");
             }
         }
-        if (side==null) await desktop.Exclusive(Produce,token);
-        else { await Produce(); message="Opened on the other screen"; }
+        if (side == null) await desktop.Exclusive(Produce, token);
+        else { await Produce(); message = "Opened on the other screen"; }
         return new(message);
     }
-    static void OpenView(string title,UIElement view,int width,int height,Desktop desktop)
+
+    /// Shows a chart in its window. A revision replaces the picture in the window that is already open.
+    void ShowChart(string title, BitmapSource image, Desktop desktop)
     {
-        var window=new Window {Title=title,Content=view,Width=Math.Min(width,SystemParameters.WorkArea.Width),
-            Height=Math.Min(height,SystemParameters.WorkArea.Height-120),WindowStartupLocation=WindowStartupLocation.CenterScreen};
+        if (chartView is { IsLoaded: true } open)
+        {
+            open.Title = title;
+            open.Content = new Image { Source = image };
+            desktop.MarkWindow(new WindowInteropHelper(open).Handle);
+            return;
+        }
+        var view = chartView = OpenView(title, new Image { Source = image }, 790, 510, desktop);
+        view.Closed += (_, _) => { if (chartView == view) chartView = null; };
+    }
+
+    /// Windows that hold results stay visible to captures, unlike the bar and its overlays.
+    internal const string Content = "Airglide content";
+
+    static Window OpenView(string title, UIElement view, int width, int height, Desktop desktop)
+    {
+        var window = new Window { Title = title, Content = view, Tag = Content, Width = Math.Min(width, SystemParameters.WorkArea.Width),
+            Height = Math.Min(height, SystemParameters.WorkArea.Height - 120), WindowStartupLocation = WindowStartupLocation.CenterScreen };
         window.Show();
         desktop.MarkWindow(new WindowInteropHelper(window).Handle);
+        return window;
     }
-    static async Task Launch(string app,string path,Desktop desktop,CancellationToken token)
+
+    static async Task Launch(string app, string path, Desktop desktop, CancellationToken token)
     {
-        var info=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),app));
+        var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), app));
         info.ArgumentList.Add(path);
-        using var process=Process.Start(info)!;
-        for (int i=0;i<12 && !process.HasExited;i++)
+        using var process = Process.Start(info) ?? throw new UserIssue($"Missing {app}.");
+        for (int i = 0; i < 30 && !process.HasExited; i++)
         {
             process.Refresh();
-            if (process.MainWindowHandle!=0) { desktop.MarkWindow(process.MainWindowHandle); break; }
-            await Task.Delay(50,token);
+            if (process.MainWindowHandle != 0) { desktop.MarkWindow(process.MainWindowHandle); break; }
+            await Task.Delay(30, token);
         }
     }
 
+    /// Opens File Explorer with one file selected, for drafts and exports.
+    public static void RevealFile(string path)
+    {
+        if (!File.Exists(path)) throw new UserIssue("Create a chart or document first.");
+        Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+            $"/select,\"{path}\""))?.Dispose();
+    }
+
+    /// The chart as shown in Airglide's windows: the saved picture's layout on a 1200 by 700 canvas.
     public static BitmapSource Render(Step data)
     {
-        var visual=new DrawingVisual();
-        var values=data.Values!;
-        var labels=data.Labels!;
-        string[] colors={"#315CEF","#169E8C","#6E50C7","#E45579","#368FBA","#AC538B","#036C7B","#282B46"};
-        using (var dc=visual.RenderOpen())
-        {
-            dc.DrawRectangle(Brushes.White,null,new Rect(0,0,1200,700));
-            void Text(string s,double x,double y,int size,double width,bool bold=false)
-            {
-                var font=new Typeface(bold?"Segoe UI Semibold":"Segoe UI");
-                var text=new FormattedText(s,CultureInfo.CurrentCulture,FlowDirection.LeftToRight,font,size,Ink("#172133"),1)
-                    {MaxTextWidth=width,MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
-                dc.DrawText(text,new(x,y));
-            }
-            Text(data.Title!,65,46,48,1080,true);
-            double angle=-Math.PI/2,slot=1060.0/values.Length;
-            Point P(double a)=>new(337+225*Math.Cos(a),392+225*Math.Sin(a));
-            for (int i=0;i<values.Length;i++)
-            {
-                var brush=Ink(colors[i]);
-                if (data.Action=="bar")
-                {
-                    double x=72+i*slot,h=375*(values[i]/values.Max());
-                    dc.DrawRoundedRectangle(brush,null,new Rect(x,565-h,slot*.76,h),9,9);
-                    Text(values[i].ToString(),x,521-h,26,slot,true);
-                    Text(labels[i],x,587,25,slot-5);
-                }
-                else
-                {
-                    double fraction=values[i]/values.Sum();
-                    double end=angle+fraction*2*Math.PI;
-                    if (fraction==1) dc.DrawEllipse(brush,null,new(337,392),225,225);
-                    else if (fraction>0)
-                    {
-                        var wedge=new StreamGeometry();
-                        using (var g=wedge.Open())
-                        {
-                            g.BeginFigure(new(337,392),true,true);
-                            g.LineTo(P(angle),true,false);
-                            g.ArcTo(P(end),new(225,225),0,fraction>.5,SweepDirection.Clockwise,true,false);
-                        }
-                        dc.DrawGeometry(brush,null,wedge);
-                    }
-                    angle=end;
-                    double y=380-values.Length*28+i*56;
-                    dc.DrawEllipse(brush,null,new(680,y+17),11,11);
-                    Text(labels[i],708,y,25,238);
-                    Text(values[i].ToString(),962,y,25,180,true);
-                }
-            }
-            if (data.Action=="donut") dc.DrawEllipse(Brushes.White,null,new(337,392),125,125);
-        }
-        var bitmap=new RenderTargetBitmap(1200,700,96,96,PixelFormats.Pbgra32);
-        bitmap.Render(visual);
-        bitmap.Freeze();
-        return bitmap;
+        var chart = data.Labels != null && data.Values != null ? new ChartData(data, null) : throw new UserIssue("Provide two to eight labeled, nonnegative values.");
+        return VisualRendering.Fitted(new ChartArt(chart).Scene(), 1200, 700);
     }
+
+    /// The last chart exactly as it was saved, at 1560 by 930.
+    public BitmapSource? LastImage => lastImage;
 }

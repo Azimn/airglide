@@ -317,7 +317,7 @@ sealed partial class SideDesk
     }
 
     /// Where the panel sits: centered in the part of the display that is free of the taskbar.
-    static CGRect PanelFrame(DisplayDescriptor descriptor)
+    internal static CGRect PanelFrame(DisplayDescriptor descriptor)
     {
         var area = descriptor.VisibleFrame;
         var size = PanelSize(descriptor);

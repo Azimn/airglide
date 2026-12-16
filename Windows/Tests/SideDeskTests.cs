@@ -448,6 +448,12 @@ public class SideDeskTests
         var side = new SideDesk(above.Desktop, new MockTopologyProvider(topology), new MockFocusProbe(1), renderPanel: false);
         side.Show(new Step("answer", Text: "Hello"), host: host);
         Assert.True(side.IsOpen);
+        var scaled = SideDesk.PanelFrame(above);
+        Assert.Equal((560.0, -1254.0, 1440.0, 1020.0), (scaled.X, scaled.Y, scaled.Width, scaled.Height));
+        var small = SideDesk.PanelFrame(below);
+        Assert.Equal((960.0, 576.0), (small.Width, small.Height));
+        var wide = SideDesk.PanelFrame(new DisplayDescriptor(800, new CGRect(0, 0, 2560, 1440), new CGRect(0, 0, 2560, 1440)));
+        Assert.Equal((800.0, 380.0, 960.0, 680.0), (wide.X, wide.Y, wide.Width, wide.Height));
 
         // Windows reports a duplicated desktop as one monitor that drives two outputs.
         var duplicated = new DisplayDescriptor(100, primaryDesc.Bounds, primaryDesc.Frame, isMain: true, isMirrored: true);
@@ -464,6 +470,20 @@ public class SideDeskTests
             projectorOff.ValidateSecondary(rightExternalDesc.Desktop, new DesktopDisplay(999, CGRect.Zero)));
         Assert.Equal(new DisplayTopologyValidation.Empty(),
             new DisplayTopology(Array.Empty<DisplayDescriptor>()).ValidateSecondary(off.Desktop));
+    }
+
+    [Fact]
+    public void TestOtherDisplay()
+    {
+        var request = new DisplayRequest("Open that on the other screen.");
+        Assert.True(request.Secondary);
+        Assert.Equal("Open that", request.Prompt);
+        Assert.False(new DisplayRequest("Open screen settings").Secondary);
+        var note = new DisplayRequest("On my second monitor, write a note saying Launch at noon");
+        var command = DisplayRequest.Note(note.Prompt, null);
+        Assert.Equal("Launch at noon", command?.Text);
+        Assert.Equal("Launch at noon\nBring lunch", DisplayRequest.Note("append Bring lunch", command)?.Text);
+        Assert.ThrowsAny<Exception>(() => DisplayRequest.Note("append hello", null));
     }
 
     [Fact]

@@ -866,6 +866,8 @@ partial class CoachingOverlayView
                 foreach (string found in Texts(next)) yield return found;
     }
 
+    static string Box(CGRect r) => $"{r.X:F1},{r.Y:F1} {r.Width:F1}x{r.Height:F1}";
+
     static async Task<Desktop.Landmark> Find(nint window, Drawing.Rectangle display, string name)
     {
         var controls = await Desktop.Landmarks(Desktop.Target.Read(window, display, 0), true, default);
@@ -919,7 +921,7 @@ partial class CoachingOverlayView
                 control.Bounds.Width / scale, control.Bounds.Height / scale);
             bool pointed = onControl.InsetBy(-1, -1).Contains(before) && !card.Intersects(onControl) && view.WindowCount == 2;
             Checks.Check(pointed, "A coaching arrow points at the real control and its card leaves the control uncovered" +
-                (pointed ? "" : $": target {before}, control {onControl}, card {card}, windows {view.WindowCount}, scale {scale}"));
+                (pointed ? "" : $": target {before}, control {Box(onControl)}, card {Box(card)}, windows {view.WindowCount}, scale {scale}"));
 
             fixture.Left += 140;
             fixture.Top += 90;
@@ -928,7 +930,7 @@ partial class CoachingOverlayView
             bool followed = Math.Abs(after.X - before.X - 140) < 3 && Math.Abs(after.Y - before.Y - 90) < 3 &&
                 view.CardFrame(note.Id)!.Value != card;
             Checks.Check(followed, "The arrow and its card follow the control when the fixture window moves" +
-                (followed ? "" : $": target {before} to {after}, card {card} to {view.CardFrame(note.Id)}"));
+                (followed ? "" : $": target {before} to {after}, card {Box(card)} to {Box(view.CardFrame(note.Id)!.Value)}"));
 
             await view.Reconcile();
             var moved = await Find(window, display, "Quick Selection");

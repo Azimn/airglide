@@ -257,6 +257,8 @@ sealed partial class Bar : Window, IDisposable
         session.OpenRules = ShowRules;
         coaching = new CoachingOverlayView(session.Annotations,() => desktop.Screen,
             id => session.Annotations.Dismiss(id));
+        // A callout on a control follows it as its window moves, in the app the person works in.
+        coaching.FollowControls(() => desktop.FrontWindow);
         session.Changed += () =>
         {
             // The older settings window and the speaker button read the voice from the preferences.

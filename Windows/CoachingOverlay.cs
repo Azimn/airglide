@@ -348,7 +348,13 @@ sealed partial class CoachingOverlayView : IDisposable
         var bounds = display();
         List<Desktop.Landmark> controls;
         bool accessGranted = true;
-        try { controls = await Desktop.Landmarks(Desktop.Target.Read(window, bounds, 0), true, life.Token); }
+        try
+        {
+            OverlayWindow.GetWindowThreadProcessId(window, out int owner);
+            var found = await NativeControl.Scan(owner, new CGRect(bounds.X, bounds.Y, bounds.Width, bounds.Height), null, window,
+                token: life.Token);
+            controls = found.Select(control => control.Landmark).ToList();
+        }
         catch (OperationCanceledException) { return; }
         catch (Exception e) when (e.InnerException is UnauthorizedAccessException)
         {

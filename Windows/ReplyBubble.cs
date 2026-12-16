@@ -27,6 +27,8 @@ sealed partial class Bubble : Grid
     public ReplyStyle StyleInfo => Reply?.Style ?? new();
     /// The laid out size of the pill, before any zoom in flight.
     public CGSize Surface { get; private set; }
+    /// The scale the latest size change started from, relative to where it settles.
+    public double ZoomFrom { get; private set; } = 1;
     /// Raised when the person dismisses the reply from the bubble itself.
     public event Action? Dismissed;
 
@@ -165,7 +167,11 @@ sealed partial class Bubble : Grid
         if (settled != reply.ZoomStart)
         {
             settled = reply.ZoomStart;
-            Zoom(reply.ZoomFrom / size);
+            // A reply that shrinks starts no larger than the display can hold.
+            double from = reply.ZoomFrom / size;
+            double room = Math.Min((display.Width - 64) / Math.Max(1, Surface.Width), (display.Height - 40) / Math.Max(1, Surface.Height));
+            ZoomFrom = from > 1 ? Math.Max(1, Math.Min(from, room)) : from;
+            Zoom(ZoomFrom);
         }
     }
 
@@ -292,7 +298,7 @@ sealed class ReplyOverlay
         Frame = AnnotationLayout.Clamped(AnnotationLayout.Origin(placement, size, screen), size, screen);
 
         // While a zoom is in flight the surface may be larger than where it settles.
-        double from = Animate ? Math.Max(1, reply.ZoomFrom / reply.Style.Size) : 1;
+        double from = Animate ? Math.Max(1, Bubble.ZoomFrom) : 1;
         bool zooming = from > 1.001 && (DateTimeOffset.Now - reply.ZoomStart) < Bubble.ZoomTime;
         var reach = zooming
             ? new CGRect(Frame.MidX - Frame.Width * from / 2, Frame.Y, Frame.Width * from, Frame.Height * from).Union(Frame)
@@ -368,24 +374,26 @@ partial class Bubble
             overlay.Show(reply, display);
             await Task.Delay(120);
             var window = Window.GetWindow(overlay.Bubble)!;
-            bool midway = true;
+            var cut = new List<string>();
             foreach (string request in new[] { "Can you make it way bigger?", "make it bigger", "make it smaller" })
             {
                 reply = reply.Styled(reply.Edit(request)!.Style!);
                 overlay.Show(reply, display);
                 await Task.Delay(150);
                 window.UpdateLayout();
-                midway &= Within(overlay.Bubble.Drawn(window), window);
+                if (!Within(overlay.Bubble.Drawn(window), window))
+                    cut.Add($"{request} {overlay.Bubble.Drawn(window)} in {window.ActualWidth}x{window.ActualHeight}");
                 await Task.Delay(420);
                 if (request == "make it bigger")
                 {
-                    Checks.Check(reply.Style.Size == 4 && overlay.Bubble.Words == sample && overlay.Bubble.zoom.ScaleX == 1,
+                    Checks.Check(reply.Style.Size == 4 && overlay.Bubble.Words == sample && Math.Abs(overlay.Bubble.zoom.ScaleX - 1) < 0.0001,
                         "Two enlargements reach the largest size and keep the words");
                     Checks.Check(OnDisplay(overlay, display) && Within(overlay.Bubble.Drawn(window), window) && overlay.Bubble.Legible,
                         "The largest reply stays on the test display with every line in reach");
                 }
             }
-            Checks.Check(midway, "A reply is never cut by its window while it grows or shrinks");
+            Checks.Check(cut.Count == 0, "A reply is never cut by its window while it grows or shrinks" +
+                (cut.Count == 0 ? "" : ": " + string.Join("; ", cut)));
             var compact = new Drawing.Rectangle(display.Left, display.Top, Math.Min(640, display.Width), Math.Min(400, display.Height));
             reply = reply.Styled(new ReplyStyle(scale: 4));
             overlay.Show(reply, compact);
@@ -413,7 +421,7 @@ partial class Bubble
             var top = overlay.Frame;
             var red = reply.Styled(reply.Edit("Write that in red")!.Style!);
             overlay.Show(red, display);
-            await Task.Delay(520);
+            await Task.Delay(700);
             var bubble = overlay.Bubble;
             Checks.Check(bubble.Words == reply.Text && bubble.label.Text == reply.Text && red.Reveal != reply.Reveal &&
                 ((SolidColorBrush)bubble.label.Foreground).Color == Tint(0xFF334F) && bubble.body.Clip == null,

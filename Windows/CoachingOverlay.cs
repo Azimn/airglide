@@ -135,7 +135,8 @@ sealed partial class CoachingOverlayView : IDisposable
     readonly DispatcherTimer follow = new() { Interval = TimeSpan.FromMilliseconds(33) };
     readonly CancellationTokenSource life = new();
     Func<nint>? chosen;
-    bool following, scanning, disposed;
+    bool following, disposed;
+    Task? scan;
     nint tracked;
     OverlayWindow.Edges baseline;
     CGPoint drift;
@@ -148,7 +149,7 @@ sealed partial class CoachingOverlayView : IDisposable
         this.display = display;
         this.onDismiss = onDismiss;
         this.allowsHitTesting = allowsHitTesting;
-        reconcile.Tick += async (_, _) => await Reconcile();
+        reconcile.Tick += async (_, _) => { if (scan == null) await Reconcile(); };
         follow.Tick += (_, _) => Follow();
         store.Changed += Sync;
         Sync();
@@ -255,36 +256,40 @@ sealed partial class CoachingOverlayView : IDisposable
     /// Reads the controls of the watched window again and settles every anchor on what is really there.
     public async Task Reconcile()
     {
-        if (scanning || disposed || !store.Annotations.Any(annotation => annotation.Anchor != null)) return;
+        // One read at a time. A caller that arrives during a read waits for it, then reads again.
+        while (scan is Task running) await running;
+        var mine = scan = Read();
+        try { await mine; }
+        finally { if (scan == mine) scan = null; }
+    }
+
+    async Task Read()
+    {
+        if (disposed || !store.Annotations.Any(annotation => annotation.Anchor != null)) return;
         nint window = Front();
         if (window == 0 || !OverlayWindow.GetWindowRect(window, out var before)) return;
-        scanning = true;
-        try
+        var bounds = display();
+        List<Desktop.Landmark> controls;
+        bool accessGranted = true;
+        try { controls = await Desktop.Landmarks(Desktop.Target.Read(window, bounds, 0), true, life.Token); }
+        catch (OperationCanceledException) { return; }
+        catch (Exception e) when (e.InnerException is UnauthorizedAccessException)
         {
-            var bounds = display();
-            List<Desktop.Landmark> controls;
-            bool accessGranted = true;
-            try { controls = await Desktop.Landmarks(Desktop.Target.Read(window, bounds, 0), true, life.Token); }
-            catch (OperationCanceledException) { return; }
-            catch (Exception e) when (e.InnerException is UnauthorizedAccessException)
-            {
-                controls = new();
-                accessGranted = false;
-            }
-            catch (Exception) { return; }
-            // A window that moved during the read would leave the anchors behind it.
-            if (disposed || !OverlayWindow.GetWindowRect(window, out var after) ||
-                after.L != before.L || after.T != before.T) return;
-            OverlayWindow.GetWindowThreadProcessId(window, out int process);
-            string? front = null;
-            try { front = Process.GetProcessById(process).ProcessName; } catch (Exception) { }
-            tracked = window;
-            baseline = after;
-            drift = CGPoint.Zero;
-            store.ReconcileAnchors(controls, new CGRect(bounds.X, bounds.Y, bounds.Width, bounds.Height), front, accessGranted);
-            Sync();
+            controls = new();
+            accessGranted = false;
         }
-        finally { scanning = false; }
+        catch (Exception) { return; }
+        // A window that moved during the read would leave the anchors behind it.
+        if (disposed || !OverlayWindow.GetWindowRect(window, out var after) ||
+            after.L != before.L || after.T != before.T) return;
+        OverlayWindow.GetWindowThreadProcessId(window, out int process);
+        string? front = null;
+        try { front = Process.GetProcessById(process).ProcessName; } catch (Exception) { }
+        tracked = window;
+        baseline = after;
+        drift = CGPoint.Zero;
+        store.ReconcileAnchors(controls, new CGRect(bounds.X, bounds.Y, bounds.Width, bounds.Height), front, accessGranted);
+        Sync();
     }
 
     public void Dispose()
@@ -440,10 +445,10 @@ sealed partial class CoachingOverlayView : IDisposable
 
     // Reveals a stroke from its start, the way a pen would draw it. Only how the stroke
     // is painted changes, never the layout.
-    static void Trim(Stroked shape, TimeSpan begin, TimeSpan duration)
+    static void Trim(Curve shape, TimeSpan begin, TimeSpan duration)
     {
         double length = 0;
-        foreach (var figure in shape.RenderedGeometry.GetFlattenedPathGeometry().Figures)
+        foreach (var figure in shape.Data.GetFlattenedPathGeometry().Figures)
         {
             var from = figure.StartPoint;
             foreach (var segment in figure.Segments)
@@ -837,6 +842,20 @@ partial class CoachingOverlayView
 {
     [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, nuint extra);
+    [DllImport("user32")] static extern nint GetTopWindow(nint parent);
+    [DllImport("user32")] static extern nint GetWindow(nint window, uint relation);
+
+    // Whether one top-level window is drawn above another.
+    static bool Above(nint upper, nint lower)
+    {
+        int guard = 0;
+        for (nint window = GetTopWindow(0); window != 0 && guard++ < 5000; window = GetWindow(window, 2))
+        {
+            if (window == upper) return true;
+            if (window == lower) return false;
+        }
+        return false;
+    }
 
     static IEnumerable<string> Texts(DependencyObject? root)
     {
@@ -950,8 +969,9 @@ partial class CoachingOverlayView
             int style = top.ExtendedStyle;
             Checks.Check((style & 0x20) != 0 && (style & 0x80000) != 0 && (style & 0x08000000) != 0 && (style & 0x80) != 0,
                 "Coaching windows are click-through tool windows that never activate");
-            Checks.Check(frame.Contains(point) && OverlayWindow.GetAncestor(OverlayWindow.WindowFromPoint(point), 2) == under,
-                "A point on a coaching card belongs to the window underneath");
+            Checks.Check(frame.Contains(point) && Above(top.Handle, under) &&
+                OverlayWindow.GetAncestor(OverlayWindow.WindowFromPoint(point), 2) == under,
+                "A point on a coaching card drawn above a window still belongs to that window");
             bool recordable = Environment.GetCommandLineArgs().Contains("--recordable");
             Checks.Check(OverlayWindow.GetWindowDisplayAffinity(top.Handle, out uint affinity) && affinity == (recordable ? 0u : 0x11u),
                 recordable ? "Coaching windows can be captured when Airglide runs with --recordable" : "Coaching windows stay out of captures");

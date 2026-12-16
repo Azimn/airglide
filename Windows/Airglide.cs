@@ -491,9 +491,11 @@ sealed partial class Bar : Window, IDisposable
     // building a window then.
     Bar? spare;
 
+    internal static bool Prebuild = true;
+
     void Reserve()
     {
-        if (spare != null || released || !IsVisible) return;
+        if (!Prebuild || spare != null || released || !IsVisible) return;
         spare = new Bar(this,session.Current,prefs,reserve: true);
         new WindowInteropHelper(spare).EnsureHandle();
         if (spare.Content is FrameworkElement content)

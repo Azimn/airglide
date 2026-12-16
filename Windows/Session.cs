@@ -534,8 +534,49 @@ static class SessionPictures
     }
 }
 
+static class SessionPacing
+{
+    // How long the interface thread stalls when a second assistant appears, with and without a bar built ahead.
+    [Check]
+    static async Task ASecondAssistantAppearsWithoutStallingTheInterface()
+    {
+        var lines = new List<string>();
+        foreach (bool prebuild in new[] { true, false })
+        {
+            Bar.Prebuild = prebuild;
+            var bar = new Bar(new());
+            try
+            {
+                bar.Open(expand:false);
+                await Task.Delay(700);
+                if (prebuild) await Checks.Until(() => bar.HasSpare);
+                bar.Submit("/demo");
+                await Task.Delay(300);
+                var spawn = await FramePacing.Measure(prebuild ? "second assistant, built ahead" : "second assistant, built then",
+                    1.2,() => bar.Submit("Meanwhile, can you hear me?"));
+                lines.Add(spawn.Line);
+                var stop = await FramePacing.Measure(prebuild ? "stop, built ahead" : "stop, built then",0.6,bar.StopAll);
+                lines.Add(stop.Line);
+                Checks.Check(bar.Team.Count == 1,"Stopping closes the second assistant's bar");
+            }
+            finally
+            {
+                Bar.Prebuild = true;
+                bar.Dispose();
+                bar.Hide();
+            }
+        }
+        string folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
+        Directory.CreateDirectory(folder);
+        File.WriteAllLines(Path.Combine(folder,"session-pacing.txt"),lines);
+        Checks.Check(lines.Count == 4,"The spawn and stop of a second assistant were measured · " + string.Join(" | ",lines));
+    }
+}
+
 partial class Bar
 {
+    internal bool HasSpare => spare != null;
+    internal void StopAll() => ResetSession();
     public Desktop Display => desktop;
     public string Reads => answer.Words;
     public bool Asking => review.IsVisible;

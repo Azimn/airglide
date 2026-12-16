@@ -1226,9 +1226,9 @@ static class NativeControlChecks
             var all = await NativeControl.Scan(pid, display, null, handle, open);
             var located = await NativeControl.Resolve("Where is the Hidden button?", display, pid, handle, open);
             int labelled = (await NativeControl.Scan(pid, display, "Hidden", handle, open)).Count;
-            bool hidden = all.Any(control => control.Name == "Shown") && all.All(control => control.Name != "Hidden")
+            bool unseen = all.Any(control => control.Name == "Shown") && all.All(control => control.Name != "Hidden")
                 && labelled == 0 && located.Control == null;
-            Checks.Check(hidden, "A control behind an overlay inside its own window is neither listed nor located" + (hidden ? "" :
+            Checks.Check(unseen, "A control behind an overlay inside its own window is neither listed nor located" + (unseen ? "" :
                 $" · listed {string.Join(", ", all.Select(control => control.Name))}, by label {labelled}, located {located.Resolution.GetType().Name}"));
         }
         finally { window.Close(); }

@@ -1128,6 +1128,7 @@ static class AppTargetingChecks
             new LiveWorkspaceDriver().ApplicationURL(target.Bundle, target.Url) == null)
         {
             string found = resolution.Target is { } app ? $"{app.Name} is {AppIdentity.Label(app.Bundle)}"
+                : resolution is AppResolution.Ambiguous several ? "one of " + string.Join(", ", several.Candidates.Select(c => AppIdentity.Label(c.Bundle) + " " + c.Url?.Scheme))
                 : resolution.FailureIssue?.Message ?? resolution.GetType().Name;
             Checks.Check(true, $"SKIP  {what} is not on this system ({found})");
             return;

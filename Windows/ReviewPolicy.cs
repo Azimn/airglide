@@ -62,10 +62,15 @@ sealed class ReviewPanel : Border
         ControlFrame: control == null ? null
             : new CGRect(control.Bounds.X, control.Bounds.Y, control.Bounds.Width, control.Bounds.Height));
 
+    static PermissionsCoordinator? permissions;
+
     /// Describes the target of a step for the policy. A profile's Control setting allows desktop input.
+    /// Desktop Control is read live, and so is the automatic approval switch unless the step requires review.
     public static ReviewContext Context(Desktop.Target target, Desktop.Landmark? control, string prompt,
-        Profile? profile, bool automatic, bool draftOnly = false)
+        Profile? profile, bool required = false, bool draftOnly = false)
     {
+        permissions ??= new PermissionsCoordinator();
+        permissions.Refresh();
         string? app = AppName(target.Process);
         var title = new StringBuilder(256);
         GetWindowText(target.Window, title, title.Capacity);
@@ -76,8 +81,10 @@ sealed class ReviewPanel : Border
             BundleIdentifier: app,
             WindowTitle: title.Length == 0 ? null : title.ToString(),
             TargetFingerprint: Fingerprint(target, control),
-            AutomaticActionsEnabled: automatic,
+            AutomaticActionsEnabled: !required && AccessSetup.Automatic(),
             DraftOnly: draftOnly,
+            HasAccessibility: permissions.Snapshot.CanControlDesktop,
+            HasScreenRecording: permissions.Snapshot.CanCaptureScreen,
             AllowActionsSetting: profile?.Control == true);
     }
 
@@ -361,8 +368,13 @@ static class ReviewChecks
             Window live = mail;
             TargetFingerprint Now() => ReviewPanel.Fingerprint(Read(live), control);
             var profile = new Profile { Model = "vision", Control = true };
-            var context = ReviewPanel.Context(target, control, "Press Send", profile, automatic: true) with
-                { Recipient = "andrew@example.com" };
+            var context = ReviewPanel.Context(target, control, "Press Send", profile) with
+                { Recipient = "andrew@example.com", AutomaticActionsEnabled = true, HasAccessibility = true };
+            var live0 = ReviewPanel.Context(target, control, "Press Send", profile);
+            var required = ReviewPanel.Context(target, control, "Press Send", profile, required: true);
+            Checks.Check(live0.AutomaticActionsEnabled == AccessSetup.Automatic() && !required.AutomaticActionsEnabled &&
+                live0.HasAccessibility == new PermissionsCoordinator().Snapshot.CanControlDesktop,
+                "A review context reads Desktop Control and the automatic switch as they are now");
             Checks.Check(context.WindowTitle == "Compose - Skydive" && context.TargetFingerprint == Now() &&
                 context.TargetFingerprint!.WindowID == target.Window && context.TargetFingerprint.Pid == Environment.ProcessId,
                 "A review context names the live window, process and control");
@@ -423,7 +435,8 @@ static class ReviewChecks
             // An ordinary named click asks once when actions do not run automatically.
             live = mail;
             var save = control with { Name = "Save" };
-            var manual = ReviewPanel.Context(target, save, "Click Save in Notepad", profile, automatic: false);
+            var manual = ReviewPanel.Context(target, save, "Click Save in Notepad", profile, required: true) with
+                { HasAccessibility = true };
             var plain = ((ReviewDecision.RequireReview)ReviewPolicy.Evaluate(
                 Desktop.NamedRequest.Parse("Click Save in Notepad")!, save.Name, manual)).Request;
             wait = panel.Review(plain, null, () => ReviewPanel.Fingerprint(Read(live), save));

@@ -134,15 +134,72 @@ static class SelectionImportChecks
     }
 
     [Check]
+    static async Task SelectedTextIsReadFromAnotherApp()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "airglide-selection-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "contacts.txt");
+        File.WriteAllText(file, Rows.Replace("\n", "\r\n"));
+        var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "notepad.exe"));
+        start.ArgumentList.Add(file);
+        using var notepad = Process.Start(start)!;
+        try
+        {
+            for (int i = 0; i < 50 && !notepad.HasExited && notepad.MainWindowHandle == 0; i++)
+            {
+                await Task.Delay(100);
+                notepad.Refresh();
+            }
+            if (notepad.HasExited || notepad.MainWindowHandle == 0)
+            {
+                Checks.Check(true, "SKIP  Notepad did not stay open as its own process on this system");
+                return;
+            }
+            nint window = notepad.MainWindowHandle;
+            // Select everything the way a person would, without sending any input.
+            bool selected = await Task.Run(() =>
+            {
+                var editor = Element.FromHandle(window).FindFirst(TreeScope.Subtree,
+                    new PropertyCondition(Element.IsTextPatternAvailableProperty, true));
+                if (editor == null || !editor.TryGetCurrentPattern(TextPattern.Pattern, out object text)) return false;
+                ((TextPattern)text).DocumentRange.Select();
+                return true;
+            }).WaitAsync(TimeSpan.FromSeconds(5));
+            if (!selected)
+            {
+                Checks.Check(true, "SKIP  Notepad does not expose its text on this system");
+                return;
+            }
+            string selection = (await new FocusedSelection(window).SelectedText(default)).ReplaceLineEndings("\n");
+            Checks.Check(selection == Rows, "Selected text is read from another app" + (selection == Rows ? "" : ": " + selection));
+            var tools = new ProductivityTools(folder);
+            string reply = await SelectionImport.From("use selected contacts")!.Load(selection, tools, _ => Task.FromResult(""));
+            Checks.Check(reply == "Loaded 2 local rows for this task." && tools.Contacts[1].Email == "leah.brooks@example.test",
+                "Contacts selected in another app become local contacts");
+        }
+        finally
+        {
+            try { if (!notepad.HasExited) { notepad.Kill(); await notepad.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); } }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException) { }
+            try { Directory.Delete(folder, true); } catch (IOException) { }
+        }
+    }
+
+    [Check]
     static async Task SelectedTextIsReadAndLoadedLocally()
     {
+        UnhandledExceptionEventHandler crash = (_, e) => Checks.Check(true, "TRACE crash " + e.ExceptionObject);
+        AppDomain.CurrentDomain.UnhandledException += crash;
+        Checks.Check(true, "TRACE start");
         var box = new TextBox { Text = Rows, AcceptsReturn = true, AcceptsTab = true };
         var window = new Window { Content = box, Width = 420, Height = 200, Topmost = true, ShowActivated = false,
             WindowStartupLocation = WindowStartupLocation.CenterScreen };
         try
         {
             box.SelectAll();
+            Checks.Check(true, "TRACE selected");
             string selection = await Read(window);
+            Checks.Check(true, "TRACE read");
             bool read = selection.ReplaceLineEndings("\n") == Rows;
             Checks.Check(read, "Selected text is read from a window that does not have focus" + (read ? "" : ": " + selection));
             var tools = new ProductivityTools(Path.Combine(Path.GetTempPath(), "airglide-selection-" + Guid.NewGuid().ToString("N")));

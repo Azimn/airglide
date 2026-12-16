@@ -99,6 +99,17 @@ public class SoundClassifierTests
     }
 
     [Fact]
+    public async Task ARunOfClicksIsAtMostOneGesture()
+    {
+        // Typing: sharp clicks a fifth of a second apart. Only the first can pass for a cue.
+        var typing = Room(5);
+        for (int key = 0; key < 12; key++) SoundFixture.Place(typing, 1.0 + key * 0.2, SoundFixture.Snap(0.2));
+        var events = await SoundMonitor.ClassifySamples(typing, 16000, All);
+        Assert.True(events.Count <= 1);
+        Assert.All(events, heard => Assert.InRange(heard.Timestamp, 1.0, 1.6));
+    }
+
+    [Fact]
     public void SpeechAndMusicAreNamedInTheFrames()
     {
         var speech = Frames(SoundFixture.Place(Room(6), 0, SoundFixture.Speech(6)));
@@ -215,8 +226,10 @@ public class SoundClassifierTests
         await monitor.Drain();
         Assert.Equal(2, events.Count);
 
-        // After stopping, buffers are dropped.
+        // After stopping, buffers are dropped and nothing is left to wait for.
+        var closing = monitor.Drain();
         monitor.Stop();
+        await closing;
         Feed(monitor, recording);
         await monitor.Drain();
         Assert.Equal(2, events.Count);

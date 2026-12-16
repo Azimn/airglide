@@ -54,7 +54,7 @@ sealed class SoundClassifier
 
     // Onsets.
     double floor = Quietest;
-    long onset = -1;
+    long onset = -1, latest = -100000, earlier = -100000;
     double onsetFloor, onsetPeak;
 
     // Speech, music and tones.
@@ -189,6 +189,8 @@ sealed class SoundClassifier
         bool sharp = level >= Math.Max(floor + 15, -45) && level - recent >= 9;
         if (sharp && (onset < 0 || (hops - onset > 3 && level >= onsetPeak + 12)))
         {
+            if (onset < 0) earlier = latest;
+            latest = hops;
             onset = hops;
             onsetFloor = floor;
             onsetPeak = level;
@@ -250,8 +252,10 @@ sealed class SoundClassifier
         low /= total;
         middle /= total;
 
-        // Shared by every sharp cue: a fast attack out of quiet, well above the room.
-        double sharp = Fall(attack, 3, 6) * Rise(contrast, 12, 20) * Rise(clearance, 15, 25);
+        // Shared by every sharp cue: a fast attack out of quiet, well above the room,
+        // and not one more click in a run of them, as typing is.
+        double apart = (onset - earlier) * (double)Hop / Rate;
+        double sharp = Fall(attack, 3, 6) * Rise(contrast, 12, 20) * Rise(clearance, 15, 25) * Rise(apart, 0.3, 0.6);
         var scores = new (string Identifier, double Score)[]
         {
             // A snap is over within a few hundredths of a second and rings high.

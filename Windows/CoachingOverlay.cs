@@ -268,7 +268,11 @@ sealed partial class CoachingOverlayView : IDisposable
     public async Task Reconcile()
     {
         // One read at a time. A caller that arrives during a read waits for it, then reads again.
-        while (scan is Task running) await running;
+        while (scan is Task running)
+        {
+            try { await running; } catch (Exception) { }
+            if (scan == running) scan = null;
+        }
         var mine = scan = Read();
         try { await mine; }
         finally { if (scan == mine) scan = null; }

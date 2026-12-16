@@ -907,6 +907,8 @@ static partial class RecapHandoff
     public static RecapDeck Decode(string modelText, RecapDeck mergingInto, bool largeText = true)
     {
         var wire = SpokenText.Decode<WireRecap>(SpokenText.ExtractJSONObject(modelText));
+        if (new[] { wire.Items, wire.Append, wire.FollowItems }.Any(list => list?.Contains(null!) == true))
+            throw new JsonException("The recap is missing an item.");
         var existing = mergingInto;
         var updated = existing;
         if (wire.Items is { Count: > 0 } items)

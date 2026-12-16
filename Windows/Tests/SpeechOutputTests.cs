@@ -690,6 +690,8 @@ public class SpeechOutputTests
         Assert.Equal(both.Secondary, rebuilt.Secondary);
         Assert.Equal("Provider returned an empty recap.",
             Assert.Throws<UserIssue>(() => RecapHandoff.Decode("{}", new RecapDeck())).Message);
+        foreach (string broken in new[] { """{"items":["One",null]}""", """{"append":[null]}""", """{"followItems":["@a",null]}""" })
+            Assert.Equal("The recap is missing an item.", Assert.Throws<JsonException>(() => RecapHandoff.Decode(broken, both)).Message);
     }
 }
 

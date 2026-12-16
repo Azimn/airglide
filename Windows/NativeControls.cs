@@ -707,8 +707,8 @@ sealed partial class NativeControl
             hit = Element.FromPoint(new Point(point.X, point.Y)).GetUpdatedCache(hitRequest);
             // Airglide's own bar is click-through, so the pointer reaches the app below it, but UI Automation
             // still hits the bar. The app's own element at that point is found from its window instead.
-            if ((int)hit.GetCachedPropertyValue(Element.ProcessIdProperty) == Environment.ProcessId)
-                hit = Below(point);
+            if ((int)hit.GetCachedPropertyValue(Element.ProcessIdProperty) == Environment.ProcessId && Below(point) is { } below)
+                hit = below;
         }
         catch (Exception e) when (IsProviderFailure(e)) { return false; }
         for (int depth = 0; hit != null && depth < 8; depth++)

@@ -42,7 +42,7 @@ sealed class FakeDesktop : ISessionDesktop
     public readonly List<string> Calls = new();
     public TaskCompletionSource<Result>? Gate;
     public bool FullScreen;
-    public string? Front;
+    public string? Front { get; set; }
     public CGSize Size => new(1000, 800);
     public string? ActiveApp => Front;
     public bool MovieMode { get; set; }
@@ -65,8 +65,9 @@ sealed class FakeDesktop : ISessionDesktop
     public readonly List<FakeControl> Controls = new();
     public FakeSelection Field = new();
     public Desktop Display(Worker worker) => Screen;
+    public string Title = "";
     public Workspace Read(Desktop display) => new(FrontProcess, Front ?? "Notes", Front,
-        new[] { new AppWindowState(FrontProcess, 7, new CGRect(0, 0, 1000, 800)) });
+        new[] { new AppWindowState(FrontProcess, 7, new CGRect(0, 0, 1000, 800), Title) });
     public bool Unchanged(Desktop display) => true;
     public void ReleaseBar(Worker worker) { }
     public void SetBarVisible(Worker worker, bool visible) { }
@@ -545,6 +546,24 @@ public class SessionTests
         Assert.True(session.Current.Editing);
         session.Stop();
         return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void ANamedAppMatchesItsWindowTitleOrName() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Controls.Add(new FakeControl { Name = "New Tab" });
+        desktop.Front = "msedge";
+        desktop.Title = "Start - Microsoft Edge";
+        session.Submit("Click New Tab in Microsoft Edge");
+        for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
+        Assert.NotNull(session.Pending);
+        session.Stop();
+        desktop.Title = "Start - Somewhere else";
+        session.Submit("Click New Tab in Microsoft Edge");
+        await session.Current.Finished();
+        Assert.Equal("Bring Microsoft Edge to the front, then try again.", session.Status);
+        session.Stop();
     });
 
     [Fact]

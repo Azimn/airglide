@@ -1337,8 +1337,7 @@ sealed class Session
         // The app the person was using gets the keyboard back from the bar before its control is found.
         Desktop.ReleaseBar(worker);
         var state = Desktop.Read(display);
-        if (request.App is { } app && (AppTarget.ResolveResult("open " + app, Apps?.Invoke()).Target is not { } named ||
-            !state.IsFrontmost(named.Bundle) && !string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase)))
+        if (request.App is { } app && !NamesFrontApp(app, state, display))
             throw new UserIssue($"Bring {app} to the front, then try again.");
         worker.Progress = $"Finding {request.Label}";
         var matches = await Desktop.Scan(state.Front, display, request.Label, token);
@@ -1372,6 +1371,22 @@ sealed class Session
             }
             finally { inputLane.DidChangeDesktop(); }
         }, token);
+    }
+
+    /// True when the app a request names is the one in front: by its identity, its name, or the
+    /// " - App" ending of its window title, so "Microsoft Edge" matches msedge.
+    bool NamesFrontApp(string app, Workspace state, Desktop display)
+    {
+        string spoken = app.Trim();
+        bool Same(string? name) => name != null && string.Equals(name.Trim(), spoken, StringComparison.CurrentCultureIgnoreCase);
+        if (Same(state.FrontName)) return true;
+        string? title = state.Windows.FirstOrDefault(window => window.Pid == state.Front)?.Title;
+        if (title != null && title.EndsWith(" - " + spoken, StringComparison.CurrentCultureIgnoreCase)) return true;
+        AppTarget? named;
+        try { named = AppTarget.ResolveResult("open " + spoken, Apps?.Invoke()).Target; }
+        catch (Exception) { return false; }
+        return named != null && (state.IsFrontmost(named.Bundle) || Desktop.InFront(named, display) ||
+            string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase));
     }
 
     async Task<Step?> LocateControl(Worker worker, Desktop display, CancellationToken token)

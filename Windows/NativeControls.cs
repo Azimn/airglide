@@ -415,9 +415,13 @@ sealed partial class NativeControl
             int limit = Math.Min(MaximumChildren, MaximumQueue - queue.Count);
             if (limit <= 0 || Expired() || token.IsCancellationRequested || leaves.Contains(role)) continue;
 
-            bool isOrderedContainer = orderedContainerRoles.Contains(role);
-            string? nextContainerID = isOrderedContainer ? nodeID ?? nodeTitle ?? $"{role}-{index}" : entry.ContainerID;
-            string? nextContainerRole = isOrderedContainer ? role : entry.ContainerRole;
+            // What a popup window shows is one transient list, like a popover on the Mac,
+            // unless a list or menu inside it says more.
+            bool isPopupRoot = entry.Root != window && entry.AncestorRoles.Count == 0;
+            bool isOrderedContainer = orderedContainerRoles.Contains(role) || isPopupRoot;
+            string containerRole = orderedContainerRoles.Contains(role) ? role : "Popup";
+            string? nextContainerID = isOrderedContainer ? nodeID ?? nodeTitle ?? $"{containerRole}-{index}" : entry.ContainerID;
+            string? nextContainerRole = isOrderedContainer ? containerRole : entry.ContainerRole;
             var nextAncestors = entry.AncestorRoles.Count < MaximumAncestors
                 ? entry.AncestorRoles.Append(mediaRole ?? role).ToArray() : entry.AncestorRoles;
 
@@ -969,7 +973,7 @@ static class NativeControlChecks
             await Task.Delay(300);
             var first = await NativeControl.Scan(pid, display, "the first one", handle, open);
             var third = await NativeControl.Scan(pid, display, "third option", handle, open);
-            bool resolved = first.Count == 1 && first[0] is { Name: "Red", Role: "ListItem", OrderIndex: 0, ContainerRole: "ComboBox" }
+            bool resolved = first.Count == 1 && first[0] is { Name: "Red", Role: "ListItem", OrderIndex: 0, ContainerRole: "Popup" }
                 && third.Count == 1 && third[0].Name == "Blue";
             string seen = resolved ? "" : $" · open {colors.IsDropDownOpen}, popups {NativeControl.Trace(handle, pid)}, controls " +
                 string.Join("; ", (await NativeControl.CaptureSnapshot(display, pid, handle, open)).Controls.Select(control =>

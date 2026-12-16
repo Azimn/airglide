@@ -167,8 +167,9 @@ sealed record ControlNode(
     // A menu item counts through its open Menu. The items of a menu bar are always on screen
     // and are not a list anyone means by "the first one".
     static readonly HashSet<string> itemRoles = new() { "DataItem", "ListItem", "TreeItem" };
-    static readonly HashSet<string> orderedContainers = new() { "List", "Menu", "DataGrid", "Table", "Tree", "ComboBox" };
-    static readonly HashSet<string> transientContainers = new() { "Menu", "List", "ComboBox" };
+    // Popup is the root of a menu, drop-down or flyout window that belongs to the front window.
+    static readonly HashSet<string> orderedContainers = new() { "List", "Menu", "Popup", "DataGrid", "Table", "Tree", "ComboBox" };
+    static readonly HashSet<string> transientContainers = new() { "Popup", "Menu", "List", "ComboBox" };
 
     public IReadOnlyList<string> Actions { get; init; } = Actions ?? new[] { "Invoke" };
     public IReadOnlyList<string> AncestorRoles { get; init; } = AncestorRoles ?? Array.Empty<string>();

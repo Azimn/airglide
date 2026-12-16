@@ -99,8 +99,8 @@ static class SessionChecks
             await Task.Delay(100);
             var second = session.Assistants.Count == 2 ? session.Assistants[1] : null;
             Checks.Check(second?.View is Bar { IsVisible: true } && second.View != bar && session.Running &&
-                second.Worker.Reply == "I can read your message" && second.Worker.History.Count == 1,
-                "A parallel request gets its own assistant and bar while the first keeps working");
+                second.Worker.Reply == "I can read your message" && second.Worker.History.Count == 2,
+                "A parallel request gets its own assistant, bar and forked history while the first keeps working");
             var other = (Bar)second!.View;
             session.Stop();
             await Task.Delay(50);

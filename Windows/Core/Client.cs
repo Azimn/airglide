@@ -50,6 +50,13 @@ sealed partial class Provider
         return Decode(await Send(request, token));
     }
 
+    /// One local tool command for a request, from the tools' contract and their last output.
+    public async Task<Step> Plan(string request, string context, CancellationToken token = default)
+    {
+        using var message = Request(Tools.Instructions + "\nLast output: " + context + "\nUser: " + request, Array.Empty<byte>());
+        return Decode(await Send(message, token), true);
+    }
+
     async Task<byte[]> Send(HttpRequestMessage request, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

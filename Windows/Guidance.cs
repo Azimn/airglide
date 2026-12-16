@@ -38,7 +38,7 @@ sealed partial class Desktop
     }
 
     /// Pixels per interface unit.
-    double Scale() => VisualTreeHelper.GetDpi(Approval).DpiScaleX;
+    double Scale() => OverlayWindow.Scale;
     CGRect DisplayPixels => new(Screen.Left, Screen.Top, Screen.Width, Screen.Height);
 
     /// Flies this assistant's pointer to a step and clears it after `duration` seconds.

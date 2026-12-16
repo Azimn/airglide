@@ -152,7 +152,7 @@ static class GuidanceChecks
     static async Task<bool> Prove(string mode, Drawing.Rectangle screen, bool must)
     {
         var desktop = new Desktop { Screen = screen };
-        double scale = VisualTreeHelper.GetDpi(desktop.Approval).DpiScaleX;
+        double scale = OverlayWindow.Scale;
         var (backdrop, below, area) = await Backdrop(screen, scale);
         try
         {
@@ -204,7 +204,7 @@ static class GuidanceChecks
 
         // A highlight and a note each get their own window, sized to what they show.
         var desktop = new Desktop { Screen = primary };
-        double scale = VisualTreeHelper.GetDpi(desktop.Approval).DpiScaleX;
+        double scale = OverlayWindow.Scale;
         var (backdrop, _, area) = await Backdrop(primary, scale);
         try
         {
@@ -448,10 +448,10 @@ partial class Bar
             bar.Refresh();
             Checks.Check(bar.logo.Shown == MarkState.Retrying && bar.status.IsVisible, "A reconnect shows the hesitant retry rhythm and its status");
             bar.worker.Status = "";
-            bar.desktop.Approval.Visibility = Visibility.Visible;
+            bar.review.Visibility = Visibility.Visible;
             await Task.Delay(50);
             Checks.Check(bar.logo.Shown == MarkState.Review, "Waiting for review calms the mark");
-            bar.desktop.Approval.Visibility = Visibility.Collapsed;
+            bar.review.Visibility = Visibility.Collapsed;
             await Task.Delay(600);
             Checks.Check(bar.logo.Shown == MarkState.Idle && !bar.status.IsVisible, "The mark returns home when nothing is pending");
         }

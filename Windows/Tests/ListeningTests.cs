@@ -486,3 +486,42 @@ public class VoiceEndpointTests
         Assert.Equal(1, SoundFloor.Level(Enumerable.Repeat(0.5f, 320).ToArray()));
     }
 }
+
+public class EndpointRefinementTests
+{
+    static readonly TimeSpan Pause = TimeSpan.FromSeconds(1);
+
+    [Fact]
+    public void ARequestEndingOnAnArticleStaysOpenEvenWhenTheSessionWouldAcceptIt()
+    {
+        Assert.Equal(TaskCompleteness.Verdict.Incomplete, TaskCompleteness.Judge("open the", _ => true));
+        Assert.Equal(TaskCompleteness.Verdict.Complete, TaskCompleteness.Judge("open notes", _ => true));
+        var endpoint = new VoiceEndpoint { Recognizes = _ => true };
+        endpoint.Heard("open the", false, TimeSpan.Zero);
+        Assert.IsType<VoiceEndpoint.Decision.KeepListening>(endpoint.Evaluate(Pause));
+    }
+
+    [Fact]
+    public void ADroppedFillerDoesNotRepeatAsTheTranscriptGrows()
+    {
+        var endpoint = new VoiceEndpoint();
+        var at = TimeSpan.Zero;
+        endpoint.Heard("um", false, at);
+        Assert.IsType<VoiceEndpoint.Decision.Drop>(endpoint.Evaluate(at += Pause));
+        endpoint.Heard("um open notes now", false, at);
+        var decision = Assert.IsType<VoiceEndpoint.Decision.Submit>(endpoint.Evaluate(at + Pause));
+        Assert.Equal("open notes now", decision.Text);
+    }
+
+    [Fact]
+    public void NewWordsAfterAnUnfinishedRequestAreAddedToIt()
+    {
+        var endpoint = new VoiceEndpoint();
+        var at = TimeSpan.Zero;
+        endpoint.Heard("can you", true, at);
+        Assert.IsType<VoiceEndpoint.Decision.KeepListening>(endpoint.Evaluate(at += Pause));
+        endpoint.Heard("open notes", false, at);
+        var decision = Assert.IsType<VoiceEndpoint.Decision.Submit>(endpoint.Evaluate(at + Pause));
+        Assert.Equal("can you open notes", decision.Text);
+    }
+}

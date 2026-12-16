@@ -70,10 +70,13 @@ sealed partial class Desktop
         return key;
     }
 
-    public async Task<Result> OpenApp(string app, CancellationToken token)
+    public Task<Result> OpenApp(string app, CancellationToken token) =>
+        OpenApp(named.GetValueOrDefault(app) ?? AppTarget.ResolveOrFail("open " + app)
+            ?? throw new UserIssue($"Couldn’t find an installed app named “{app}”."), token);
+
+    /// Brings an app to the front of this display and marks its window.
+    public async Task<Result> OpenApp(AppTarget target, CancellationToken token)
     {
-        var target = named.GetValueOrDefault(app) ?? AppTarget.ResolveOrFail("open " + app)
-            ?? throw new UserIssue($"Couldn’t find an installed app named “{app}”.");
         string message = "";
         await Exclusive(async () =>
         {
@@ -90,19 +93,6 @@ sealed partial class Desktop
             message = (outcome.ReusedProcess ? "Switched to " : "Opened ") + target.Name;
         }, token);
         return new(message);
-    }
-
-    static byte[] Sample(Drawing.Bitmap image)
-    {
-        using var small=new Drawing.Bitmap(image,64,40);
-        var values=new byte[64*40];
-        for (int y=0;y<40;y++)
-            for (int x=0;x<64;x++)
-            {
-                var c=small.GetPixel(x,y);
-                values[64*y+x]=(byte)((c.R+2*c.G+c.B)/4);
-            }
-        return values;
     }
 }
 

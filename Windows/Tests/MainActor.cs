@@ -24,7 +24,12 @@ static class MainActor
     {
         readonly BlockingCollection<(SendOrPostCallback callback, object? state)> queue = new();
 
-        public override void Post(SendOrPostCallback callback, object? state) => queue.Add((callback, state));
+        // Work a finished test left behind, such as a reply still being read aloud, is dropped.
+        public override void Post(SendOrPostCallback callback, object? state)
+        {
+            try { queue.Add((callback, state)); }
+            catch (InvalidOperationException) when (queue.IsAddingCompleted) { }
+        }
         public override void Send(SendOrPostCallback callback, object? state) => callback(state);
         public void Complete() => queue.CompleteAdding();
 

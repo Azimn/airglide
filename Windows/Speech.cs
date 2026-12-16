@@ -229,7 +229,7 @@ sealed class WindowsSpeechBackend : SpeechBackend
             Post(() =>
             {
                 if (ticket == opening) recognizer = created;
-                else Release(created, stream);
+                else Task.Run(() => Release(created, stream));
             });
         });
     }
@@ -387,7 +387,7 @@ sealed partial class Speech
         using var scope=CancellationTokenSource.CreateLinkedTokenSource(token);
         var audio=Channel.CreateUnbounded<byte[]>();
         var phrases=Channel.CreateUnbounded<byte[]>();
-        using var mic=file==null?new WaveInEvent {WaveFormat=Format,BufferMilliseconds=20,NumberOfBuffers=4}:null;
+        var mic=file==null?new WaveInEvent {WaveFormat=Format,BufferMilliseconds=20,NumberOfBuffers=4}:null;
         if (mic!=null)
         {
             mic.DataAvailable+=(_,e)=>audio.Writer.TryWrite(e.Buffer[..e.BytesRecorded]);
@@ -436,7 +436,13 @@ sealed partial class Speech
             await detector;
             Decide(endpoint.Conclude());
         }
-        finally { scope.Cancel(); mic?.StopRecording(); await judge; }
+        finally
+        {
+            scope.Cancel();
+            // Closing an input can wait on the driver, so it happens off the interface thread.
+            if (mic!=null) _=Task.Run(() => { try { mic.StopRecording(); mic.Dispose(); } catch (Exception) { } });
+            await judge;
+        }
     }
 
     static async Task Feed(string file,ChannelWriter<byte[]> output,CancellationToken token,bool realtime)

@@ -457,11 +457,11 @@ static class ActionExecutionSetup
 static class ActionExecutionChecks
 {
     static readonly int self = Environment.ProcessId;
-    static void Skip(string reason) => Checks.Check(true, "SKIP  " + reason);
+    internal static void Skip(string reason) => Checks.Check(true, "SKIP  " + reason);
 
     static CancellationToken Within(int seconds) => new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token;
 
-    static async Task<bool> Until(Func<bool> condition, int milliseconds)
+    internal static async Task<bool> Until(Func<bool> condition, int milliseconds)
     {
         var clock = Stopwatch.StartNew();
         while (!condition())
@@ -678,48 +678,60 @@ static class ActionExecutionChecks
         }
     }
 
+    static readonly string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
+
+    /// Opens a classic Notepad in front, or returns nothing when this system cannot.
+    internal static async Task<(Process App, nint Window)?> OpenNotepad(List<Process> started)
+    {
+        if (!File.Exists(notepad)) return null;
+        var app = Process.Start(new ProcessStartInfo(notepad) { UseShellExecute = false });
+        if (app == null) return null;
+        started.Add(app);
+        nint window = 0;
+        bool ready = await Until(() =>
+        {
+            if (app.HasExited) return true;
+            app.Refresh();
+            window = app.MainWindowHandle;
+            return window != 0;
+        }, 8000);
+        if (!ready || window == 0 || FindWindowExW(window, 0, "Edit", null) == 0) return null;
+        SetForegroundWindow(window);
+        if (!await Until(() => GetForegroundWindow() == window, 3000)) return null;
+        await Task.Delay(300);
+        return (app, window);
+    }
+
+    internal static string NotepadText(nint window)
+    {
+        nint field = FindWindowExW(window, 0, "Edit", null);
+        var text = new StringBuilder(512);
+        if (field != 0) SendMessageTimeoutW(field, 0x000D, text.Capacity, text, 0x0002, 1000, out _);
+        return text.ToString();
+    }
+
+    internal static void CloseNotepads(List<Process> started)
+    {
+        foreach (var app in started)
+        {
+            try { if (!app.HasExited) app.Kill(); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            app.Dispose();
+        }
+    }
+
     [Check]
     static async Task InputReachesAnotherAppOnceAndIsObserved()
     {
-        string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
-        if (!File.Exists(notepad)) { Skip("Notepad is not installed"); return; }
         var front = GetForegroundWindow();
         var cursor = Forms.Cursor.Position;
-        var driver = new LiveDesktopDriver();
         var started = new List<Process>();
-
-        async Task<(Process App, nint Window)?> Open()
-        {
-            var app = Process.Start(new ProcessStartInfo(notepad) { UseShellExecute = false });
-            if (app == null) return null;
-            started.Add(app);
-            nint window = 0;
-            bool ready = await Until(() =>
-            {
-                if (app.HasExited) return true;
-                app.Refresh();
-                window = app.MainWindowHandle;
-                return window != 0;
-            }, 8000);
-            if (!ready || window == 0) return null;
-            SetForegroundWindow(window);
-            if (!await Until(() => GetForegroundWindow() == window, 3000)) return null;
-            await Task.Delay(300);
-            return (app, window);
-        }
-
-        static string Text(nint window)
-        {
-            nint field = FindWindowExW(window, 0, "Edit", null);
-            var text = new StringBuilder(512);
-            if (field != 0) SendMessageTimeoutW(field, 0x000D, text.Capacity, text, 0x0002, 1000, out _);
-            return text.ToString();
-        }
+        Task<(Process App, nint Window)?> Open() => OpenNotepad(started);
+        static string Text(nint window) => NotepadText(window);
 
         try
         {
-            if (await Open() is not var (first, firstWindow)) { Skip("Notepad did not open a window in front"); return; }
-            if (FindWindowExW(firstWindow, 0, "Edit", null) == 0) { Skip("This Notepad has no classic text field"); return; }
+            if (await Open() is not var (first, firstWindow)) { Skip("No classic Notepad opened a window in front"); return; }
             var desktop = new Desktop { Screen = Forms.Screen.FromHandle(firstWindow).Bounds };
             var tracker = new ActionLatencyTracker();
             var close = await desktop.ExecuteAndObserve(new DesktopInput.Key("f4", KeyModifiers.Alt), first.Id,
@@ -762,15 +774,29 @@ static class ActionExecutionChecks
         }
         finally
         {
-            foreach (var app in started)
-            {
-                try { if (!app.HasExited) app.Kill(); }
-                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-                app.Dispose();
-            }
+            CloseNotepads(started);
             SetCursorPos(cursor.X, cursor.Y);
             if (front != 0) SetForegroundWindow(front);
         }
+    }
+
+    [Check]
+    static void TheTrayMenuChoosesTheActionPace()
+    {
+        var saved = ActionPace.Current;
+        try
+        {
+            ActionPace.Current = ActionPace.Normal;
+            var menu = Desktop.PaceMenu();
+            var choices = menu.DropDownItems.Cast<Forms.ToolStripMenuItem>().ToList();
+            Checks.Check(menu.Text == "Action pace" && choices.Select(choice => choice.Text).SequenceEqual(ActionPace.AllCases.Select(pace => pace.RawValue)) &&
+                choices.Single(choice => choice.Checked).Text == "Standard", "The pace menu lists every pace and marks the saved one");
+            choices[2].PerformClick();
+            Checks.Check(ActionPace.Current == ActionPace.Guided && choices.Single(choice => choice.Checked) == choices[2] &&
+                new UserDefaults(Path.Combine(AppPaths.Data, "defaults.json")).String("actionPace") == "Slow · follow pointer",
+                "Choosing a pace saves it for the next desktop input");
+        }
+        finally { ActionPace.Current = saved; }
     }
 
     [DllImport("user32")] static extern nint GetForegroundWindow();

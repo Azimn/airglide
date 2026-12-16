@@ -481,12 +481,22 @@ sealed class Session
         StartDictation();
     }
 
+    Task? warmUp;
+
+    /// Loads the local speech model once, in the background, so the first listen does not wait for it.
+    public Task WarmUpSpeech(string model)
+    {
+        var started = warmUp;
+        if (started is { IsFaulted: false, IsCanceled: false }) return started;
+        return warmUp = Task.Run(() => LocalSpeech.Transcribe(new float[16000], 16000, model, CancellationToken.None));
+    }
+
     async Task ListenLocally(string model, CancellationToken token)
     {
         try
         {
             // Resolve model access and first-launch checks before starting the audio clock.
-            await LocalSpeech.Transcribe(new float[16000], 16000, model, token);
+            await WarmUpSpeech(model).WaitAsync(token);
             token.ThrowIfCancellationRequested();
             Status = "";
             await localSpeech.Start(model, CommandLine.Value("--voice-file"), sounds, VoiceCommand, UpdateLevel,

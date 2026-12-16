@@ -25,10 +25,21 @@ class Program
         if (!first) { MessageBox.Show("Airglide is running. Press Ctrl+Alt+G to toggle it."); return 0; }
         try
         {
-            var bar = new Bar(Preferences.Load(),Args.Contains("--local") ? Profile.Local : null);
+            var launch = Args.Contains("--local") ? Profile.Local : null;
+            var bar = new Bar(Preferences.Load(),launch);
             app.Exit += (_,_) => bar.Dispose();
-            bar.Open(expand:false);
-            if (Args.Contains("--demo")) bar.Submit("/demo");
+            bool preview = Args.Contains("--demo");
+            // The first launch walks through access before anything else opens.
+            if (!preview && launch == null && AccessSetup.NeedsSetup())
+            {
+                new WindowInteropHelper(bar).EnsureHandle();
+                bar.Permissions();
+            }
+            else
+            {
+                bar.Open(expand:false);
+                if (preview) bar.Submit("/demo");
+            }
             return app.Run();
         }
         catch (Exception e) { MessageBox.Show(e.Message,"Airglide"); return 1; }
@@ -228,7 +239,7 @@ sealed partial class Bar : Window, IDisposable
         session.ReleaseBar = () => { foreach (var agent in agents.ToArray()) agent.SetExpanded(false); };
         session.FocusBar = () => agents.Find(agent => agent.assistant == session.Current)?.SetExpanded(true);
         session.OpenSettings = () => Configure();
-        session.OpenVoice = () => Configure(true);
+        session.OpenVoice = ConfigureVoice;
         session.OpenRules = ShowRules;
         coaching = new CoachingOverlayView(session.Annotations,() => desktop.Screen,
             id => session.Annotations.Dismiss(id));
@@ -251,15 +262,23 @@ sealed partial class Bar : Window, IDisposable
         {
             var items = tray.ContextMenuStrip.Items;
             items.Clear();
-            items.Add("Show / Hide    Ctrl+Alt+G",null,(_,_)=>Toggle());
-            items.Add("Models and voice…",null,(_,_)=>Configure());
-            foreach (var p in prefs.Profiles.Prepend(Profile.Offline))
-                items.Add((p == profile || profile == null && p == Profile.Offline ? "✓  " : "    ")+p.Title,null,(_,_)=>Switch(p));
+            items.Add("Show or Hide Airglide    Ctrl+Alt+G",null,(_,_)=>Toggle());
+            items.Add("Toggle Command Field",null,(_,_)=>ToggleCommand());
             items.Add("Stop All",null,(_,_)=>ResetSession());
+            foreach (var p in prefs.Profiles.Prepend(Profile.Offline))
+                items.Add(new Forms.ToolStripMenuItem(p.Title,null,(_,_)=>Switch(p))
+                    { Checked = session.LaunchSettings == null && (p == profile || profile == null && p == Profile.Offline) });
+            items.Add(Desktop.PaceMenu());
+            items.Add("Play Offline Preview",null,(_,_)=>{ Open(); Submit("/demo"); });
+            items.Add(new Forms.ToolStripSeparator());
+            items.Add(new Forms.ToolStripMenuItem("Speak Replies",null,(_,_)=>ToggleVoice()) { Checked = session.Output.Enabled });
             items.Add("Rules…",null,(_,_)=>ShowRules());
-            items.Add("Preview",null,(_,_)=>{ Open(); Submit("/demo"); });
-            items.Add("Quit",null,(_,_)=>{ tray.Visible = false; Application.Current.Shutdown(); });
+            items.Add("Permissions…",null,(_,_)=>Permissions());
+            items.Add("Settings…",null,(_,_)=>Configure());
+            items.Add(new Forms.ToolStripSeparator());
+            items.Add("Quit Airglide",null,(_,_)=>{ tray.Visible = false; Application.Current.Shutdown(); });
         };
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += ScreenChanged;
         voice.Failure = msg => notice = msg;
     }
 
@@ -272,6 +291,27 @@ sealed partial class Bar : Window, IDisposable
         return 0;
     }
     void Toggle() { if (IsVisible) HideSession(); else Open(); }
+
+    void ToggleCommand()
+    {
+        if (!IsVisible) Open(expand:false);
+        if (session.Compact) Open(); else session.Fold();
+    }
+
+    /// Opens access setup, then the model page when nothing is set up yet.
+    public void Permissions() => AccessSetup.Present(prefs,session.LaunchSettings,() => Configure());
+
+    // A display that moved or went away takes the bars on it and the other-screen panels with it.
+    void ScreenChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
+    {
+        foreach (var assistant in session.Workers)
+            if (assistant.Side is { } side && !Forms.Screen.AllScreens.Any(screen =>
+                    SystemDisplays.Display(screen).Id == side.Display.Id && SystemDisplays.Display(screen).Bounds == side.Display.Bounds))
+                side.Close();
+        if (!IsVisible) return;
+        if (!Forms.Screen.AllScreens.Any(screen => screen.Bounds == desktop.Screen)) { HideSession(); return; }
+        ArrangeAgents();
+    });
     void HideSession()
     {
         SetExpanded(false);
@@ -313,14 +353,13 @@ sealed partial class Bar : Window, IDisposable
         menu.IsOpen = true;
     }
 
-    void Configure(bool audio = false)
+    void Configure()
     {
-        if (primary != this) { primary.Configure(audio); return; }
+        if (primary != this) { primary.Configure(); return; }
         if (settings != null) { settings.Activate(); return; }
-        settings = new Settings(prefs,voice,audio);
+        settings = new Settings(prefs,voice,false) { OpenVoice = ConfigureVoice };
         settings.Closed += (_,_) =>
         {
-            session.SetOutput(prefs.Voice);
             if (settings.ModelChanged)
             {
                 session.ApplyModels();
@@ -339,6 +378,24 @@ sealed partial class Bar : Window, IDisposable
         rules.Closed += (_,_) => rules = null;
         rules.Show();
         rules.Activate();
+    }
+
+    Window? voicePage;
+
+    // Voice output has its own page: the voice, the key and when replies are read aloud.
+    void ConfigureVoice()
+    {
+        if (primary != this) { primary.ConfigureVoice(); return; }
+        if (voicePage != null) { voicePage.Activate(); return; }
+        Window? window = null;
+        var page = new VoicePreferences(session.Narration,() => window?.Close());
+        window = new Window { Title = "Airglide Voice", Content = new ScrollViewer { Content = page, Padding = new(26,18,26,18) },
+            Width = 640, Height = 640, Background = Brushes.White, FontSize = 14,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        window.Closed += (_,_) => voicePage = null;
+        voicePage = window;
+        window.Show();
+        window.Activate();
     }
 
     void Switch(Profile p)
@@ -478,6 +535,7 @@ sealed partial class Bar : Window, IDisposable
         if (registered) UnregisterHotKey(handle,1);
         tray?.Dispose();
         coaching?.Dispose();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= ScreenChanged;
         studio.Dispose();
     }
     CoachingOverlayView? coaching;

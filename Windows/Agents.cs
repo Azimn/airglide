@@ -333,7 +333,7 @@ partial class Bar
         if (dock != null) Add("Reset Position",Actions.OnResetPosition);
         menu.Items.Add(new Separator());
         Add("Manage Models…",() => Configure());
-        Add("Voice Settings…",() => Configure(true));
+        Add("Voice Settings…",ConfigureVoice);
         Add("Send Feedback…",Actions.OnSendFeedback);
         menu.Items.Add(new Separator());
         Add("Quit Airglide",Quit);

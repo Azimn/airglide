@@ -70,10 +70,13 @@ sealed partial class Desktop
         return key;
     }
 
-    public async Task<Result> OpenApp(string app, CancellationToken token)
+    public Task<Result> OpenApp(string app, CancellationToken token) =>
+        OpenApp(named.GetValueOrDefault(app) ?? AppTarget.ResolveOrFail("open " + app)
+            ?? throw new UserIssue($"Couldn’t find an installed app named “{app}”."), token);
+
+    /// Brings an app to the front of this display and marks its window.
+    public async Task<Result> OpenApp(AppTarget target, CancellationToken token)
     {
-        var target = named.GetValueOrDefault(app) ?? AppTarget.ResolveOrFail("open " + app)
-            ?? throw new UserIssue($"Couldn’t find an installed app named “{app}”.");
         string message = "";
         await Exclusive(async () =>
         {

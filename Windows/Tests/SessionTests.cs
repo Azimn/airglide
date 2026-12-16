@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -54,15 +57,37 @@ sealed class FakeDesktop : ISessionDesktop
 
     public SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display) =>
         Work("side " + display.Id + " " + prompt);
-    public SessionWork? Direct(string prompt, out bool calculation)
-    {
-        calculation = prompt.StartsWith("calculate");
-        return calculation || prompt.StartsWith("chart") ? Work("direct " + prompt) : null;
-    }
-    public SessionWork? Named(string prompt, Profile? profile) => prompt.StartsWith("click ") ? Work("named") : null;
-    public SessionWork? OpenApp(string prompt) => prompt.StartsWith("open ") ? Work("open") : null;
     public SessionWork? Edit(string prompt) => prompt.StartsWith("zoom") ? Work("edit " + prompt, "Editing") : null;
-    public SessionWork Run(Profile profile, string prompt, Reply? last) => Work("run " + prompt + " after " + last?.Text);
+
+    public bool CanControl { get; set; } = true;
+    public bool CanCapture { get; set; }
+    public readonly Desktop Screen = new(1, new CGRect(0, 0, 1000, 800));
+    public readonly List<FakeControl> Controls = new();
+    public FakeSelection Field = new();
+    public Desktop Display(Worker worker) => Screen;
+    public Workspace Read(Desktop display) => new(FrontProcess, Front ?? "Notes", Front,
+        new[] { new AppWindowState(FrontProcess, 7, new CGRect(0, 0, 1000, 800)) });
+    public bool Unchanged(Desktop display) => true;
+    public void ReleaseBar(Worker worker) { }
+    public void SetBarVisible(Worker worker, bool visible) { }
+    public bool InFront(AppTarget target, Desktop display) => false;
+    public Task<Result> Open(AppTarget target, Desktop display, CancellationToken token) =>
+        Work("open " + target.Name)(new Worker(), token);
+    public Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token) =>
+        Task.FromResult<IReadOnlyList<ISessionControl>>(Controls
+            .Where(control => label == null || control.Name.Equals(label, StringComparison.OrdinalIgnoreCase)).ToList());
+    public Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
+        Task.FromResult<ISessionControl?>(Controls.FirstOrDefault(control => prompt.Contains(control.Name)));
+    public string Context(IReadOnlyList<ISessionControl> controls, CGRect display) =>
+        string.Concat(controls.Select((control, index) => $"\n{index + 1} {control.Role} {control.Name}"));
+    public ISessionControl? Target(Step step, IReadOnlyList<ISessionControl> controls, CGRect display) =>
+        step.Control is int id ? controls[id - 1] : null;
+    public Task<object> Observe(ISessionControl control, Workspace workspace, CancellationToken token) =>
+        Task.FromResult<object>(((FakeControl)control).Presses);
+    public ISessionSelection Selection(int pid, Desktop display) => Field;
+    public Task<Result> Perform(Step command, Worker worker, Desktop display, CancellationToken token) =>
+        Work("direct " + worker.Title)(worker, token);
+
     public int FrontProcess = 42;
     public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null) =>
         new(FrontProcess, Front, 7, controlName, controlFrame);
@@ -73,6 +98,33 @@ sealed class FakeDesktop : ISessionDesktop
         if (FullScreen == enabled) return false;
         FullScreen = enabled;
         return true;
+    }
+}
+
+sealed class FakeControl : ISessionControl
+{
+    public string Name { get; init; } = "";
+    public string Role { get; init; } = "Button";
+    public CGRect Frame { get; init; } = new(100, 100, 80, 30);
+    public int Presses;
+    public Step Click(CGRect display) => new("click", X: Frame.MidX / display.Width, Y: Frame.MidY / display.Height);
+    public Task Press(int pid, CancellationToken token = default)
+    {
+        Presses++;
+        return Task.CompletedTask;
+    }
+}
+
+sealed class FakeSelection : ISessionSelection
+{
+    public (int Location, int Length) Range { get; set; }
+    public string Value { get; set; } = "";
+    public readonly List<string> Inserted = new();
+    public void Verify(int pid) { }
+    public Task Insert(string text, int pid, CancellationToken token)
+    {
+        Inserted.Add(text);
+        return Task.CompletedTask;
     }
 }
 
@@ -128,7 +180,8 @@ static class Sessions
             Sleep = desktop.Clock.Sleep,
             Now = () => desktop.Clock.Now,
             Display = new DesktopDisplay(1, Area(0), Area(0)),
-            Topology = Displays(false)
+            Topology = Displays(false),
+            Apps = () => AppCatalog.Merged(Array.Empty<AppEntry>(), Array.Empty<AppEntry>(), AppCatalog.BuiltInKnown)
         };
         return (session, desktop, speech);
     }
@@ -145,6 +198,46 @@ static class Sessions
     public static async Task Finished(this Worker worker)
     {
         if (worker.Task is { } task) await task.Value;
+    }
+
+    /// Lets time pass until the worker is done, for work that paces itself on the clock.
+    public static async Task Settled(this Worker worker, FakeClock clock)
+    {
+        for (int i = 0; i < 400 && worker.Running; i++)
+        {
+            clock.Advance(100);
+            await Task.Delay(1);
+        }
+        Assert.False(worker.Running, worker.Title + " · " + worker.Progress);
+        await worker.Finished();
+    }
+
+    /// Answers the session's model requests with the replies queued on the model.
+    public static FakeModel Answering(this Session session)
+    {
+        var model = new FakeModel();
+        session.LoadProvider = (profile, token) => Task.FromResult(new Provider(profile, "key", new HttpClient(model)));
+        return model;
+    }
+}
+
+/// A chat model that answers with queued actions, or "model N" when none is queued.
+sealed class FakeModel : HttpMessageHandler
+{
+    public readonly List<string> Asked = new();
+    public readonly Queue<string> Replies = new();
+    public readonly Dictionary<string, string> Headers = new();
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        Asked.Add(request.Content == null ? "" : await request.Content.ReadAsStringAsync(token));
+        string action = Replies.Count > 0 ? Replies.Dequeue()
+            : new JsonObject { ["action"] = "done", ["message"] = "model " + Asked.Count }.ToJsonString();
+        var message = new JsonObject { ["finish_reason"] = "stop", ["message"] = new JsonObject { ["content"] = action } };
+        var body = new JsonObject { ["choices"] = new JsonArray(message) };
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body.ToJsonString()) };
+        foreach (var (name, value) in Headers) response.Headers.TryAddWithoutValidation(name, value);
+        return response;
     }
 }
 
@@ -201,40 +294,56 @@ public class SessionTests
     {
         var (session, desktop, _) = Sessions.Make();
         session.Topology = Sessions.Displays(true);
+        desktop.Controls.Add(new FakeControl { Name = "File" });
         var expected = new (string prompt, string reply)[]
         {
-            ("open notepad on the other screen", "side 2 open notepad"), ("open notepad", "open"), ("click File", "named"),
-            ("zoom in", "edit zoom in"), ("calculate 2+2", "direct calculate 2+2")
+            ("open notepad on the other screen", "side 2 open notepad"), ("open notepad", "open Notepad"),
+            ("click File", "Pressed File · Notes changed"), ("zoom in", "edit zoom in"),
+            ("calculate 2+2", "direct calculate 2+2"), ("where is File", "Located File")
         };
         foreach (var (prompt, reply) in expected)
         {
             session.Stop();
             session.Submit(prompt);
-            await session.Current.Finished();
+            // A press is reviewed first. Nothing is pressed until it is allowed.
+            for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
+            if (session.Pending != null)
+            {
+                Assert.Equal(0, desktop.Controls[0].Presses);
+                session.Approve();
+            }
+            await session.Current.Settled(desktop.Clock);
             Assert.Equal(reply, session.Reply?.Text);
         }
-        var (vision, _, _) = Sessions.Make(new Profile { Model = "vision" });
+        Assert.Equal(1, desktop.Controls[0].Presses);
+        var (vision, screen, _) = Sessions.Make(new Profile { Model = "vision" });
+        var model = vision.Answering();
         vision.Submit("what is on screen");
         await vision.Current.Finished();
-        Assert.Equal("run what is on screen after ", vision.Reply?.Text);
+        Assert.Equal("model 1", vision.Reply?.Text);
         vision.Submit("and now");
         await vision.Current.Finished();
-        Assert.Equal("run and now after run what is on screen after ", vision.Reply?.Text);
+        Assert.Equal("model 2", vision.Reply?.Text);
+        Assert.Contains("model 1", model.Asked[1]);
         vision.Submit("open notepad");
         await vision.Current.Finished();
-        Assert.Equal("open", vision.Reply?.Text);
+        Assert.Equal("open Notepad", vision.Reply?.Text);
         vision.Submit("calculate 1+1");
         await vision.Current.Finished();
-        Assert.Equal("direct calculate 1+1", vision.Reply?.Text);
+        Assert.Equal("1+1 = 2", vision.Reply?.Text);
+        Assert.Equal(new[] { "open Notepad" }, screen.Calls);
     });
 
     [Fact]
     public void LocalProfilesPlanToolsAndTakeMovieFollowUps() => MainActor.Run(async () =>
     {
         var (session, desktop, _) = Sessions.Make(Profile.Local);
+        var model = session.Answering();
+        model.Replies.Enqueue("""{"action":"document","title":"Notes","text":"Hello"}""");
         session.Submit("write a note");
         await session.Current.Finished();
-        Assert.Equal("run write a note after ", session.Reply?.Text);
+        Assert.Equal("direct write a note", session.Reply?.Text);
+        Assert.Single(model.Asked);
         desktop.Gate = new();
         session.Submit("zoom in");
         var editor = session.Current;
@@ -247,7 +356,7 @@ public class SessionTests
         desktop.Gate = null;
         first.SetResult(new("Zoomed"));
         await editor.Finished();
-        Assert.Equal(new[] { "run write a note after ", "edit zoom in", "edit zoom out" }, desktop.Calls);
+        Assert.Equal(new[] { "direct write a note", "edit zoom in", "edit zoom out" }, desktop.Calls);
         Assert.Equal("edit zoom out", session.Reply?.Text);
     });
 
@@ -302,11 +411,11 @@ public class SessionTests
         int layouts = 0;
         session.UpdatePanels = () => layouts++;
         desktop.Gate = new();
-        session.Submit("calculate 1");
+        session.Submit("calculate 1+1");
         var first = session.Current;
         first.Previous.Add("Earlier turn");
         Assert.True(first.Running);
-        Assert.Equal("Working", first.Progress);
+        Assert.Equal(Tools.Progress("calculate"), first.Progress);
         session.Submit("Can you hear me?");
         Assert.Equal(2, session.Workers.Count);
         Assert.Equal(2, layouts);
@@ -331,9 +440,9 @@ public class SessionTests
     {
         var (session, desktop, _) = Sessions.Make();
         desktop.Gate = new();
-        session.Submit("calculate drawing 1");
-        session.Submit("in parallel, chart sales");
-        session.Submit("in parallel, calculate drawing 3");
+        session.Submit("write a note saying drawing 1");
+        session.Submit("in parallel, show my files");
+        session.Submit("in parallel, write a note saying drawing 3");
         var (one, two, three) = (session.Workers[0], session.Workers[1], session.Workers[2]);
         session.Submit("Stop the second task");
         Assert.Equal(WorkerStatus.Cancelled, two.Status);
@@ -362,14 +471,14 @@ public class SessionTests
     {
         var (session, desktop, _) = Sessions.Make();
         desktop.Gate = new();
-        session.Submit("calculate 1");
+        session.Submit("calculate 1+1");
         var first = session.Current;
         session.Submit("Actually, can you hear me?", true);
         Assert.Same(first, session.Current);
         Assert.Single(session.Workers);
         Assert.Equal(WorkerStatus.Cancelled, first.History[0].Status);
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
-        Assert.Equal("Interrupted request: calculate 1", first.Previous[0]);
+        Assert.Equal("Interrupted request: calculate 1+1", first.Previous[0]);
         desktop.Gate.TrySetResult(new("late"));
         await Task.Yield();
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
@@ -380,14 +489,14 @@ public class SessionTests
     {
         var (session, desktop, _) = Sessions.Make();
         desktop.Gate = new();
-        session.Submit("calculate 1");
+        session.Submit("calculate 1+1");
         var worker = session.Current;
         desktop.Gate.SetException(new UserIssue("Couldn’t do that."));
         await worker.Finished();
         Assert.Equal("Couldn’t do that.", session.Status);
         Assert.Equal("Couldn’t do that.", worker.Error);
         Assert.Equal(WorkerStatus.Failed, worker.Status);
-        Assert.Equal("calculate 1", worker.Draft);
+        Assert.Equal("calculate 1+1", worker.Draft);
         Assert.False(worker.Running);
     });
 

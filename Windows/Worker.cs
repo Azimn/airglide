@@ -3,13 +3,7 @@ namespace Airglide;
 // The Windows packages one worker owns. Core keeps the task state.
 sealed partial class Worker
 {
-    public Tools Tools = new();
     public SideDesk? Side { get; set; }
-
-    partial void ForkPackages(Worker source)
-    {
-        Tools = source.Tools.Fork();
-    }
 
     partial void CloseSide()
     {

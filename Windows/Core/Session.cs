@@ -15,8 +15,31 @@ sealed class VoiceMeter
 /// is doing through the worker's progress and stops at the next safe boundary when cancelled.
 delegate Task<Result> SessionWork(Worker worker, CancellationToken token);
 
-/// The desktop as the session uses it. Each member that takes a request returns nothing
-/// when the request is not of that kind, so the session keeps the order of decisions.
+/// One control on screen, found through the platform's accessibility tree.
+interface ISessionControl
+{
+    string Name { get; }
+    string Role { get; }
+    CGRect Frame { get; }
+    /// A click at the middle of the control, in fractions of the display.
+    Step Click(CGRect display);
+    /// Uses the control through its own accessible action. Nothing moves the pointer.
+    Task Press(int pid, CancellationToken token = default);
+}
+
+/// The selection in the field that has the keyboard focus in one app.
+interface ISessionSelection
+{
+    (int Location, int Length) Range { get; }
+    string Value { get; }
+    /// Fails when the field or its selection changed since it was read.
+    void Verify(int pid);
+    Task Insert(string text, int pid, CancellationToken token);
+}
+
+/// The desktop as the session uses it: what is in front, the controls and selection of
+/// the front app, opening apps, the local tools and the bars. The session decides what a
+/// request is, reviews it and holds the input lane; these only read and act.
 interface ISessionDesktop
 {
     /// The display the assistants are on, in pixels.
@@ -25,12 +48,40 @@ interface ISessionDesktop
     string? ActiveApp { get; }
     /// True when the app was started to edit one movie.
     bool MovieMode { get; }
+    /// Airglide may send input to other apps (Desktop Control).
+    bool CanControl { get; }
+    /// Airglide may read the screen (Screen Capture).
+    bool CanCapture { get; }
+    /// The display a worker works on: the one its bar is on.
+    Desktop Display(Worker worker);
+    /// What is in front and which windows are visible on a display, read now.
+    Workspace Read(Desktop display);
+    /// False once the display has moved, changed size or gone away.
+    bool Unchanged(Desktop display);
+    /// Gives the keyboard back to the app that had it before the bar.
+    void ReleaseBar(Worker worker);
+    /// Hides a worker's bar while its input goes out, and shows it again.
+    void SetBarVisible(Worker worker, bool visible);
+    /// True when the app already has a visible window in front on the display.
+    bool InFront(AppTarget target, Desktop display);
+    /// Brings an app to the front of a display, launching it when it is not running.
+    Task<Result> Open(AppTarget target, Desktop display, CancellationToken token);
+    /// The visible controls of an app on a display, only those named like the label when one is given.
+    Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token);
+    /// The one control a "where is …" request means, or nothing.
+    Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token);
+    /// The controls as the model reads them, numbered from one.
+    string Context(IReadOnlyList<ISessionControl> controls, CGRect display);
+    /// The control a proposed click or point means, by number or by position.
+    ISessionControl? Target(Step step, IReadOnlyList<ISessionControl> controls, CGRect display);
+    /// The state of a control and its window, compared before and after a press.
+    Task<object> Observe(ISessionControl control, Workspace workspace, CancellationToken token);
+    /// The selection of the focused field in an app on a display.
+    ISessionSelection Selection(int pid, Desktop display);
+    /// Runs one local tool command for a worker on a display.
+    Task<Result> Perform(Step command, Worker worker, Desktop display, CancellationToken token);
     SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display);
-    SessionWork? Direct(string prompt, out bool calculation);
-    SessionWork? Named(string prompt, Profile? profile);
-    SessionWork? OpenApp(string prompt);
     SessionWork? Edit(string prompt);
-    SessionWork Run(Profile profile, string prompt, Reply? last);
     /// Returns false when the front window was already in that state.
     bool SetFullScreen(bool enabled);
     /// The window in front, and a control in it, as an approval is given for them.
@@ -328,7 +379,7 @@ sealed class Session
         ReviewRequest request;
         if (step.Input)
         {
-            var context = Desktop.ReviewContext(worker.Title, Settings, Target(), automatic);
+            var context = Desktop.ReviewContext(worker.Title, Settings, Target(), automatic) with { DraftOnly = worker.Plan.DraftOnly };
             switch (ReviewPolicy.Evaluate(step, controlName, context))
             {
                 case ReviewDecision.Allow: return;
@@ -719,22 +770,35 @@ sealed class Session
             }
         }
         var config = Settings;
-        bool calculation = false;
-        var direct = preview ? null : Desktop.Direct(prompt, out calculation);
+        var direct = preview ? null : Tools.Direct(prompt);
         bool local = config == null || config.Kind == Profile.Tools;
-        // A named local press needs no screenshot. A guide-only profile must still
-        // review the exact control before any input.
-        var click = secondary || preview ? null : Desktop.Named(prompt, config);
+        bool nativeActions = local || config!.UsesScreen && config.AllowActions;
+        var edit = secondary || preview ? null : FocusedEdit.Parse(prompt);
+        // A named local press can use Desktop Control alone. A guide-only
+        // profile must still review the exact control before any input.
+        var click = secondary || preview ? null : NamedClick.Parse(prompt);
+        var controlQuery = secondary || preview ? null : TargetQuery.Parse(prompt);
+        bool locate = controlQuery?.Intent == TargetQuery.IntentKind.Locate && Desktop.CanControl;
         ConversationTool? tool = history != null ? new ConversationTool.History(history) : null;
         // An explicit app name is a local request. It needs neither a screenshot
         // nor a model's permission to synthesize keyboard input.
-        var target = !secondary && !preview && tool == null && direct == null && click == null ? Desktop.OpenApp(prompt) : null;
+        AppTarget? target;
+        try
+        {
+            target = !secondary && !preview && tool == null && direct == null && click == null && edit == null
+                ? AppTarget.ResolveOrFail(prompt, Apps?.Invoke()) : null;
+        }
+        catch (Exception e)
+        {
+            Status = e.Message;
+            return;
+        }
         var movie = tool == null && !secondary && !preview && !hearingCheck && target == null && direct == null && click == null
             ? Desktop.Edit(prompt) : null;
         bool movieMode = movie != null || local && Desktop.MovieMode && tool == null && !secondary && !preview &&
             !hearingCheck && target == null && direct == null && click == null;
-        if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null ||
-            direct != null || target != null || click != null))
+        if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
+            direct != null || target != null || click != null || edit != null))
         {
             Status = "Choose a model in Settings to continue.";
             if (!spoken)
@@ -769,7 +833,7 @@ sealed class Session
         worker.Editing = movieMode;
         if (hearingCheck && !secondary)
         {
-            Finish(worker, new(spoken ? "Yes, I can hear you" : "I can read your message"), null);
+            Finish(worker, new("done", spoken ? "Yes, I can hear you" : "I can read your message"), null);
             return;
         }
 
@@ -779,20 +843,25 @@ sealed class Session
             await begin.Task;
             try
             {
-                Result step;
+                var display = Desktop.Display(worker);
+                Step step;
                 if (sideDisplay is { } side)
                 {
                     worker.Progress = "Working on other screen";
-                    step = await Desktop.OnSide(prompt, last, config, side)(worker, token);
+                    step = Done(await Desktop.OnSide(prompt, last, config, side)(worker, token));
                 }
-                else if (preview) step = await Preview(worker, token);
-                else if (tool != null) step = await PerformTool(tool, worker, token);
-                else if (click != null) step = await click(worker, token);
-                else if (target != null) step = await target(worker, token);
-                else if (!local && calculation && direct != null) step = await direct(worker, token);
-                else if (local) step = await RunTool(worker, config, last, token);
-                else if (direct != null) step = await direct(worker, token);
-                else step = await Desktop.Run(config!, worker.Title, last)(worker, token);
+                else if (preview) step = Done(await Preview(worker, token));
+                else if (tool != null) step = Done(await PerformTool(tool, worker, token));
+                else if (edit != null) step = await InsertText(edit, worker, display, token);
+                else if (click != null) step = await ClickControl(click, worker, display, !nativeActions, token);
+                else if (target != null) step = Done(await OpenApp(target, worker, display, token));
+                else if (locate && await LocateControl(worker, display, token) is { } guidance) step = guidance;
+                else if (locate && config == null)
+                    throw new UserIssue("Couldn’t identify a unique visible control. Try the exact label.");
+                else if (!local && direct is { Action: "calculate" } sum) step = new("done", Calculator.Evaluate(sum.Text));
+                else if (local) step = await RunTool(worker, config, display, token);
+                else if (direct != null && nativeActions) step = new("done", await Execute(direct, worker, display, true, token));
+                else step = await RunVision(worker, config!, display, last, token);
                 token.ThrowIfCancellationRequested();
                 if (!worker.IsCurrent(generation)) return;
                 if (tool is ConversationTool.History)
@@ -800,6 +869,7 @@ sealed class Session
                     // Keep private history out of model context and synthesized speech.
                     worker.LocalOnlyReply = true;
                     worker.Complete(new Reply(step.Message) { Style = new ReplyStyle().Apply(step.Style ?? new()) }, generation, "");
+                    if (step.Dismiss == true) worker.Result = null;
                     Publish();
                 }
                 else Finish(worker, step, last);
@@ -816,6 +886,26 @@ sealed class Session
             }
         });
         begin.SetResult();
+    }
+
+    static Step Done(Result result) => new("done", result.Message, Style: result.Style);
+
+    /// Loads the model client for a request. Tests replace it.
+    public Func<Profile, CancellationToken, Task<Provider>> LoadProvider = (profile, token) => Provider.Load(profile, token);
+    /// The apps a request can name. Tests set it; otherwise the installed and running apps are read.
+    public Func<AppCatalog>? Apps;
+
+    // Every response this client reads first reports its limits for this worker only.
+    async Task<Provider> Client(Worker worker, Profile config, CancellationToken token)
+    {
+        ulong generation = worker.Generation;
+        var client = await LoadProvider(config, token);
+        client.OnUsage = metadata =>
+        {
+            if (!worker.IsCurrent(generation)) throw new OperationCanceledException();
+            return HandleUsage(metadata, worker, token);
+        };
+        return client;
     }
 
     /// Reads the limits a provider reported with a response. Past the warning threshold the
@@ -922,34 +1012,269 @@ sealed class Session
         Publish();
     }
 
-    void Finish(Worker worker, Result step, Reply? last)
+    void Finish(Worker worker, Step step, Reply? last)
     {
-        var answer = new Reply(step.Message.Length == 0 ? "Done" : step.Message)
-            { Style = new ReplyStyle().Apply(step.Style ?? new()) };
-        worker.Result = answer;
-        if (Selected == worker) narration.SpeakReply(answer.Text);
+        string text = step.Message.Length == 0 && step.Action != "done" ? step.Label : step.Message;
+        if (step.Dismiss == true) worker.Result = null;
+        else if (step.Restyle == true && last != null) worker.Result = last with { Style = last.Style.Apply(step.Style ?? new()) };
+        else
+        {
+            var answer = new Reply(text.Length == 0 ? "Done" : text) { Style = new ReplyStyle().Apply(step.Style ?? new()) };
+            worker.Result = answer;
+            if (Selected == worker && !step.NeedsInput) narration.SpeakReply(answer.Text);
+        }
         worker.Complete(worker.Result, worker.Generation, "");
-        worker.Previous = worker.Previous.Append(Prefix(worker.Title)).Append(Prefix(answer.Text)).TakeLast(6).ToList();
+        string reply = worker.Result?.Text ?? "";
+        worker.Previous = worker.Previous.Append(Prefix(worker.Title)).Append(Prefix(reply)).TakeLast(6).ToList();
         if (Selected == worker) status = "";
         Publish();
     }
 
-    async Task<Result> RunTool(Worker worker, Profile? config, Reply? last, CancellationToken token)
+    Task<Result> OpenApp(AppTarget target, Worker worker, Desktop display, CancellationToken token) =>
+        inputLane.Run(worker.Id, async () =>
+        {
+            if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
+            Desktop.ReleaseBar(worker);
+            if (Desktop.InFront(target, display)) return new Result($"{target.Name} is already in front");
+            worker.Progress = $"Opening {target.Name}";
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var opened = await Desktop.Open(target, display, token);
+                token.ThrowIfCancellationRequested();
+                if (!Desktop.Unchanged(display)) throw new UserIssue("The display changed. Try again on the current screen.");
+                return opened;
+            }
+            finally { inputLane.DidChangeDesktop(); }
+        }, token);
+
+    async Task<Step> InsertText(FocusedEdit edit, Worker worker, Desktop display, CancellationToken token)
+    {
+        var state = Desktop.Read(display);
+        var selection = Desktop.Selection(state.Front, display);
+        var action = new Step("type", Text: edit.Text).Validated();
+        return await inputLane.Run(worker.Id, async () =>
+        {
+            await Confirm(new Step("done", edit.Review(selection.Range.Length, state.FrontName)), worker, token, required: true);
+            if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), action, display.Bounds))
+                throw new UserIssue("The target window changed. Try again.");
+            try { await selection.Insert(edit.Text, state.Front, token); }
+            finally { inputLane.DidChangeDesktop(); }
+            return new Step("done", $"Edited {state.FrontName}");
+        }, token);
+    }
+
+    async Task<Step> ClickControl(NamedClick request, Worker worker, Desktop display, bool review, CancellationToken token)
+    {
+        if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
+        var state = Desktop.Read(display);
+        if (request.App is { } app && (AppTarget.ResolveResult("open " + app, Apps?.Invoke()).Target is not { } named ||
+            !state.IsFrontmost(named.Bundle) && !string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase)))
+            throw new UserIssue($"Bring {app} to the front, then try again.");
+        worker.Progress = $"Finding {request.Label}";
+        var matches = await Desktop.Scan(state.Front, display, request.Label, token);
+        token.ThrowIfCancellationRequested();
+        if (matches.Count != 1)
+            throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.");
+        var control = matches[0];
+        var click = control.Click(display.Bounds);
+        return await inputLane.Run(worker.Id, async () =>
+        {
+            if (!state.Matches(Desktop.Read(display), click, display.Bounds))
+                throw new UserIssue("The target window changed. Try again.");
+            worker.Fly(click, display.Bounds.Size);
+            await Confirm(click, worker, token, control.Name, control.Frame, required: review);
+            await ActionPace.Current.BeforeInput(token, (wait, cancel) => Sleep((int)wait.TotalMilliseconds, cancel));
+            if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), click, display.Bounds))
+                throw new UserIssue("The target window changed. Try again.");
+            var before = await Desktop.Observe(control, state, token);
+            try
+            {
+                await control.Press(state.Front, token);
+                worker.ExpireCursor(1.2);
+                worker.Progress = $"Checking {control.Name}";
+                for (int i = 0; i < 6; i++)
+                {
+                    await Sleep(110, token);
+                    var after = await Desktop.Observe(control, Desktop.Read(display), token);
+                    if (!Equals(before, after)) return new Step("done", $"Pressed {control.Name} · {state.FrontName} changed");
+                }
+                return new Step("done", $"Pressed {control.Name} once. Check {state.FrontName} for the result.");
+            }
+            finally { inputLane.DidChangeDesktop(); }
+        }, token);
+    }
+
+    async Task<Step?> LocateControl(Worker worker, Desktop display, CancellationToken token)
+    {
+        var state = Desktop.Read(display);
+        var control = await Desktop.Locate(worker.Title, display, state.Front, token);
+        token.ThrowIfCancellationRequested();
+        if (control == null) return null;
+        var click = control.Click(display.Bounds);
+        if (!state.Matches(Desktop.Read(display), click, display.Bounds) || click.X is not { } x || click.Y is not { } y)
+            throw new UserIssue("Target moved. Try again.");
+        var point = new Step("point", $"Located {control.Name}", x, y);
+        worker.Fly(point, display.Bounds.Size, 5);
+        return point;
+    }
+
+    async Task<string> Execute(Step command, Worker worker, Desktop display, bool confirmNative, CancellationToken token)
+    {
+        worker.Progress = Tools.Progress(command.Action);
+        if (command.Action == "answer") return (await Desktop.Perform(command, worker, display, token)).Message;
+        return await inputLane.Run(worker.Id, async () =>
+        {
+            if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
+            if (confirmNative) await Confirm(new Step("done", Tools.Progress(command.Action)), worker, token);
+            try { return (await Desktop.Perform(command, worker, display, token)).Message; }
+            finally { inputLane.DidChangeDesktop(); }
+        }, token);
+    }
+
+    async Task<Step> RunTool(Worker worker, Profile? config, Desktop display, CancellationToken token)
     {
         while (true)
         {
             token.ThrowIfCancellationRequested();
             string prompt = worker.Title;
-            Result message;
-            if (Desktop.Edit(prompt) is { } edit) message = await edit(worker, token);
-            else if (Desktop.Direct(prompt, out _) is { } native) message = await native(worker, token);
-            else if (config != null) message = await Desktop.Run(config, prompt, last)(worker, token);
-            else throw new UserIssue("Choose a model in Settings to continue.");
+            string message;
+            if (Desktop.Edit(prompt) is { } movie) message = (await movie(worker, token)).Message;
+            else
+            {
+                Step command;
+                if (Tools.Direct(prompt) is { } native) command = native;
+                else if (config != null)
+                {
+                    string request = RuleStore.ModelRequest(prompt, taskID: worker.Id.ToString());
+                    command = await (await Client(worker, config, token)).Plan(request, worker.Tools.Context, token);
+                }
+                else throw new UserIssue("Choose a model in Settings to continue.");
+                token.ThrowIfCancellationRequested();
+                message = await Execute(command, worker, display, false, token);
+            }
             token.ThrowIfCancellationRequested();
-            if (worker.FollowUps.Count == 0) return message;
+            if (worker.FollowUps.Count == 0) return new Step("done", message);
             worker.Title = worker.FollowUps[0];
             worker.FollowUps.RemoveAt(0);
         }
+    }
+
+    async Task<Step> RunVision(Worker worker, Profile config, Desktop display, Reply? last, CancellationToken token)
+    {
+        var capabilities = PlannerCapabilities.From(config, Desktop.CanCapture, Desktop.CanControl);
+        var decision = IntentPlanner.Plan(worker.Title, worker.Plan, capabilities, lastReply: last?.Text);
+        string prompt = worker.Title;
+        switch (decision)
+        {
+            case PlanDecision.Clarify clarify: return new Step("done", clarify.Request.Question);
+            case PlanDecision.Guide: prompt = "Explain or point only. " + prompt; break;
+            case PlanDecision.RecoverMishearing recovery: prompt = recovery.Recovery.Acknowledgement + " " + recovery.Recovery.Query; break;
+            case PlanDecision.HoldForReview hold: prompt += "\nKeep as an unsent draft. " + hold.Reason; break;
+            case PlanDecision.Revise revise: prompt = revise.Revision.Prompt; break;
+            case PlanDecision.RedirectAroundWait redirect: prompt = redirect.Redirect.AlternateGoal; break;
+            case PlanDecision.DeferCancellation: throw new UserIssue("Stopped.");
+        }
+        string request = RuleStore.ModelRequest(prompt, Desktop.ActiveApp, worker.Id.ToString());
+        if (!config.UsesScreen || !Desktop.CanCapture)
+        {
+            var client = await Client(worker, config, token);
+            var answer = await client.Next(request, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token);
+            if (answer.Action != "done")
+                throw new UserIssue("Turn on screen context in Manage Models and Screen Capture in Permissions.");
+            return answer;
+        }
+        var effective = config with { Control = config.AllowActions && Desktop.CanControl };
+        var vision = await Client(worker, effective, token);
+        var steps = new List<Step>();
+        var guardrail = new PlanLoopGuard();
+        bool allowInput = effective.AllowActions;
+        for (int i = 0; i < 10; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            int revision = inputLane.Revision;
+            var state = Desktop.Read(display);
+            var scan = allowInput ? Desktop.Scan(state.Front, display, null, token)
+                : Task.FromResult<IReadOnlyList<ISessionControl>>(Array.Empty<ISessionControl>());
+            var image = await display.Screenshot(token);
+            var controls = await scan;
+            token.ThrowIfCancellationRequested();
+            if (revision != inputLane.Revision) continue;
+            string context = state.Summary + Desktop.Context(controls, display.Bounds);
+            var proposed = await vision.Next(request, image.Jpeg, worker.Previous, steps, last, context, token);
+            token.ThrowIfCancellationRequested();
+            if (revision != inputLane.Revision) continue;
+            var control = Desktop.Target(proposed, controls, display.Bounds);
+            var snapshot = new WorkspaceSnapshot(state.Front, state.FrontName, state.FrontBundle, pixels: image.Pixels);
+            Step step;
+            switch (guardrail.Evaluate(control?.Click(display.Bounds) ?? proposed, snapshot, worker.Plan, capabilities))
+            {
+                case LoopGuardVerdict.Allow allow: step = allow.Step; break;
+                case LoopGuardVerdict.DowngradeToGuidance guide: step = guide.Step; break;
+                case LoopGuardVerdict.Retry retry:
+                    request += "\n" + retry.PromptHint;
+                    continue;
+                case LoopGuardVerdict.BlockUnrelatedEdit block: throw new UserIssue(block.Reason);
+                case LoopGuardVerdict.Pause pause: throw new UserIssue(pause.Reason);
+                default: throw new UserIssue("Paused. Send a new request to continue.");
+            }
+            if (!step.NeedsInput)
+            {
+                if (step.Action is "point" or "highlight") worker.Fly(step, display.Bounds.Size, 5);
+                return step;
+            }
+            if (!effective.AllowActions || !Desktop.CanControl)
+            {
+                if (step.X != null) worker.Fly(step, display.Bounds.Size, 5);
+                return step with { Message = "Guide only · " + step.Label };
+            }
+            worker.Progress = "Waiting for desktop";
+            await inputLane.Run(worker.Id, async () =>
+            {
+                // Another worker changed the display after capture. Plan again on a fresh image.
+                if (inputLane.Revision != revision)
+                {
+                    worker.Progress = "Reading updated screen";
+                    return;
+                }
+                if (!state.Matches(Desktop.Read(display), step, display.Bounds))
+                    throw new UserIssue($"Couldn’t verify the target in {state.FrontName}. Bring the intended window forward.");
+                if (step.X != null) worker.Fly(step, display.Bounds.Size);
+                await Confirm(step, worker, token, control?.Name, control?.Frame, required: control == null && step.Action != "scroll");
+                var pace = ActionPace.Current;
+                await pace.BeforeInput(token, (wait, cancel) => Sleep((int)wait.TotalMilliseconds, cancel));
+                Desktop.SetBarVisible(worker, false);
+                try
+                {
+                    await Task.Yield();
+                    token.ThrowIfCancellationRequested();
+                    if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), step, display.Bounds))
+                    {
+                        worker.ClearCursor();
+                        throw new UserIssue("The target window changed. Try again.");
+                    }
+                    if (control != null) await control.Press(state.Front, token);
+                    else
+                    {
+                        try
+                        {
+                            var result = await display.ExecuteAndObserve(step, state.Front, image.Pixels, takeover: takeover, token: token);
+                            if (result.Observation.Outcome == ObservationOutcome.HumanTakeover) throw new UserIssue("You have control.");
+                            if (result.Observation.Outcome == ObservationOutcome.Stalled)
+                                throw new UserIssue("Input attempted once. Check the window before retrying.");
+                        }
+                        finally { inputLane.DidChangeDesktop(worker.Id); }
+                    }
+                }
+                finally { Desktop.SetBarVisible(worker, true); }
+                if (control != null) inputLane.DidChangeDesktop(worker.Id);
+                steps.Add(step);
+                if (step.X != null) worker.ExpireCursor(0.8);
+                worker.Progress = "Checking result";
+                if (control != null) await Sleep((int)pace.ObservationDelay(step).TotalMilliseconds, token);
+            }, token);
+        }
+        throw new UserIssue("Paused after ten actions. Send a new request to continue.");
     }
 
     public void DismissReply(Worker worker)

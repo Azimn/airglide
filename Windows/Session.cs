@@ -5,6 +5,9 @@ namespace Airglide;
 // The Windows half of the session: the desktop and the voice behind the small
 // interfaces the session in Core is written against, and the bars that draw it.
 
+/// A control found through UI Automation, as the session presses and compares it.
+sealed partial class NativeControl : ISessionControl { }
+
 partial class Bar
 {
     /// The desktop work of every assistant, each on the display and tools of its own bar.
@@ -30,21 +33,6 @@ partial class Bar
             return worker.Tools.OnSide(prompt,last?.Text ?? "",profile,worker.Side,desktop,token);
         };
 
-        public SessionWork? Direct(string prompt, out bool calculation)
-        {
-            var direct = Tools.Direct(prompt);
-            calculation = direct?.Action == "calculate";
-            if (direct == null) return null;
-            return (worker, token) => worker.Tools.Perform(direct,For(worker).desktop,token);
-        }
-
-        public SessionWork? Named(string prompt, Profile? profile) =>
-            Desktop.NamedRequest.Parse(prompt) is { } named
-                ? (worker, token) => For(worker).desktop.Named(profile,named,prompt,token) : null;
-
-        public SessionWork? OpenApp(string prompt) =>
-            Desktop.App(prompt) is string app ? (worker, token) => For(worker).desktop.OpenApp(app,token) : null;
-
         public SessionWork? Edit(string prompt)
         {
             string words = Regex.Replace(prompt.ToLowerInvariant(),@"[,!?]","").Trim(' ','.');
@@ -56,13 +44,70 @@ partial class Bar
             };
         }
 
-        public SessionWork Run(Profile profile, string prompt, Reply? last) => (worker, token) =>
-            For(worker).desktop.Run(profile,worker.Tools,prompt,string.Join("\n",worker.Previous),
-                (last?.Text ?? "") + " " + Provider.Json(last?.Style ?? new()),token);
+        static PermissionsCoordinator? permissions;
+        static PermissionSnapshot Permissions
+        {
+            get
+            {
+                permissions ??= new PermissionsCoordinator();
+                permissions.Refresh();
+                return permissions.Snapshot;
+            }
+        }
+
+        public bool CanControl => Permissions.CanControlDesktop;
+        public bool CanCapture => Permissions.CanCaptureScreen;
+        public Desktop Display(Airglide.Worker worker) => For(worker).desktop;
+        public Workspace Read(Desktop display) => new(display);
+        public bool Unchanged(Desktop display) => Forms.Screen.AllScreens.Any(screen => screen.Bounds == display.Screen);
+        public void ReleaseBar(Airglide.Worker worker) => For(worker).desktop.ReleaseBar();
+        public void SetBarVisible(Airglide.Worker worker, bool visible) => For(worker).SetBarVisible(visible);
+
+        public bool InFront(AppTarget target, Desktop display)
+        {
+            var state = new Workspace(display);
+            string bundle = target.Canonical().Bundle;
+            return state.FrontBundle is { } front && AppIdentity.SameApp(front,bundle) &&
+                state.Windows.Any(window => window.Pid == state.Front && window.Bounds.Intersects(display.DisplayBounds));
+        }
+
+        public Task<Result> Open(AppTarget target, Desktop display, CancellationToken token) => display.OpenApp(target,token);
+
+        public async Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token) =>
+            await NativeControl.Scan(pid,display.DisplayBounds,label,display.FrontWindow,token: token);
+
+        public async Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
+            (await NativeControl.Resolve(prompt,display.DisplayBounds,pid,display.FrontWindow,token: token)).Control;
+
+        public string Context(IReadOnlyList<ISessionControl> controls, CGRect display) =>
+            NativeControl.Context(controls.Cast<NativeControl>().ToList(),display);
+
+        public ISessionControl? Target(Step step, IReadOnlyList<ISessionControl> controls, CGRect display) =>
+            NativeControl.Target(step,controls.Cast<NativeControl>().ToList(),display);
+
+        public async Task<object> Observe(ISessionControl control, Workspace workspace, CancellationToken token) =>
+            await ControlObservation.Capture((NativeControl)control,workspace,token);
+
+        public ISessionSelection Selection(int pid, Desktop display) => new Field(new FocusedEdit.Selection(pid),display);
+
+        public Task<Result> Perform(Step command, Airglide.Worker worker, Desktop display, CancellationToken token) =>
+            worker.Tools.Perform(command,display,token);
+
+        // A field that only takes typed text gets it as reviewed keyboard input on its display.
+        sealed class Field : ISessionSelection
+        {
+            readonly FocusedEdit.Selection selection;
+            readonly Desktop display;
+            public Field(FocusedEdit.Selection selection, Desktop display) { this.selection = selection; this.display = display; }
+            public (int Location, int Length) Range => selection.Range;
+            public string Value => selection.Value;
+            public void Verify(int pid) => selection.Verify(pid);
+            public Task Insert(string text, int pid, CancellationToken token) =>
+                selection.Insert(text,pid,(typed,cancel) => display.ExecuteAndObserve(new Step("type",Text:typed),pid,
+                    takeover: Desktop.Takeover,token: cancel),token);
+        }
 
         public bool SetFullScreen(bool enabled) => Desktop.SetFullScreen(enabled);
-
-        static PermissionsCoordinator? permissions;
 
         public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null)
         {
@@ -73,8 +118,7 @@ partial class Bar
 
         public ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic)
         {
-            permissions ??= new PermissionsCoordinator();
-            permissions.Refresh();
+            var snapshot = Permissions;
             var state = new Workspace(Bounds);
             return new ReviewContext(
                 Prompt: prompt,
@@ -84,9 +128,8 @@ partial class Bar
                 WindowTitle: state.Windows.FirstOrDefault(window => window.Pid == state.Front)?.Title,
                 TargetFingerprint: target,
                 AutomaticActionsEnabled: automatic,
-                HasAccessibility: permissions.Snapshot.CanControlDesktop,
-                HasScreenRecording: permissions.Snapshot.CanCaptureScreen,
-                AllowActionsSetting: profile?.Control == true);
+                HasAccessibility: snapshot.CanControlDesktop,
+                HasScreenRecording: snapshot.CanCaptureScreen);
         }
 
         CGRect Bounds
@@ -108,6 +151,27 @@ partial class Bar
             catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return null; }
         }
     }
+
+    // Approved input goes out with the bar out of the way and the target app in front.
+    internal void SetBarVisible(bool visible)
+    {
+        if (!visible)
+        {
+            hiddenForInput = IsVisible;
+            if (!hiddenForInput) return;
+            desktop.ReleaseBar();
+            Hide();
+        }
+        else if (hiddenForInput)
+        {
+            hiddenForInput = false;
+            bool activated = ShowActivated;
+            ShowActivated = false;
+            Show();
+            ShowActivated = activated;
+        }
+    }
+    bool hiddenForInput;
 
     delegate void WinEvent(nint hook, uint type, nint window, int item, int child, uint thread, uint time);
     [DllImport("user32")] static extern nint SetWinEventHook(uint first, uint last, nint module, WinEvent handler, uint process, uint thread, uint flags);

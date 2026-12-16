@@ -121,6 +121,8 @@ sealed partial class Worker
     public TaskCompletionSource<UsageRecoveryAction>? UsageResume;
     /// What the planner remembers between this worker's requests.
     public PlanContext Plan = new();
+    /// The local tools and what they made last, for follow-ups such as a chart revision.
+    public Tools Tools = new();
 
     public WorkerStatus Status { get; private set; } = WorkerStatus.Idle;
     public CorrectionTarget? CorrectionTarget { get => correctionTarget; set { correctionTarget = value; Publish(); } }
@@ -150,6 +152,7 @@ sealed partial class Worker
     public void Fork(Worker source)
     {
         ForkPackages(source);
+        Tools = source.Tools.Fork();
         Previous = new(source.Previous);
     }
 

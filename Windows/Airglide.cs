@@ -252,6 +252,10 @@ sealed partial class Bar : Window, IDisposable
         session.UpdatePanels = LayoutPanels;
         session.ReleaseBar = () => { foreach (var agent in agents.ToArray()) agent.SetExpanded(false); };
         session.FocusBar = () => agents.Find(agent => agent.assistant == session.Current)?.SetExpanded(true);
+        // Whether the pointer rests on an assistant's bar, read at its close deadline. A bar that appeared
+        // under a still pointer has had no MouseEnter, and one that moved away no MouseLeave.
+        session.PointerOver = worker => agents.Find(agent => agent.assistant == worker) is { IsVisible: true } bar
+            ? bar.IsMouseOver : null;
         session.OpenSettings = () => Configure();
         session.OpenVoice = ConfigureVoice;
         // Voice settings once lived with the models. They move to the speech output the first time.

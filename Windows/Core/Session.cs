@@ -230,8 +230,14 @@ sealed class Session
         Rules = RuleStore.Rules.ToList();
         foreach (var id in audioTriggers.Keys.Where(id => !Rules.Any(rule => rule.Id == id && rule.Enabled)).ToArray())
             audioTriggers.Remove(id);
+        foreach (var worker in Workers)
+            worker.Waiting.RemoveAll(request => request.SourceRule is { } rule && !Rules.Contains(rule));
         foreach (var worker in Workers.Where(worker => worker.Running).ToArray())
-            if (worker.SourceRule is { } source && !Rules.Contains(source)) CancelTask(worker);
+            if (worker.SourceRule is { } source && !Rules.Contains(source))
+            {
+                CancelTask(worker, clearWaiting: false);
+                TaskEnded(worker);
+            }
         Status = message;
         ListenForSounds();
     }
@@ -371,7 +377,8 @@ sealed class Session
         team.StopAll(inputLane: inputLane);
         foreach (var pending in closing.Values) pending.Cancel();
         closing.Clear();
-        hovered.Clear();
+        closeTimes.Clear();
+        keptCoaching.Clear();
         team = new WorkerCoordinator();
         UpdatePanels();
         ResolveApproval(false);
@@ -730,7 +737,7 @@ sealed class Session
         if (text is "read that aloud" or "read it aloud" or "read last reply")
         {
             if (Reply is not { } reply) { Status = "Choose a reply first."; return true; }
-            if (!narration.SpeakSelected(reply.Text)) OpenVoice();
+            if (!narration.SpeakSelected(reply.Text, owner: Selected?.Id)) OpenVoice();
             return true;
         }
         if (TaskListQuery.Parse(input) is { } query)
@@ -738,22 +745,12 @@ sealed class Session
             var snapshot = team.Snapshot();
             if (query == TaskListQuery.FullHistory && snapshot.Historical.Count != 0)
             {
-                RunRequest("In parallel, task history", false, history: snapshot);
+                // One report assistant shows the history too.
+                if (ReportWorker is { } report) RunRequest("task history", false, history: snapshot, on: report);
+                else RunRequest("In parallel, task history", false, history: snapshot);
                 return true;
             }
-            var report = Workers.FirstOrDefault(worker => worker.IsTaskList && !worker.Running);
-            if (report == null)
-            {
-                if (Workers.Count >= WorkerCoordinator.MaxAssistants) { Status = WorkerCoordinator.AtCapacity; return true; }
-                report = team.SpawnWorker(select: false);
-                report.IsTaskList = true;
-            }
-            report.Title = "Tasks";
-            report.LocalOnlyReply = true;
-            report.Result = new Reply(snapshot.FormattedReport(query == TaskListQuery.FullHistory));
-            UpdatePanels();
-            Select(report);
-            CloseWhenDone(report);
+            ShowTaskList(snapshot.FormattedReport(query == TaskListQuery.FullHistory));
             return true;
         }
         if (text is "stop" or "disconnect" or "emergency stop") { Stop(); return true; }
@@ -821,6 +818,7 @@ sealed class Session
     /// Stops one task at its next safe boundary and leaves the others alone.
     public void CancelTask(Worker worker, bool clearWaiting = true)
     {
+        keptCoaching.Remove(worker.Id);
         if (clearWaiting) worker.Waiting.Clear();
         if (PendingWorker == worker) ResolveApproval(false);
         if (Selected == worker) SilenceReply();
@@ -828,20 +826,38 @@ sealed class Session
         team.CancelWorker(worker.Id, "Stopped by user", inputLane);
         worker.Progress = "Stopped";
         Publish();
-        if (clearWaiting) CloseWhenDone(worker);
+        if (clearWaiting) ScheduleClose(worker);
     }
 
     static readonly Regex correction = new(@"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*");
 
+    /// Runs a request on the selected assistant, or on the one given: a queued request on the
+    /// assistant it waited for, or the task history on the report assistant.
     void RunRequest(string input, bool spoken, Rule? sourceRule = null, TaskOverviewSnapshot? history = null,
-        Worker? waiting = null)
+        Worker? on = null, bool fromQueue = false)
+    {
+        // An assistant whose task a correction stopped. When the correction starts no task on it,
+        // as when it is empty or fails at once, what waits behind runs now, or the assistant may close.
+        Worker? corrected = null;
+        try { StartRequest(input, spoken, sourceRule, history, on, fromQueue, ref corrected); }
+        finally
+        {
+            if (corrected is { Running: false }) TaskEnded(corrected);
+        }
+    }
+
+    void StartRequest(string input, bool spoken, Rule? sourceRule, TaskOverviewSnapshot? history, Worker? on,
+        bool fromQueue, ref Worker? corrected)
     {
         var request = new Assignment(input);
         string goal = request.Prompt;
-        if (!request.Parallel && Selected is { Running: true } interrupted && correction.Match(goal) is { Success: true } prefix)
+        var owner = on ?? Selected;
+        if (!request.Parallel && owner is { Running: true } interrupted && correction.Match(goal) is { Success: true } prefix)
         {
             string previousGoal = interrupted.Title;
+            // The correction replaces the task in hand; what waits behind it still runs after.
             CancelTask(interrupted, clearWaiting: false);
+            corrected = interrupted;
             interrupted.Previous.Add("Interrupted request: " + Prefix(previousGoal));
             goal = goal[prefix.Length..];
         }
@@ -853,24 +869,28 @@ sealed class Session
             if (secondary) Status = "What should I open on the other screen?";
             return;
         }
-        if (!Running) SilenceReply();
-        Status = "";
+        // A queued request starting by itself leaves the status and the reply being read alone.
+        if (!fromQueue)
+        {
+            if (!Running) SilenceReply();
+            Status = "";
+        }
         bool preview = prompt.ToLowerInvariant() == "/demo";
-        if (!request.Parallel && Selected is { Running: true, HasEditor: true } exporting &&
+        if (!request.Parallel && owner is { Running: true, HasEditor: true } exporting &&
             Edit.Parse(prompt, exporting.Editor.Studio.State.Last) == Edit.CancelExport)
         {
             Status = exporting.Editor.Studio.CancelExport() ?? "No export in progress.";
             return;
         }
 
-        if (!secondary && !request.Parallel && Reply is { } shown && shown.Edit(prompt) is { } edited)
+        if (!secondary && !request.Parallel && owner is { Result: { } shown } && shown.Edit(prompt) is { } edited)
         {
-            Annotations.ApplyLocalEdit(prompt, workerID: Current.Id);
-            if (edited.Dismiss == true) DismissReply(Current);
+            Annotations.ApplyLocalEdit(prompt, workerID: owner.Id);
+            if (edited.Dismiss == true) DismissReply(owner);
             else
             {
-                Current.ClearCursor();
-                Current.Result = shown.Styled(Drawn(edited.Style ?? new ReplyStyle()));
+                owner.ClearCursor();
+                owner.Result = shown.Styled(Drawn(edited.Style ?? new ReplyStyle()));
             }
             return;
         }
@@ -897,7 +917,7 @@ sealed class Session
         var click = secondary || preview ? null : NamedClick.Parse(prompt);
         var controlQuery = secondary || preview ? null : TargetQuery.Parse(prompt);
         bool locate = controlQuery?.Intent == TargetQuery.IntentKind.Locate && Desktop.CanControl;
-        var conversation = request.Parallel ? Standby : Current;
+        var conversation = request.Parallel ? Standby : owner ?? Standby;
         var tool = secondary || preview || click != null || edit != null || hearingCheck ? null
             : ConversationTool.From(prompt, conversation, spoken);
         if (history != null) tool = new ConversationTool.History(history);
@@ -918,7 +938,7 @@ sealed class Session
             return;
         }
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
-            direct == null && (Desktop.MovieMode || IsMovieEdit(prompt, Current));
+            direct == null && (Desktop.MovieMode || IsMovieEdit(prompt, owner ?? Current));
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
             direct != null || target != null || click != null || edit != null))
         {
@@ -931,20 +951,20 @@ sealed class Session
             return;
         }
 
-        if (movieMode && !request.Parallel && Selected is { Editing: true, Running: true } editor)
+        if (movieMode && !request.Parallel && owner is { Editing: true, Running: true } editor)
         {
             editor.FollowUps.Add(prompt);
             return;
         }
 
         // A request without a parallel cue waits for the busy assistant instead of starting another one.
-        if (waiting == null && !request.Parallel && Selected is { Running: true } busy)
+        if (!request.Parallel && owner is { Running: true } busy)
         {
             if (hearingCheck && !secondary)
             {
                 string answer = spoken ? "Yes, I can hear you" : "I can read your message";
                 Status = answer;
-                if (spoken) narration.SpeakReply(answer);
+                if (spoken) narration.SpeakReply(answer, busy.Id);
                 return;
             }
             if (busy.Waiting.Count >= WorkerCoordinator.MaxWaiting)
@@ -957,39 +977,54 @@ sealed class Session
             return;
         }
         Worker worker;
-        if (waiting != null) worker = waiting;
-        else if (!request.Parallel && Selected is { Running: false } idle) worker = idle;
-        else if (Workers.Count >= WorkerCoordinator.MaxAssistants)
+        if (!request.Parallel && owner != null) worker = owner;
+        else if (ParallelAssistant() is { } opened)
         {
-            // At the cap a finished extra assistant takes the request, or it is refused.
-            if (Workers.Skip(1).LastOrDefault(other => !other.Running && PendingWorker != other) is not { } free)
-            {
-                Status = WorkerCoordinator.AtCapacity;
-                return;
-            }
-            worker = free;
-            free.IsTaskList = false;
+            worker = opened.Worker;
+            if (opened.Spawned) UpdatePanels();
         }
         else
         {
-            worker = team.SpawnWorker(request.Parallel ? null : Selected, select: false);
-            UpdatePanels();
+            Status = WorkerCoordinator.AtCapacity;
+            return;
         }
+        // A queued request that starts by itself keeps the reply before it on screen until it has its own,
+        // so each answer can be read. A private reply stays private: it never becomes the next request's context.
+        var kept = fromQueue ? worker.Result : null;
+        bool keptPrivate = worker.LocalOnlyReply;
         var last = worker.LocalOnlyReply ? null : worker.Result ?? (secondary && !Current.LocalOnlyReply ? Reply : null);
         worker.LocalOnlyReply = false;
-        if (secondary && !Compact) Fold();
-        if (!Compact && worker != Selected) Fold();
-        team.Select(worker);
-        KeepOpen(worker);
-        Annotations.DismissWorker(worker.Id);
-        worker.ClearCursor();
+        if (!fromQueue)
+        {
+            if (secondary && !Compact) Fold();
+            if (!Compact && worker != Selected) Fold();
+            team.Select(worker);
+        }
+        // A new task keeps the assistant open, and only the task history keeps it the report assistant.
+        CancelClose(worker);
+        if (history != null) MarkReport(worker);
+        else worker.IsTaskList = false;
+        // The pointer and coaching of the task before stay too, the coaching until this task has its own reply.
+        if (fromQueue)
+            keptCoaching[worker.Id] = Annotations.Annotations.Where(item => item.WorkerID == worker.Id).Select(item => item.Id).ToList();
+        else
+        {
+            keptCoaching.Remove(worker.Id);
+            Annotations.DismissWorker(worker.Id);
+            worker.ClearCursor();
+        }
         ulong generation = worker.BeginTask(prompt);
+        if (kept != null)
+        {
+            worker.Result = kept;
+            worker.LocalOnlyReply = keptPrivate;
+        }
         worker.SourceRule = sourceRule;
         worker.Editing = movieMode;
         if (hearingCheck && !secondary)
         {
             Finish(worker, new("done", spoken ? "Yes, I can hear you" : "I can read your message"), null);
-            StartWaiting(worker);
+            TaskEnded(worker);
             return;
         }
 
@@ -1026,6 +1061,7 @@ sealed class Session
                 {
                     // Keep private history out of model context and synthesized speech.
                     worker.LocalOnlyReply = true;
+                    DropKeptCoaching(worker);
                     worker.Complete(new Reply(step.Message) { Style = new ReplyStyle().Apply(step.Style ?? new()) }, generation, "");
                     if (step.Dismiss == true) worker.Result = null;
                     Publish();
@@ -1042,75 +1078,208 @@ sealed class Session
                 }
                 Publish();
             }
-            StartWaiting(worker);
+            TaskEnded(worker);
         });
         begin.SetResult();
     }
 
     readonly Dictionary<Guid, CancellationTokenSource> closing = new();
-    readonly Dictionary<Guid, DateTimeOffset?> hovered = new();
+    readonly Dictionary<Guid, DateTimeOffset> closeTimes = new();
+    /// Coaching from the task before a queued request, kept on screen until that request has its own reply.
+    readonly Dictionary<Guid, List<Guid>> keptCoaching = new();
+    /// Whether the pointer is over an assistant's bar, or null when its bar is not on screen.
+    /// The app reads the pointer; tests leave it unknown.
+    public Func<Worker, bool?> PointerOver = _ => null;
+    /// How long a bar stays after the pointer leaves it, and between checks while something keeps it open.
+    public static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(3);
 
-    /// How long a finished extra assistant stays before it closes itself.
+    /// How long a finished extra assistant stays open: longer for a longer reply or error,
+    /// and at least 12 seconds after a failed or stopped task.
     public static TimeSpan CloseDelay(Worker worker)
     {
-        double seconds = Math.Clamp(5 + 0.05 * (worker.Result?.Text.Length ?? 0), 8, 30);
-        if (worker.Status is WorkerStatus.Failed or WorkerStatus.Cancelled) seconds = Math.Max(12, seconds);
+        string text = worker.Error ?? worker.Result?.Text ?? "";
+        double seconds = Math.Clamp(5 + 0.05 * text.Length, 8, 30);
+        if (worker.Error != null || worker.Status is WorkerStatus.Failed or WorkerStatus.Cancelled) seconds = Math.Max(12, seconds);
         return TimeSpan.FromSeconds(seconds);
     }
 
-    /// The pointer entered or left an assistant's bar. A bar under the pointer stays open.
+    /// The pointer entered or left an assistant's bar. Once it leaves, a finished extra assistant
+    /// stays at least a few more seconds.
     public void Hover(Worker worker, bool over)
     {
-        // Nothing while the pointer is over the bar, then the moment it left.
-        if (over) hovered[worker.Id] = null;
-        else if (hovered.ContainsKey(worker.Id)) hovered[worker.Id] = Now();
+        worker.Hovered = over;
+        if (over || !closeTimes.TryGetValue(worker.Id, out var due)) return;
+        var grace = Now() + CloseGrace;
+        closeTimes[worker.Id] = due > grace ? due : grace;
+        ArmClose(worker);
     }
 
-    /// Keeps an assistant open, as a click on its mark does.
-    public void KeepOpen(Worker worker)
+    /// A click on an assistant's mark keeps it open until its next task ends.
+    public void KeepOpen(Worker worker) => CancelClose(worker);
+
+    /// The assistant showing the task list, while it has no other task.
+    Worker? ReportWorker => Workers.FirstOrDefault(worker => worker.IsTaskList && !worker.Running);
+
+    void MarkReport(Worker report)
     {
-        if (closing.Remove(worker.Id, out var pending)) pending.Cancel();
+        foreach (var worker in Workers) worker.IsTaskList = worker == report;
     }
 
-    // A finished assistant other than the first closes itself after a while, unless the person still uses it.
-    void CloseWhenDone(Worker worker)
+    /// Shows the task list in one report assistant: the one already showing it, or another opened
+    /// under the same limit as parallel requests. With three assistants at work, the list shows in the status.
+    void ShowTaskList(string text)
     {
-        KeepOpen(worker);
-        if (worker.Running || worker.Waiting.Count > 0 || Workers.Count < 2 || Workers[0] == worker || !Workers.Contains(worker)) return;
-        var source = closing[worker.Id] = new CancellationTokenSource();
-        _ = Close(source.Token);
-
-        async Task Close(CancellationToken token)
+        var opened = ReportWorker == null ? ParallelAssistant() : null;
+        if ((ReportWorker ?? opened?.Worker) is not { } report)
         {
+            Status = text;
+            return;
+        }
+        MarkReport(report);
+        keptCoaching.Remove(report.Id);
+        Annotations.DismissWorker(report.Id);
+        report.ClearCursor();
+        report.Title = "Tasks";
+        report.Progress = "";
+        report.Error = null;
+        // A finished report, whatever the assistant did before: it closes like a completed task.
+        report.SetStatus(WorkerStatus.Idle);
+        report.CorrectionTarget = null;
+        report.LocalOnlyReply = true;
+        report.Result = new Reply(text);
+        UpdatePanels();
+        Select(report);
+        ScheduleClose(report);
+    }
+
+    /// An assistant for a parallel request or the task list: a new one below the limit of three, otherwise
+    /// the free extra one used longest ago, never one still in use or one that shows something elsewhere.
+    (Worker Worker, bool Spawned)? ParallelAssistant()
+    {
+        if (Workers.Count < WorkerCoordinator.MaxAssistants) return (team.SpawnWorker(select: false), true);
+        var free = Workers.Skip(1).Where(worker => IsFree(worker) && !InUse(worker))
+            .MinBy(worker => worker.UpdatedAt ?? DateTimeOffset.MinValue);
+        if (free == null) return null;
+        // A reused assistant starts like a new one.
+        CancelClose(free);
+        keptCoaching.Remove(free.Id);
+        Annotations.DismissWorker(free.Id);
+        free.StartOver(team.FocusMode);
+        return (free, false);
+    }
+
+    static bool Busy(Worker worker) => worker.Running || WorkerStatusText.IsActive(worker.Status);
+
+    /// Finished, with nothing waiting, not under the pointer, not selected with words in its field,
+    /// and showing nothing outside its bar.
+    bool IsFree(Worker worker) => !Busy(worker) && worker.Waiting.Count == 0 && !worker.Hovered &&
+        !worker.HasLiveOutput && !(worker == Selected && worker.Draft.Length > 0);
+
+    /// True for a finished assistant other than the first, with nothing waiting on it.
+    /// The last one left is always the first, so it never closes by itself either.
+    bool ClosesItself(Worker worker) =>
+        Workers.Count > 0 && Workers[0] != worker && Workers.Contains(worker) && !Busy(worker) && worker.Waiting.Count == 0;
+
+    /// True while the assistant is still in use: under the pointer, waiting for a review, reading its reply
+    /// aloud, selected with the field open or words in it, or showing something outside its bar that
+    /// closing it would take away: a side panel, the editor or an export, media, translation or coaching.
+    bool InUse(Worker worker)
+    {
+        if (worker.Hovered || PointerOver(worker) == true || PendingWorker == worker) return true;
+        if (narration.Reads(worker.Id) || Selected == worker && (!Compact || worker.Draft.Length > 0)) return true;
+        return worker.HasLiveOutput || Annotations.Annotations.Any(item => item.WorkerID == worker.Id);
+    }
+
+    // The pointer itself decides while the bar is on screen: a bar that appears under a resting pointer
+    // gets no hover start, and one that hides gets no hover end.
+    bool KeepsOpen(Worker worker)
+    {
+        var over = PointerOver(worker);
+        if (worker.Hovered || over == true)
+        {
+            worker.Hovered = over ?? true;
+            return true;
+        }
+        return InUse(worker);
+    }
+
+    void ScheduleClose(Worker worker)
+    {
+        if (!ClosesItself(worker))
+        {
+            CancelClose(worker);
+            return;
+        }
+        closeTimes[worker.Id] = Now() + CloseDelay(worker);
+        ArmClose(worker);
+    }
+
+    void ArmClose(Worker worker)
+    {
+        if (closing.Remove(worker.Id, out var previous)) previous.Cancel();
+        if (!closeTimes.TryGetValue(worker.Id, out var due)) return;
+        var source = closing[worker.Id] = new CancellationTokenSource();
+        _ = Wait();
+
+        async Task Wait()
+        {
+            int wait = (int)Math.Ceiling((due - Now()).TotalMilliseconds);
             try
             {
-                await Sleep((int)CloseDelay(worker).TotalMilliseconds, token);
-                while (true)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (worker.Running || !Workers.Contains(worker) || Workers.Count < 2 || Workers[0] == worker) return;
-                    bool hover = hovered.TryGetValue(worker.Id, out var left) && (left is not { } since || Now() < since + TimeSpan.FromSeconds(3));
-                    bool kept = hover || PendingWorker == worker || Selected == worker && (Speaking || Synthesizing || Draft.Length > 0);
-                    if (!kept) break;
-                    await Sleep(1000, token);
-                }
-                closing.Remove(worker.Id);
-                hovered.Remove(worker.Id);
-                Remove(worker);
+                if (wait > 0) await Sleep(wait, source.Token);
+                else await Task.Yield();
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { return; }
+            if (source.IsCancellationRequested || !closing.TryGetValue(worker.Id, out var current) || current != source) return;
+            CloseIfDue(worker);
         }
     }
 
-    // The next request waiting on an assistant starts when its task ends.
-    void StartWaiting(Worker worker)
+    void CloseIfDue(Worker worker)
     {
-        if (!worker.Running && worker.Waiting.Count == 0) CloseWhenDone(worker);
-        if (worker.Running || worker.Waiting.Count == 0 || !Workers.Contains(worker)) return;
-        var next = worker.Waiting[0];
-        worker.Waiting.RemoveAt(0);
-        RunRequest(next.Input, next.Spoken, next.SourceRule, waiting: worker);
-        if (worker.Waiting.Count > 0) ShowWaiting(worker);
+        closing.Remove(worker.Id);
+        if (!closeTimes.TryGetValue(worker.Id, out var due) || !ClosesItself(worker))
+        {
+            CancelClose(worker);
+            return;
+        }
+        var now = Now();
+        if (now < due) ArmClose(worker);
+        else if (KeepsOpen(worker))
+        {
+            // Checked again a little later, so it closes soon after the last thing that keeps it open ends.
+            closeTimes[worker.Id] = now + CloseGrace;
+            ArmClose(worker);
+        }
+        else Remove(worker, byItself: true);
+    }
+
+    void CancelClose(Worker worker)
+    {
+        if (closing.Remove(worker.Id, out var pending)) pending.Cancel();
+        closeTimes.Remove(worker.Id);
+    }
+
+    /// Starts what waits on an assistant once its task has ended, or else lets it close by itself.
+    void TaskEnded(Worker worker)
+    {
+        while (!worker.Running && Workers.Contains(worker) && worker.Waiting.Count > 0)
+        {
+            var next = worker.Waiting[0];
+            worker.Waiting.RemoveAt(0);
+            RunRequest(next.Input, next.Spoken, next.SourceRule, on: worker, fromQueue: true);
+        }
+        // The note of what waits follows the queue, and any other status stays.
+        if (worker.Waiting.Count > 0 && Selected == worker && status.StartsWith("Next: ")) ShowWaiting(worker);
+        else Publish();
+        if (!worker.Running) ScheduleClose(worker);
+    }
+
+    /// A queued request has its own reply, so the coaching kept from the reply before it goes.
+    void DropKeptCoaching(Worker worker)
+    {
+        if (keptCoaching.Remove(worker.Id, out var ids))
+            foreach (var id in ids) Annotations.Dismiss(id);
     }
 
     void ShowWaiting(Worker worker)
@@ -1271,25 +1440,44 @@ sealed class Session
         Status = worker.Error ?? "";
     }
 
-    public void Remove(Worker worker)
+    /// Closes an assistant and everything it opened, as its × does. Closing the first makes the next one first.
+    public void Remove(Worker worker) => Remove(worker, byItself: false);
+
+    // An assistant that closes by itself has nothing open elsewhere and nothing of its own being read, so it
+    // takes nothing else with it: another assistant's reply keeps being read, and the status stays unless it
+    // shows this assistant's own error. When it was selected, the first assistant that is not busy takes the
+    // selection, or else the first one.
+    void Remove(Worker worker, bool byItself)
     {
-        KeepOpen(worker);
+        CancelClose(worker);
+        keptCoaching.Remove(worker.Id);
+        worker.IsTaskList = false;
         Annotations.DismissWorker(worker.Id);
         if (worker.HasEditor) worker.Editor.Close();
-        if (Selected == worker)
+        bool wasSelected = Selected == worker;
+        if (wasSelected)
         {
-            Fold();
-            SilenceReply();
-            status = "";
+            if (!byItself)
+            {
+                Fold();
+                SilenceReply();
+                status = "";
+            }
+            else if (worker.Error is { } error && status == error) status = "";
         }
         if (PendingWorker == worker) ResolveApproval(false);
         team.RemoveWorker(worker.Id, inputLane: inputLane);
+        if (byItself && wasSelected && (Workers.FirstOrDefault(other => !Busy(other)) ?? Workers.FirstOrDefault()) is { } next)
+            team.Select(next);
         UpdatePanels();
         Publish();
     }
 
     void Finish(Worker worker, Step step, Reply? last)
     {
+        // The task's own result replaces any private reply kept on screen while it ran, and its coaching.
+        worker.LocalOnlyReply = false;
+        DropKeptCoaching(worker);
         string text = step.Message.Length == 0 && step.Action != "done" ? step.Label : step.Message;
         if (step.Dismiss == true) worker.Result = null;
         else if (step.Restyle == true && last != null) worker.Result = last with { Style = last.Style.Apply(step.Style ?? new()) };
@@ -1301,9 +1489,9 @@ sealed class Session
             {
                 if (CommentReadAloudRequest.Parse(worker.Title)?.SpeakAloud == true)
                 {
-                    if (!narration.SpeakSelected(answer.Text, SpeechSource.CommentSummary)) OpenVoice();
+                    if (!narration.SpeakSelected(answer.Text, SpeechSource.CommentSummary, owner: worker.Id)) OpenVoice();
                 }
-                else narration.SpeakReply(answer.Text);
+                else narration.SpeakReply(answer.Text, worker.Id);
             }
         }
         worker.Complete(worker.Result, worker.Generation, "");

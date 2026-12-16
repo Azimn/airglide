@@ -528,10 +528,136 @@ public class SessionTests
         await Pass(20000);
         Assert.Contains(drafting, session.Workers);
         drafting.Draft = "";
-        await Pass(1500);
+        // Checked again every three seconds while something keeps it open.
+        await Pass(3000);
+        await Task.Yield();
         Assert.DoesNotContain(drafting, session.Workers);
         Assert.True(Session.CloseDelay(new Worker { Result = new Reply(new string('x', 1000)) }) == TimeSpan.FromSeconds(30));
         session.Stop();
+    });
+
+    static async Task Pass(FakeDesktop desktop, int milliseconds)
+    {
+        for (int passed = 0; passed < milliseconds; passed += 100)
+        {
+            desktop.Clock.Advance(Math.Min(100, milliseconds - passed));
+            await Task.Delay(1);
+        }
+        await Task.Yield();
+    }
+
+    [Fact]
+    public void AnExtraAssistantStaysOpenWhileItStillShowsOrPlaysSomething() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate 1+1");
+
+        // Live translation keeps it open; it closes within a check once translation stops.
+        session.Submit("Meanwhile, can you hear me?");
+        var translating = session.Current;
+        translating.Translation = translating.Translation.Apply(new TranslationCommand.Enable("Spanish"));
+        Assert.True(translating.HasLiveOutput);
+        await Pass(desktop, 40000);
+        Assert.Contains(translating, session.Workers);
+        translating.Translation = translating.Translation.Apply(new TranslationCommand.Disable());
+        await Pass(desktop, 3000);
+        Assert.DoesNotContain(translating, session.Workers);
+
+        // Coaching it still shows keeps it open.
+        session.Submit("Meanwhile, can you hear me?");
+        var coaching = session.Current;
+        session.Annotations.ShowCoaching("Press Save", workerID: coaching.Id);
+        await Pass(desktop, 40000);
+        Assert.Contains(coaching, session.Workers);
+        session.Annotations.DismissWorker(coaching.Id);
+        await Pass(desktop, 3000);
+        Assert.DoesNotContain(coaching, session.Workers);
+
+        // Media it started keeps it open while it plays.
+        session.Submit("Meanwhile, can you hear me?");
+        var playing = session.Current;
+        var transport = new ClockMediaTransport(() => desktop.Clock.Now.ToUnixTimeMilliseconds() / 1000.0);
+        playing.Media = new PlaybackTools(player: new LocalAVMediaPlayer(new LocalMediaVault(), transport));
+        await transport.Open(new Uri("file:///song.mp3"), 600);
+        transport.Play();
+        Assert.True(playing.HasLiveOutput);
+        await Pass(desktop, 40000);
+        Assert.Contains(playing, session.Workers);
+        transport.Pause();
+        await Pass(desktop, 3000);
+        Assert.DoesNotContain(playing, session.Workers);
+        session.Stop();
+    });
+
+    [Fact]
+    public void AtTheCapOnlyAFreeExtraIsReusedAndItStartsOver() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate 1+1");
+        session.Submit("in parallel, calculate 2+2");
+        session.Submit("in parallel, can you hear me");
+        var extra = session.Workers[2];
+        Assert.False(extra.Running);
+        extra.Previous.Add("Earlier turn");
+
+        // Spoken, so the selected field keeps its words; a typed request would take them.
+        void Refused()
+        {
+            session.Submit("in parallel, calculate 3+3", true);
+            Assert.Equal(WorkerCoordinator.AtCapacity, session.Status);
+            Assert.False(extra.Running);
+            Assert.Equal(3, session.Workers.Count);
+        }
+        // Live output, the pointer, and words in its field each keep it from being reused.
+        extra.Translation = extra.Translation.Apply(new TranslationCommand.Enable("Spanish"));
+        Refused();
+        extra.Translation = extra.Translation.Apply(new TranslationCommand.Disable());
+        session.Hover(extra, true);
+        Refused();
+        session.Hover(extra, false);
+        session.Select(extra);
+        extra.Draft = "write a";
+        Refused();
+        extra.Draft = "";
+        session.Annotations.ShowCoaching("Press Save", workerID: extra.Id);
+        Refused();
+        session.Annotations.DismissWorker(extra.Id);
+
+        // A free extra takes the request and starts over like a new assistant.
+        session.Submit("in parallel, calculate 3+3");
+        Assert.Same(extra, session.Current);
+        Assert.True(extra.Running);
+        Assert.Empty(extra.Previous);
+        Assert.Null(extra.Result);
+        Assert.False(extra.Translation.Active);
+        Assert.Equal("calculate 3+3", extra.CorrectionTarget?.Objective);
+        session.Stop();
+        await Task.Yield();
+    });
+
+    [Fact]
+    public void ACorrectionReplacesTheTaskAndKeepsWhatWaits() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate 1+1");
+        var worker = session.Current;
+        session.Submit("calculate 2+2");
+        Assert.Single(worker.Waiting);
+        // The correction stops the task in hand and runs in its place; the waiting request stays.
+        session.Submit("actually calculate 9+9");
+        Assert.True(worker.Running);
+        Assert.Equal("calculate 9+9", worker.Title);
+        Assert.Single(worker.Waiting);
+        // A correction that starts nothing still lets the queue run.
+        session.Submit("actually");
+        Assert.True(worker.Running);
+        Assert.Equal("calculate 2+2", worker.Title);
+        Assert.Empty(worker.Waiting);
+        session.Stop();
+        await Task.Yield();
     });
 
     [Fact]

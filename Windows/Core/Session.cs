@@ -771,7 +771,7 @@ sealed class Session
             else
             {
                 Current.ClearCursor();
-                Current.Result = shown.Styled(edited.Style ?? new ReplyStyle());
+                Current.Result = shown.Styled(Drawn(edited.Style ?? new ReplyStyle()));
             }
             return;
         }
@@ -917,6 +917,10 @@ sealed class Session
     }
 
     static Step Done(Result result) => new("done", result.Message, Style: result.Style);
+
+    // A named color is kept as the hex value the bubble draws, the way the bars compare it.
+    static ReplyStyle Drawn(ReplyStyle style) => ReplyStyle.Rgb(style.Color) is uint rgb && style.Color?.StartsWith('#') != true
+        ? style with { Color = $"#{rgb:X6}" } : style;
 
     /// Loads the model client for a request. Tests replace it.
     public Func<Profile, CancellationToken, Task<Provider>> LoadProvider = (profile, token) => Provider.Load(profile, token);

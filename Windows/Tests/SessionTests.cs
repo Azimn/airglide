@@ -403,7 +403,7 @@ public class SessionTests
         await session.Current.Finished();
         session.Submit("make it red");
         session.Submit("make it way bigger");
-        Assert.Equal("red", session.Reply!.Style.Color);
+        Assert.Equal("#FF334F", session.Reply!.Style.Color);
         Assert.True(session.Reply.Style.Size > 1);
         Assert.Equal(2, session.Current.Previous.Count);
         session.Submit("Okay, get rid of that.");

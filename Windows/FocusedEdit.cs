@@ -1,27 +1,40 @@
 using System.Runtime.InteropServices;
-using System.Windows.Automation;
-using System.Windows.Automation.Text;
 
 namespace Airglide;
 
 sealed partial record FocusedEdit
 {
-    /// The editable selection of the control that has the keyboard focus, read through
-    /// UI Automation. Classic edit controls are read and changed with their own messages,
-    /// which replace exactly the selection and keep the control's undo.
+    /// The editable selection of the control that has the keyboard focus in the app in front.
+    /// Classic edit controls are read and changed with their own messages, which replace exactly
+    /// the selection and keep the control's undo. Every other field goes through the text and
+    /// value patterns of UI Automation.
     public sealed class Selection
     {
-        public AutomationElement Field { get; }
         public string Value { get; }
         public (int Location, int Length) Range { get; }
         /// How the text gets in: the edit control itself, the field's value, or reviewed typing.
         public string Route { get; }
         readonly nint edit;
+        readonly IUIAutomation? automation;
+        readonly IUIAutomationElement? field;
 
         const int WM_GETTEXT = 0x000D, WM_GETTEXTLENGTH = 0x000E, EM_GETSEL = 0x00B0, EM_REPLACESEL = 0x00C2;
         const int GWL_STYLE = -16, ES_PASSWORD = 0x0020, ES_READONLY = 0x0800, SMTO_ABORTIFHUNG = 0x0002;
+        const int ProcessId = 30002, ControlType = 30003, IsEnabled = 30010, IsPassword = 30019;
+        const int EditControl = 50004, DocumentControl = 50030, ValuePattern = 10002, TextPattern = 10014, IsReadOnlyAttribute = 40015;
+        const int Start = 0, End = 1, Character = 0;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct GuiThreadInfo
+        {
+            public int Size, Flags;
+            public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+            public int Left, Top, Right, Bottom;
+        }
+
         [DllImport("user32.dll")] static extern nint GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint window, out int process);
+        [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder name, int count);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern nint GetWindowLongPtr(nint window, int index);
         [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
@@ -32,6 +45,84 @@ sealed partial record FocusedEdit
         static extern nint SendMessageTimeout(nint window, int message, nint w, string l, int flags, int milliseconds, out nint result);
         [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
         static extern nint SendMessageTimeout(nint window, int message, out int w, out int l, int flags, int milliseconds, out nint result);
+
+        // The parts of the UI Automation client interfaces this type calls. Unused entries only keep the order.
+        [ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")]
+        class CUIAutomation { }
+
+        [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IUIAutomation
+        {
+            [PreserveSig] int CompareElements(IUIAutomationElement first, IUIAutomationElement second, out int same);
+            void CompareRuntimeIds();
+            void GetRootElement();
+            void ElementFromHandle();
+            void ElementFromPoint();
+            [PreserveSig] int GetFocusedElement(out IUIAutomationElement? element);
+        }
+
+        [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IUIAutomationElement
+        {
+            void SetFocus();
+            void GetRuntimeId();
+            void FindFirst();
+            void FindAll();
+            void FindFirstBuildCache();
+            void FindAllBuildCache();
+            void BuildUpdatedCache();
+            [PreserveSig] int GetCurrentPropertyValue(int property, out object? value);
+            void GetCurrentPropertyValueEx();
+            void GetCachedPropertyValue();
+            void GetCachedPropertyValueEx();
+            void GetCurrentPatternAs();
+            void GetCachedPatternAs();
+            [PreserveSig] int GetCurrentPattern(int pattern, [MarshalAs(UnmanagedType.IUnknown)] out object? found);
+        }
+
+        [ComImport, Guid("32eba289-3583-42c9-9c59-3b6d9a1e9b6a"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IUIAutomationTextPattern
+        {
+            void RangeFromPoint();
+            void RangeFromChild();
+            [PreserveSig] int GetSelection(out IUIAutomationTextRangeArray? ranges);
+            void GetVisibleRanges();
+            [PreserveSig] int GetDocumentRange(out IUIAutomationTextRange? range);
+        }
+
+        [ComImport, Guid("ce4ae76a-e717-4c98-81ea-47371d028eb6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IUIAutomationTextRangeArray
+        {
+            [PreserveSig] int GetLength(out int length);
+            [PreserveSig] int GetElement(int index, out IUIAutomationTextRange? element);
+        }
+
+        [ComImport, Guid("a543cc6a-f4ae-494b-8239-c814481187a8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IUIAutomationTextRange
+        {
+            [PreserveSig] int Clone(out IUIAutomationTextRange? copy);
+            void Compare();
+            void CompareEndpoints();
+            void ExpandToEnclosingUnit();
+            void FindAttribute();
+            void FindText();
+            [PreserveSig] int GetAttributeValue(int attribute, out object? value);
+            void GetBoundingRectangles();
+            void GetEnclosingElement();
+            [PreserveSig] int GetText(int maxLength, [MarshalAs(UnmanagedType.BStr)] out string? text);
+            [PreserveSig] int Move(int unit, int count, out int moved);
+            void MoveEndpointByUnit();
+            [PreserveSig] int MoveEndpointByRange(int endpoint, IUIAutomationTextRange target, int targetEndpoint);
+            [PreserveSig] int Select();
+        }
+
+        [ComImport, Guid("a94cd8b1-0844-4cd6-9d2d-640537ab39e9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IUIAutomationValuePattern
+        {
+            [PreserveSig] int SetValue([MarshalAs(UnmanagedType.BStr)] string value);
+            [PreserveSig] int GetCurrentValue([MarshalAs(UnmanagedType.BStr)] out string? value);
+            [PreserveSig] int GetCurrentIsReadOnly(out int readOnly);
+        }
 
         static UserIssue Issue => new("Place the caret in an editable document or text field, then try again.");
         static UserIssue Uncertain => new("Couldn’t verify the edit. Check the document before retrying.");
@@ -45,51 +136,75 @@ sealed partial record FocusedEdit
 
         static string Normal(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
 
-        public Selection(int pid)
+        // Another app answers these calls, so they run off the interface thread and never wait long.
+        static T Bounded<T>(Func<T> work)
         {
-            // The keyboard belongs to the app in front. Airglide never edits its own windows, and UI Automation
-            // must not be turned on the process it runs in.
-            if (pid == Environment.ProcessId || FrontProcess() != pid) throw Issue;
+            var task = Task.Run(work);
             try
             {
-                var item = AutomationElement.FocusedElement;
-                if (item == null) throw Issue;
-                var now = item.Current;
-                if (now.ProcessId != pid || !now.IsEnabled || now.IsPassword ||
-                    now.ControlType != ControlType.Edit && now.ControlType != ControlType.Document) throw Issue;
-                Field = item;
-                nint window = now.NativeWindowHandle;
-                if (window != 0 && Classic(window))
-                {
-                    long style = GetWindowLongPtr(window, GWL_STYLE);
-                    if ((style & (ES_READONLY | ES_PASSWORD)) != 0) throw Issue;
-                    edit = window;
-                    Value = EditText(window);
-                    Range = EditSelection(window, Value.Length);
-                    Route = "edit control";
-                }
-                else
-                {
-                    if (!item.TryGetCurrentPattern(TextPattern.Pattern, out object found) || found is not TextPattern text) throw Issue;
-                    var selected = text.GetSelection();
-                    if (selected.Length != 1) throw Issue;
-                    var document = text.DocumentRange;
-                    Value = document.GetText(-1);
-                    var before = document.Clone();
-                    before.MoveEndpointByRange(TextPatternRangeEndpoint.End, selected[0], TextPatternRangeEndpoint.Start);
-                    Range = (before.GetText(-1).Length, selected[0].GetText(-1).Length);
-                    bool settable = item.TryGetCurrentPattern(ValuePattern.Pattern, out object value) &&
-                        value is ValuePattern { Current.IsReadOnly: false };
-                    if (!settable && selected[0].GetAttributeValue(TextPattern.IsReadOnlyAttribute) is true) throw Issue;
-                    Route = settable ? "value" : "typing";
-                }
-                if (!Fits(Value, Range.Location, Range.Length)) throw Issue;
+                if (!task.Wait(TimeSpan.FromSeconds(3))) throw Issue;
+                return task.Result;
             }
-            catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException
-                or TimeoutException or ArgumentException or UnauthorizedAccessException)
+            catch (AggregateException e) when (e.InnerException is UserIssue issue) { throw issue; }
+            catch (AggregateException e) when (e.InnerException is COMException or InvalidCastException or InvalidOperationException
+                or ArgumentException or UnauthorizedAccessException or NotSupportedException)
             {
                 throw Issue;
             }
+        }
+
+        public Selection(int pid)
+        {
+            // The keyboard belongs to the app in front. Airglide never edits its own windows.
+            nint front = GetForegroundWindow();
+            uint thread = GetWindowThreadProcessId(front, out int owner);
+            if (front == 0 || owner != pid || pid == Environment.ProcessId) throw Issue;
+            var gui = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
+            nint focus = GetGUIThreadInfo(thread, ref gui) ? gui.Focus : 0;
+            if (focus != 0 && Classic(focus))
+            {
+                long style = GetWindowLongPtr(focus, GWL_STYLE);
+                if ((style & (ES_READONLY | ES_PASSWORD)) != 0) throw Issue;
+                edit = focus;
+                Value = EditText(focus);
+                Range = EditSelection(focus, Value.Length);
+                Route = "edit control";
+            }
+            else
+            {
+                var read = Bounded(() => Automated(pid));
+                (automation, field, Value, Range, Route) = read;
+            }
+            if (!Fits(Value, Range.Location, Range.Length)) throw Issue;
+        }
+
+        static T? Property<T>(IUIAutomationElement element, int property) where T : struct =>
+            element.GetCurrentPropertyValue(property, out object? value) == 0 && value is T typed ? typed : null;
+
+        static T? Pattern<T>(IUIAutomationElement element, int pattern) where T : class =>
+            element.GetCurrentPattern(pattern, out object? found) == 0 ? found as T : null;
+
+        static string TextOf(IUIAutomationTextRange range) =>
+            range.GetText(-1, out string? text) == 0 ? text ?? "" : throw Issue;
+
+        static (IUIAutomation, IUIAutomationElement, string, (int, int), string) Automated(int pid)
+        {
+            var client = (IUIAutomation)new CUIAutomation();
+            if (client.GetFocusedElement(out var item) != 0 || item == null) throw Issue;
+            int? kind = Property<int>(item, ControlType);
+            if (Property<int>(item, ProcessId) != pid || Property<bool>(item, IsEnabled) != true || Property<bool>(item, IsPassword) != false ||
+                kind != EditControl && kind != DocumentControl) throw Issue;
+            var text = Pattern<IUIAutomationTextPattern>(item, TextPattern) ?? throw Issue;
+            if (text.GetSelection(out var ranges) != 0 || ranges == null || ranges.GetLength(out int count) != 0 || count != 1 ||
+                ranges.GetElement(0, out var selected) != 0 || selected == null) throw Issue;
+            if (text.GetDocumentRange(out var document) != 0 || document == null) throw Issue;
+            string value = TextOf(document);
+            if (document.Clone(out var before) != 0 || before == null || before.MoveEndpointByRange(End, selected, Start) != 0) throw Issue;
+            var range = (TextOf(before).Length, TextOf(selected).Length);
+            bool settable = Pattern<IUIAutomationValuePattern>(item, ValuePattern) is { } setter &&
+                setter.GetCurrentIsReadOnly(out int locked) == 0 && locked == 0;
+            if (!settable && selected.GetAttributeValue(IsReadOnlyAttribute, out object? readOnly) == 0 && readOnly is true) throw Issue;
+            return (client, item, value, range, settable ? "value" : "typing");
         }
 
         static bool Classic(nint window)
@@ -125,11 +240,9 @@ sealed partial record FocusedEdit
         public void Verify(int pid)
         {
             var current = new Selection(pid);
-            bool same;
-            try { same = Automation.Compare(Field, current.Field); }
-            catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException) { same = false; }
-            if (FrontProcess() != pid || !same || edit != current.edit || Range != current.Range ||
-                !string.Equals(Value, current.Value, StringComparison.Ordinal))
+            bool same = edit != 0 ? edit == current.edit : current.field != null && field != null && automation != null &&
+                Bounded(() => automation.CompareElements(field, current.field, out int equal) == 0 && equal != 0);
+            if (FrontProcess() != pid || !same || Range != current.Range || !string.Equals(Value, current.Value, StringComparison.Ordinal))
                 throw new UserIssue("The selection changed. Check the document and try again.");
         }
 
@@ -145,11 +258,7 @@ sealed partial record FocusedEdit
                 if (type == null) throw new UserIssue("This field only takes typed text. Allow actions, then try again.");
                 await type(text, token);
             }
-            else
-            {
-                bool sent = await Task.Run(() => Place(text, expected), token);
-                if (!sent) throw Uncertain;
-            }
+            else if (!await Task.Run(() => Place(text, expected), token)) throw Uncertain;
             for (int i = 0; i < 10; i++)
             {
                 token.ThrowIfCancellationRequested();
@@ -165,23 +274,17 @@ sealed partial record FocusedEdit
             try
             {
                 if (edit != 0) return SendMessageTimeout(edit, EM_REPLACESEL, 1, text, SMTO_ABORTIFHUNG, 2000, out _) != 0;
-                if (!Field.TryGetCurrentPattern(ValuePattern.Pattern, out object value)) return false;
-                ((ValuePattern)value).SetValue(expected);
-                // Leave the caret after the new text, where typing would have left it.
-                if (Field.TryGetCurrentPattern(TextPattern.Pattern, out object found) && found is TextPattern pattern)
+                return Bounded(() =>
                 {
-                    var caret = pattern.DocumentRange.Clone();
-                    caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
-                    caret.Move(TextUnit.Character, Range.Location + text.Length);
-                    caret.Select();
-                }
-                return true;
+                    if (Pattern<IUIAutomationValuePattern>(field!, ValuePattern) is not { } setter || setter.SetValue(expected) != 0) return false;
+                    // Leave the caret after the new text, where typing would have left it.
+                    if (Pattern<IUIAutomationTextPattern>(field!, TextPattern) is { } pattern && pattern.GetDocumentRange(out var caret) == 0 &&
+                        caret != null && caret.MoveEndpointByRange(End, caret, Start) == 0 &&
+                        caret.Move(Character, Range.Location + text.Length, out _) == 0) caret.Select();
+                    return true;
+                });
             }
-            catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException
-                or ElementNotEnabledException or ArgumentException)
-            {
-                return false;
-            }
+            catch (UserIssue) { return false; }
         }
 
         string? Read()
@@ -189,14 +292,15 @@ sealed partial record FocusedEdit
             try
             {
                 if (edit != 0) return EditText(edit);
-                if (Field.TryGetCurrentPattern(TextPattern.Pattern, out object found) && found is TextPattern text)
-                    return text.DocumentRange.GetText(-1);
-                return Field.TryGetCurrentPattern(ValuePattern.Pattern, out object value) ? ((ValuePattern)value).Current.Value : null;
+                return Bounded(() =>
+                {
+                    if (Pattern<IUIAutomationTextPattern>(field!, TextPattern) is { } text && text.GetDocumentRange(out var document) == 0 &&
+                        document != null) return TextOf(document);
+                    return Pattern<IUIAutomationValuePattern>(field!, ValuePattern) is { } value &&
+                        value.GetCurrentValue(out string? held) == 0 ? held : null;
+                });
             }
-            catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or UserIssue)
-            {
-                return null;
-            }
+            catch (UserIssue) { return null; }
         }
     }
 }
@@ -212,6 +316,25 @@ static class FocusedEditChecks
 
     static void Send(nint window, int message, nint w, nint l) => SendMessageTimeout(window, message, w, l, 2, 2000, out _);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern nint CreateJobObject(nint security, string? name);
+    [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(nint job, int kind, byte[] info, int length);
+    [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(nint job, nint process);
+    static nint leash;
+
+    // Apps a check starts end with Airglide, even if it stops without cleaning up.
+    static void Tie(Process app)
+    {
+        if (leash == 0)
+        {
+            leash = CreateJobObject(0, null);
+            var limits = new byte[144];
+            BitConverter.GetBytes(0x2000).CopyTo(limits, 16);
+            SetInformationJobObject(leash, 9, limits, limits.Length);
+        }
+        try { AssignProcessToJobObject(leash, app.Handle); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
     // Starts another app and waits until its window holds the keyboard. Nothing when this desktop will not allow it.
     static async Task<(Process? App, nint Window)> Front(ProcessStartInfo info)
     {
@@ -220,6 +343,7 @@ static class FocusedEditChecks
         {
             app = Process.Start(info);
             if (app == null) return (null, 0);
+            Tie(app);
             nint window = 0;
             for (int i = 0; i < 100 && window == 0 && !app.HasExited; i++)
             {

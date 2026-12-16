@@ -426,21 +426,34 @@ static class ProviderLimitParser
         return null;
     }
 
+    // Reads only string values, skips a byte order mark, and lets a repeated key be the last one, as the Mac's
+    // JSON reader does. Anything unreadable gives no code rather than failing the classification.
     static (string? Code, string? Message) ParseErrorBody(byte[] data)
     {
-        if (data.Length == 0) return (null, null);
-        JsonObject? root;
-        try { root = JsonNode.Parse(data) as JsonObject; }
-        catch (JsonException) { return (null, null); }
-        if (root == null) return (null, null);
+        ReadOnlyMemory<byte> body = data;
+        if (data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) body = body[3..];
+        if (body.Length == 0) return (null, null);
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return (null, null);
 
-        static string? Text(JsonObject source, string key) =>
-            source.TryGetPropertyValue(key, out var node) && node is JsonValue value &&
-            value.TryGetValue<string>(out var text) ? text : null;
+            static JsonElement? Last(JsonElement source, string key)
+            {
+                JsonElement? found = null;
+                foreach (var property in source.EnumerateObject())
+                    if (property.NameEquals(key)) found = property.Value;
+                return found;
+            }
+            static string? Text(JsonElement source, string key) =>
+                Last(source, key) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
 
-        if (root.TryGetPropertyValue("error", out var inner) && inner is JsonObject error)
-            return (Text(error, "code") ?? Text(error, "type") ?? Text(error, "status"), Text(error, "message"));
-        return (Text(root, "code") ?? Text(root, "type"), Text(root, "message") ?? Text(root, "detail"));
+            if (Last(root, "error") is { ValueKind: JsonValueKind.Object } error)
+                return (Text(error, "code") ?? Text(error, "type") ?? Text(error, "status"), Text(error, "message"));
+            return (Text(root, "code") ?? Text(root, "type"), Text(root, "message") ?? Text(root, "detail"));
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException) { return (null, null); }
     }
 }
 

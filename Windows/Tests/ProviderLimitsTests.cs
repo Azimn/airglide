@@ -58,6 +58,17 @@ public class ProviderLimitsTests
         var waiting = Assert.IsType<ExecutionOutcome.ProviderQuota>(
             ProviderLimitParser.Classify(429, none, Bytes("not json"), Profile.Custom)).State;
         Assert.Equal("Custom JSON rate limit reached (HTTP 429). Wait briefly before retrying.", waiting.Message);
+
+        // A byte order mark, a repeated key, a number where text belongs, or broken text never hide the outcome.
+        var marked = ProviderLimitParser.ExtractMetadata(429, none,
+            new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Bytes("""{"error":{"type":"rate_limit_error"}}""")).ToArray(), Profile.Anthropic);
+        Assert.Equal("rate_limit_error", marked.ErrorCode);
+        Assert.Equal("second", ProviderLimitParser.ExtractMetadata(429, none,
+            Bytes("""{"error":{"code":"first","code":"second"}}"""), Profile.Chat).ErrorCode);
+        Assert.Null(ProviderLimitParser.ExtractMetadata(429, none, Bytes("""{"code":429}"""), Profile.Chat).ErrorCode);
+        foreach (var broken in new[] { new byte[] { (byte)'{', (byte)'"', 0xFF, (byte)'"', (byte)':', (byte)'1', (byte)'}' },
+            Bytes("""{"message":"\\ud800"}""") })
+            Assert.IsType<ExecutionOutcome.ProviderQuota>(ProviderLimitParser.Classify(429, none, broken, Profile.Custom));
         Assert.Equal(AllowanceBucket.Requests, waiting.Bucket);
 
         var flat = ProviderLimitParser.ExtractMetadata(400, none,

@@ -252,6 +252,10 @@ sealed class Settings : Window
     void Wire()
     {
         kind.ItemsSource=Profile.Kinds.Where(k=>k!=Profile.Demo).ToArray();
+        // The stored kind stays the item; the picker shows the name the Mac uses.
+        var label=new FrameworkElementFactory(typeof(TextBlock));
+        label.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding { Converter=new KindName() });
+        kind.ItemTemplate=new DataTemplate { VisualTree=label };
         name.TextChanged+=(_,_)=>Edit(d=>d with {Name=name.Text});
         kind.SelectionChanged+=(_,_)=>{ if (!syncing && kind.SelectedItem is string provider) model.SelectProvider(provider); };
         endpoint.TextChanged+=(_,_)=>
@@ -617,4 +621,12 @@ sealed class Settings : Window
             Close();
         });
     }
+}
+
+sealed class KindName : System.Windows.Data.IValueConverter
+{
+    public object Convert(object value, Type target, object parameter, System.Globalization.CultureInfo culture) =>
+        value is string kind ? Profile.DisplayName(kind) : value;
+    public object ConvertBack(object value, Type target, object parameter, System.Globalization.CultureInfo culture) =>
+        throw new NotSupportedException();
 }

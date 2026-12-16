@@ -34,7 +34,7 @@ public class ProviderLimitsTests
         var state = Assert.IsType<ExecutionOutcome.ProviderQuota>(
             ProviderLimitParser.Classify(429, headers, Bytes("""{"error":{"type":"rate_limit_error","message":"Slow down"}}"""),
                 Profile.Anthropic, now)).State;
-        Assert.Equal("Anthropic rate limit reached: Slow down. Retry after 30s.", state.Message);
+        Assert.Equal("Anthropic Messages rate limit reached: Slow down. Retry after 30s.", state.Message);
         Assert.Equal(AllowanceBucket.Tokens, state.Bucket);
         Assert.True(state.CanResumeWithContinue);
     }

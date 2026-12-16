@@ -295,15 +295,15 @@ public class ProviderCatalogTests
         async Task<string> Message() => (await Assert.ThrowsAsync<UserIssue>(() =>
             client.Next("Hello", Array.Empty<byte>(), Array.Empty<string>(), Array.Empty<Step>()))).Message;
         fixture.Handler = _ => (401, "");
-        Assert.Equal("Anthropic rejected credentials (HTTP 401). Check your API key and permissions in Manage Models.", await Message());
+        Assert.Equal("Anthropic Messages rejected credentials (HTTP 401). Check your API key and permissions in Manage Models.", await Message());
         fixture.Handler = _ => (402, "");
-        Assert.Equal("Anthropic quota exhausted. Add credits or wait for reset.", await Message());
+        Assert.Equal("Anthropic Messages quota exhausted. Add credits or wait for reset.", await Message());
         fixture.Handler = _ => (503, "");
-        Assert.Equal("Anthropic server error (HTTP 503). Try again shortly.", await Message());
+        Assert.Equal("Anthropic Messages server error (HTTP 503). Try again shortly.", await Message());
         fixture.Handler = _ => (418, """{"message":"teapot"}""");
-        Assert.Equal("Anthropic returned HTTP 418: teapot", await Message());
+        Assert.Equal("Anthropic Messages returned HTTP 418: teapot", await Message());
         fixture.Handler = _ => throw new HttpRequestException(HttpRequestError.ResponseEnded, "ended");
-        Assert.Equal("No network connection while contacting Anthropic.", await Message());
+        Assert.Equal("No network connection while contacting Anthropic Messages.", await Message());
     }
 
     [Fact]
@@ -392,6 +392,9 @@ public class ProviderCatalogTests
         Assert.Throws<UserIssue>(() => new Profile().Account);
         Assert.Equal("", Profile.DefaultEndpoint(Profile.Demo));
         Assert.Equal(6, Profile.Kinds.Length);
+        Assert.Equal(("Anthropic Messages", "Gemini", "Offline preview"), (Profile.DisplayName(Profile.Anthropic), Profile.DisplayName(Profile.Gemini), Profile.Offline.Title));
+        Assert.Equal(("http://127.0.0.1:8080/step", """{"model":"$model","prompt":"$prompt","image":"$jpeg"}"""),
+            (Profile.Endpoints[Profile.Custom], new Profile { Kind = Profile.Custom }.Template));
 
         var library = new Preferences();
         library.Use(one);

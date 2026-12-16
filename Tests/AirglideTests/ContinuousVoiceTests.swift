@@ -414,7 +414,10 @@ final class ContinuousVoiceTests: XCTestCase {
 
         // First transient error retries automatically and recovers.
         backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 203))
-        try await Task.sleep(for: .milliseconds(60))
+        let recovery = ContinuousClock.now + .seconds(2)
+        while backend.recognitionStarts < 2 && ContinuousClock.now < recovery {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertEqual(backend.recognitionStarts, 2)
         XCTAssertTrue(states.contains(.recovering(attempt: 1)))
         XCTAssertEqual(errors, [])
@@ -430,11 +433,16 @@ final class ContinuousVoiceTests: XCTestCase {
             onError: { errors.append($0) }
         )
         for _ in 0..<3 {
+            // Wait for each retry to start, however busy the machine is.
+            let starts = backend.recognitionStarts
             backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 1101))
-            try await Task.sleep(for: .milliseconds(45))
+            let deadline = ContinuousClock.now + .seconds(2)
+            while backend.recognitionStarts == starts && errors.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
         }
         XCTAssertEqual(errors.count, 1)
-        XCTAssertTrue(errors[0].contains("repeated errors"))
+        XCTAssertTrue(errors.first?.contains("repeated errors") == true)
     }
 
     @MainActor

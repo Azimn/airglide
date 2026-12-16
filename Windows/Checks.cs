@@ -1,5 +1,15 @@
 #if DEBUG
+using System.Reflection;
+
 namespace Airglide;
+
+/// Marks a static method with no parameters as one of the built-in checks. Features keep
+/// their checks beside their code and report each result through Checks.Check.
+[AttributeUsage(AttributeTargets.Method)]
+sealed class CheckAttribute : Attribute
+{
+    public int Order { get; init; }
+}
 
 static class Checks
 {
@@ -129,6 +139,27 @@ static class Checks
                 Check(result.Length>0,words+" → "+result);
             }
         }
+        await RunMarked();
+    }
+
+    // Runs every [Check] method in the app on the interface thread, in a stable order.
+    static async Task RunMarked()
+    {
+        var marked = typeof(Checks).Assembly.GetTypes()
+            .SelectMany(type=>type.GetMethods(BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly))
+            .Select(method=>(method,check:method.GetCustomAttribute<CheckAttribute>()))
+            .Where(item=>item.check!=null && item.method.GetParameters().Length==0)
+            .OrderBy(item=>item.check!.Order)
+            .ThenBy(item=>item.method.DeclaringType!.FullName,StringComparer.Ordinal)
+            .ThenBy(item=>item.method.Name,StringComparer.Ordinal).ToList();
+        foreach (var (method,_) in marked)
+        {
+            string name=method.DeclaringType!.Name+"."+method.Name;
+            try { if (method.Invoke(null,null) is Task task) await task; }
+            catch (TargetInvocationException e) when (e.InnerException!=null) { throw new Exception(name+" · "+e.InnerException.Message,e.InnerException); }
+            catch (Exception e) when (e is not TargetInvocationException) { throw new Exception(name+" · "+e.Message,e); }
+        }
+        File.AppendAllText(path,$"Ran {marked.Count} marked checks.\n");
     }
 
     static async Task CheckControls()

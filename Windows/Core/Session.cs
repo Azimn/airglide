@@ -1,39 +1,42 @@
 namespace Airglide;
 
-/// One assistant's request and reply as the session reads and writes them.
-interface ISessionWorker
+sealed class VoiceMeter
 {
-    string Prompt { get; set; }
-    string Status { get; set; }
-    string Reply { get; set; }
-    ReplyStyle Style { get; set; }
-    List<string> History { get; }
-    CancellationTokenSource? Job { get; set; }
-    bool Busy { get; }
-    /// A new assistant that starts from this one's conversation.
-    ISessionWorker Fork();
-    /// Closes whatever this assistant opened on another display.
-    void CloseSide();
+    double level;
+    public event Action? Changed;
+    public double Level
+    {
+        get => level;
+        set { level = value; Changed?.Invoke(); }
+    }
 }
 
-/// A piece of desktop work chosen for a request. It reports what it is doing through
-/// the first argument and stops at the next safe boundary when the token is cancelled.
-delegate Task<Result> SessionWork(Action<string> progress, CancellationToken token);
+/// A piece of desktop work chosen for a request. It runs for one worker, reports what it
+/// is doing through the worker's progress and stops at the next safe boundary when cancelled.
+delegate Task<Result> SessionWork(Worker worker, CancellationToken token);
 
-/// The desktop as one assistant uses it. Each member that takes a request returns
-/// nothing when the request is not of that kind, so the session keeps the order.
+/// The desktop as the session uses it. Each member that takes a request returns nothing
+/// when the request is not of that kind, so the session keeps the order of decisions.
 interface ISessionDesktop
 {
-    /// Removes the pointer, highlight or note this assistant is showing.
-    void Clear();
-    /// Draws guidance without sending input.
-    void Show(Step step);
-    SessionWork? OnSide(ISessionWorker worker, string prompt, string lastReply, Profile? profile);
-    SessionWork? OpenApp(string prompt);
+    /// The display the assistants are on, in pixels.
+    CGSize Size { get; }
+    /// The name of the app in front, for rules that apply to one app.
+    string? ActiveApp { get; }
+    /// True when the app was started to edit one movie.
+    bool MovieMode { get; }
+    /// The request without its placement when it names the other display.
+    string? Placement(string goal);
+    /// Fails with a message for the person when no other display can be used.
+    void ResolveSecondary();
+    SessionWork OnSide(string prompt, Reply? last, Profile? profile);
+    SessionWork? Direct(string prompt, out bool calculation);
     SessionWork? Named(string prompt, Profile? profile);
-    SessionWork? Edit(string words);
-    SessionWork? Direct(ISessionWorker worker, string prompt);
-    SessionWork Run(ISessionWorker worker, Profile profile, string prompt, string history, string reply, ReplyStyle style);
+    SessionWork? OpenApp(string prompt);
+    SessionWork? Edit(string prompt);
+    SessionWork Run(Profile profile, string prompt, Reply? last);
+    /// Returns false when the front window was already in that state.
+    bool SetFullScreen(bool enabled);
 }
 
 /// Listening and spoken replies.
@@ -48,320 +51,688 @@ interface ISessionSpeech
     Task Listen(Func<bool> muted, Action<double> level, Action<string> heard, CancellationToken token);
 }
 
-/// The bar that draws one assistant.
-interface ISessionView
-{
-    ISessionDesktop Desktop { get; }
-    ISessionWorker NewWorker();
-    /// Opens another bar for an assistant forked from this one.
-    ISessionView Spawn(Session.Assistant assistant);
-    void ClearDraft();
-    void Fold();
-    void Write(string words, ReplyStyle? style = null);
-    void Level(double level);
-    void Refresh();
-    void Close();
-    void OpenVoice();
-}
-
-/// Owns the request pipeline and everything the assistants share: the team, the
-/// models, listening and spoken replies. The bar windows only draw it.
+/// Owns the request pipeline and everything the assistants share: the team, the status,
+/// listening, the pending review, the models, the rules and the one input lane. The bar
+/// windows only draw it.
 sealed class Session
 {
-    /// One assistant: its conversation, its model and the bar that shows it.
-    public sealed class Assistant
+    WorkerCoordinator team = new();
+    Worker Standby => team.Standby;
+    public Worker Current => team.Current;
+    public IReadOnlyList<Worker> Assistants => team.Assistants;
+    public string Draft
     {
-        internal Assistant(ISessionWorker worker, Profile? profile) { Worker = worker; Profile = profile; }
-        public ISessionView View { get; internal set; } = null!;
-        public ISessionWorker Worker { get; internal set; }
-        public Profile? Profile { get; internal set; }
-        public string Notice { get; set; } = "";
-        /// The request being carried out, so a caller can wait for its result.
-        public Task Task { get; internal set; } = Task.CompletedTask;
-        internal CancellationTokenSource? Mic, Narration;
-        public bool Listening => Mic != null;
+        get => Current.Draft;
+        set => Current.Draft = value;
     }
-
-    readonly List<Assistant> team = new();
+    public Reply? Reply => Selected?.Result;
+    string status = "";
+    public string Status
+    {
+        get => status;
+        set { status = value; Publish(); }
+    }
+    public IReadOnlyList<Worker> Workers => team.Workers;
+    public Worker? Selected => team.Selected;
+    public Worker? PendingWorker { get; private set; }
+    readonly WorkLane inputLane = new();
+    public WorkLane InputLane => inputLane;
+    public bool Running => team.Workers.Any(worker => worker.Running);
+    public bool Listening { get; private set; }
+    public bool Compact { get; private set; } = true;
+    public VoiceMeter Meter { get; } = new();
+    public Step? Pending { get; private set; }
+    public SpeechSettings Output => Models.Voice;
+    public bool Speaking => speech.Playing;
+    public Action OpenVoice = () => { };
+    public Preferences Models { get; }
+    Profile? launchSettings;
+    public Profile? LaunchSettings
+    {
+        get => launchSettings;
+        set { launchSettings = value; Publish(); }
+    }
+    /// The model in use, or nothing for local commands only.
+    public Profile? Settings => LaunchSettings ?? Models.Active;
+    public string ModelTitle => Settings?.Title ?? Profile.Offline.Title;
+    public Action OpenSettings = () => { };
+    public Action FocusBar = () => { };
+    public Action ReleaseBar = () => { };
+    public Action UpdatePanels = () => { };
+    public ISessionDesktop Desktop { get; }
     readonly ISessionSpeech speech;
-    readonly Profile? launch;
-    /// Waits between the steps of the preview. Tests replace it so they never sleep.
+    public RuleStore RuleStore { get; }
+    public IReadOnlyList<Rule> Rules { get; private set; }
+    public Action OpenRules = () => { };
+    readonly Dictionary<Guid, Rule> sourceRules = new();
+    DateTimeOffset nextAppTrigger = DateTimeOffset.MinValue;
+    CancellationTokenSource? mic, narration;
+    bool humanControl;
+    TaskCompletionSource<bool>? review;
+
+    /// Raised after anything the bars show has changed.
+    public event Action? Changed;
+    /// The time, and the wait between the steps of the preview. Tests replace them.
+    public Func<DateTimeOffset> Now = () => DateTimeOffset.Now;
     public Func<int, CancellationToken, Task> Sleep = Task.Delay;
 
-    public Session(Preferences models, ISessionSpeech speech, Profile? launch = null)
+    public Session(ISessionDesktop desktop, ISessionSpeech speech, Preferences? models = null, UserDefaults? ruleDefaults = null)
     {
-        Models = models;
+        Desktop = desktop;
         this.speech = speech;
-        this.launch = launch;
+        Models = models ?? Preferences.Load();
+        RuleStore = new RuleStore(ruleDefaults ?? UserDefaults.Standard);
+        Rules = RuleStore.Rules.ToList();
     }
 
-    public Preferences Models { get; }
-    public ISessionSpeech Speech => speech;
-    public IReadOnlyList<Assistant> Assistants => team;
-    public Assistant Primary => team[0];
-    public bool Running => team.Any(a => a.Worker.Busy);
-    public bool Listening => team.Any(a => a.Listening);
-    /// True while the whole session is being cleared, so views wait to rearrange.
-    public bool Resetting { get; private set; }
+    void Publish() => Changed?.Invoke();
 
-    /// Adds the first assistant for the bar that owns the session.
-    public Assistant Attach(ISessionView view)
+    public void SaveRule(Rule rule)
     {
-        var assistant = new Assistant(view.NewWorker(), launch ?? Models.Active) { View = view };
-        team.Add(assistant);
-        return assistant;
+        var saved = RuleStore.Save(rule);
+        RefreshRules("Saved · " + saved.Summary);
     }
 
-    Assistant Fork(Assistant source)
+    public void RemoveRule(Rule rule)
     {
-        var assistant = new Assistant(source.Worker.Fork(), source.Profile);
-        team.Add(assistant);
-        assistant.View = source.View.Spawn(assistant);
-        return assistant;
+        RuleStore.Remove(rule.Id);
+        RefreshRules("Removed · " + rule.Summary);
     }
 
-    /// Forgets an assistant whose bar has closed.
-    public void Remove(Assistant assistant)
+    void RefreshRules(string message)
     {
-        team.Remove(assistant);
-        Reset(assistant);
+        Rules = RuleStore.Rules.ToList();
+        foreach (var worker in Workers.Where(worker => worker.Running).ToArray())
+            if (sourceRules.TryGetValue(worker.Id, out var source) && !Rules.Contains(source)) CancelTask(worker);
+        Status = message;
     }
 
-    public static (bool parallel, string text) Assignment(string request)
+    void ChangeRule(RuleDirective directive)
     {
-        var clean = Regex.Replace(request, @"(?i)^(?:(?:hey|okay|ok|and)[,.\s]+)*(?:while (?:you(?:['’]re| are) (?:doing|working on)|you do|you work on) (?:that|this)|in parallel|meanwhile|also|at the same time|another task|new task|/parallel)\b[,.\s:–—-]*(?:(?:can|could|would) (?:you|u) (?:also )?)?", "");
-        return clean.Length != 0 && clean != request ? (true, Regex.Replace(clean, @"(?i)[, ]+too[?!.]*$", "")) : (false, request);
-    }
-
-    public void Submit(Assistant assistant, string input, bool spoken = false)
-    {
-        var (parallel, prompt) = Assignment(input.Trim());
-        if (prompt.Length == 0) return;
-        if (!spoken)
+        static string Names(IReadOnlyList<Rule> items) => string.Join(", ", items.Select(item => item.Summary));
+        switch (RuleStore.Apply(directive))
         {
-            assistant.View.ClearDraft();
-            assistant.View.Fold();
-        }
-        assistant.Notice = "";
-        string words = Regex.Replace(prompt.ToLowerInvariant(), @"[,!?]", "").Trim(' ', '.');
-        if (spoken && words is "stop" or "stop listening" or "disconnect") { StopVoice(assistant); return; }
-        if (parallel || assistant.Worker.Busy)
-        {
-            RunRequest(Fork(assistant), prompt, words, spoken, parallel);
-            return;
-        }
-        if (assistant.Worker is { Reply.Length: > 0 } current)
-        {
-            if (Regex.IsMatch(words, @"^(?:(?:okay|ok|nice|um|please)[. ]+)*(get rid of that|dismiss( it| that)?|clear( it| that)?|remove (it|that))$"))
-            {
-                current.Reply = "";
-                assistant.View.Write("");
-                SilenceReply(assistant);
-                assistant.View.Desktop.Clear();
-                assistant.View.Refresh();
-                return;
-            }
-            if (ReplyStyle.Edit(words) is ReplyStyle edit)
-            {
-                current.Style = current.Style.Apply(edit);
-                assistant.View.Write(current.Reply, current.Style);
-                assistant.View.Refresh();
-                return;
-            }
-        }
-        RunRequest(assistant, prompt, words, spoken, parallel);
-    }
-
-    void RunRequest(Assistant assistant, string prompt, string words, bool spoken, bool parallel) =>
-        assistant.Task = Perform(assistant, prompt, words, spoken, parallel);
-
-    async Task Perform(Assistant assistant, string prompt, string words, bool spoken, bool parallel)
-    {
-        SilenceReply(assistant);
-        var view = assistant.View;
-        var desktop = view.Desktop;
-        desktop.Clear();
-        var worker = assistant.Worker;
-        var profile = assistant.Profile;
-        string lastReply = worker.Reply;
-        var lastStyle = worker.Style;
-        var run = worker.Job = new();
-        var token = run.Token;
-        worker.Prompt = prompt;
-        worker.Reply = "";
-        worker.Status = "Working";
-        view.Write("");
-        view.Refresh();
-        void Progress(string status) { worker.Status = status; view.Refresh(); }
-        try
-        {
-            Result result;
-            var edit = desktop.Edit(words);
-            if (desktop.OnSide(worker, prompt, lastReply, profile) is { } side)
-                result = await side(Progress, token);
-            else if (words is "can you hear me" or "hey airglide can you hear me" || parallel && words == "hear me")
-                result = new(spoken ? "Yes, I can hear you" : "I can read your message");
-            else if (words == "/demo")
-            {
-                await Sleep(550, token);
-                desktop.Show(new("highlight", "Start menu", .005, .948, .052, .05));
-                await Sleep(3200, token);
-                result = new("Ready when you are");
-            }
-            else if ((profile == null || profile.Kind == Profile.Tools) && desktop.OpenApp(prompt) is { } open)
-                result = await open(Progress, token);
-            else if (desktop.Named(prompt, profile) is { } named)
-                result = await named(Progress, token);
-            else if (edit != null)
-                result = await edit(Progress, token);
-            else if (desktop.Direct(worker, prompt) is { } direct)
-                result = await direct(Progress, token);
-            else if (profile == null)
-                result = new("Choose a model, or try “calculate 84 × 36”.");
-            else
-            {
-                string history = string.Join("\n", worker.History.TakeLast(3));
-                result = await desktop.Run(worker, profile, prompt, history, lastReply, lastStyle)(Progress, token);
-            }
-            token.ThrowIfCancellationRequested();
-            Finish(assistant, worker, prompt, result);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception e) { if (!token.IsCancellationRequested) worker.Status = e.Message; }
-        finally
-        {
-            if (assistant.Worker == worker && worker.Job == run) { worker.Job = null; view.Refresh(); }
-            run.Dispose();
+            case RuleDirectiveResult.Saved saved: RefreshRules("Saved · " + saved.Rule.Summary); break;
+            case RuleDirectiveResult.Replaced replaced: RefreshRules("Saved · " + replaced.Rule.Summary); break;
+            case RuleDirectiveResult.SavedSpeechMarker: RefreshRules("Speech marker saved"); break;
+            case RuleDirectiveResult.RepositionedMarker: RefreshRules("Speech marker moved"); break;
+            case RuleDirectiveResult.Paused paused: RefreshRules("Paused · " + Names(paused.Rules)); break;
+            case RuleDirectiveResult.Resumed resumed: RefreshRules("Resumed · " + Names(resumed.Rules)); break;
+            case RuleDirectiveResult.Deleted deleted: RefreshRules("Removed · " + Names(deleted.Rules)); break;
+            case RuleDirectiveResult.StoppedMarkers: RefreshRules("Speech markers stopped"); break;
+            case RuleDirectiveResult.ClearedSessionRules: RefreshRules("Session rules cleared"); break;
+            case RuleDirectiveResult.MemoryUpdated memory: Status = memory.Message; break;
+            default: OpenRules(); break;
         }
     }
 
-    void Finish(Assistant assistant, ISessionWorker worker, string prompt, Result result)
+    public void ActivatedApp(string name, string? bundle)
     {
-        worker.Reply = result.Message;
-        worker.Style = new ReplyStyle().Apply(result.Style ?? new());
-        worker.Status = "";
-        worker.History.Add(prompt + "\n" + worker.Reply);
-        if (worker.History.Count > 3) worker.History.RemoveAt(0);
-        assistant.View.Write(worker.Reply, worker.Style);
-        if (Models.Voice.Enabled && worker.Reply != "")
+        // An app launched by an automation shouldn't start a chain of switches.
+        if (!Compact || Running || Pending != null || Now() < nextAppTrigger) return;
+        if (Trigger(new RuleTrigger.Application(name), true)) return;
+        if (bundle != null) Trigger(new RuleTrigger.Application(bundle), true);
+    }
+
+    bool Trigger(RuleTrigger trigger, bool spoken)
+    {
+        var matches = RuleStore.FireSimultaneousTriggers(trigger, Desktop.ActiveApp, rule =>
         {
-            assistant.Narration = new();
-            speech.Queue(worker.Reply, Models.Voice, assistant.Narration.Token);
-        }
+            if (trigger is RuleTrigger.Application) nextAppTrigger = Now() + TimeSpan.FromSeconds(1);
+            if (NativeRuleAction.From(rule.Task) is { } action) PerformRuleAction(action);
+            else RunRequest(rule.Task, spoken, rule);
+        });
+        return matches.Count != 0;
     }
 
-    void SilenceReply(Assistant assistant)
+    void PerformRuleAction(NativeRuleAction action)
     {
-        assistant.Narration?.Cancel();
-        assistant.Narration = null;
-    }
-
-    /// Starts listening through this assistant, or stops if it already is.
-    public async void ToggleMic(Assistant assistant)
-    {
-        if (assistant.Mic != null) { StopVoice(assistant); return; }
-        foreach (var other in team)
-            if (other.Mic != null) StopVoice(other);
-        speech.Stop();
-        var run = assistant.Mic = new();
-        assistant.Notice = "";
-        assistant.View.Fold();
-        assistant.View.Refresh();
-        try
-        {
-            await speech.Listen(() => speech.Playing, assistant.View.Level,
-                words => Submit(assistant, words, true), run.Token);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception e) { if (assistant.Mic == run) assistant.Notice = e.Message; }
-        finally { if (assistant.Mic == run) StopVoice(assistant); }
-    }
-
-    public void StopVoice(Assistant assistant)
-    {
-        assistant.Mic?.Cancel();
-        assistant.Mic = null;
-        assistant.View.Level(0);
-        assistant.View.Refresh();
-    }
-
-    /// Stops what this assistant is doing. When it is idle, stops listening, and when it
-    /// is not listening either, dismisses its reply or closes its bar.
-    public void StopSelected(Assistant assistant)
-    {
-        var worker = assistant.Worker;
-        if (worker.Busy)
-        {
-            worker.Job!.Cancel();
-            worker.Job = null;
-            worker.Status = "Stopped";
-            assistant.View.Desktop.Clear();
-        }
-        else if (assistant.Mic != null) StopVoice(assistant);
-        else if (assistant != Primary) { assistant.View.Close(); return; }
+        if (action == NativeRuleAction.Stop) StopVoice();
+        else if (action == NativeRuleAction.Dismiss) DismissReply(Current);
         else
         {
-            assistant.Notice = worker.Status = worker.Reply = worker.Prompt = "";
-            SilenceReply(assistant);
-            assistant.View.Write("");
-            assistant.View.Desktop.Clear();
+            if (inputLane.Occupied || humanControl) { Status = "Desktop busy · try again"; return; }
+            try
+            {
+                bool enter = action == NativeRuleAction.Enter;
+                if (Desktop.SetFullScreen(enter))
+                {
+                    inputLane.DidChangeDesktop();
+                    Status = "";
+                }
+                else Status = enter ? "Already in full screen" : "Already windowed";
+            }
+            catch (Exception e) { Status = e.Message; }
         }
-        assistant.View.Refresh();
     }
 
-    /// Clears one assistant: its job, reply, draft and conversation.
-    public void Reset(Assistant assistant)
+    public void SwitchModel(Profile? profile)
     {
-        SilenceReply(assistant);
-        assistant.Worker.Job?.Cancel();
-        assistant.Worker.CloseSide();
-        assistant.Worker = assistant.View.NewWorker();
-        assistant.Notice = "";
-        assistant.View.ClearDraft();
-        assistant.View.Desktop.Clear();
-        assistant.View.Write("");
-        StopVoice(assistant);
-    }
-
-    /// Stops everything and returns to one idle assistant.
-    public void Stop()
-    {
-        Resetting = true;
         try
         {
-            foreach (var clone in team.Skip(1).ToArray()) clone.View.Close();
-            speech.Stop();
-            Reset(Primary);
+            Models.Select(profile ?? Profile.Offline);
+            ApplyModels();
         }
-        finally { Resetting = false; }
+        catch (Exception e) { Status = e.Message; }
+    }
+
+    /// Starts over with the models as they were just saved, keeping what was being typed.
+    public void ApplyModels()
+    {
+        string input = Draft;
+        ResetContext();
+        Draft = input;
+        LaunchSettings = null;
+    }
+
+    public bool Active => Running || Listening || Speaking;
+
+    public void Expand()
+    {
+        Compact = false;
+        FocusBar();
+        Publish();
+    }
+
+    public void Fold()
+    {
+        Compact = true;
+        ReleaseBar();
+        Publish();
+    }
+
+    public void Stop()
+    {
+        StopVoice();
+        SilenceReply();
+        team.StopAll(inputLane: inputLane);
+        team = new WorkerCoordinator();
+        sourceRules.Clear();
+        UpdatePanels();
+        ResolveApproval(false);
+        Draft = "";
+        Status = "";
+        Fold();
+    }
+
+    public void Approve() => ResolveApproval(true);
+
+    public void DenyReview()
+    {
+        if (PendingWorker is { } worker) CancelTask(worker);
+    }
+
+    // All requests hold the input lane until the decision.
+    async Task Confirm(Step step, Worker worker, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (humanControl) throw new UserIssue("You have control. Say “go ahead and take control” to resume.");
+        worker.SetStatus(WorkerStatus.WaitingForApproval, "Needs approval");
+        var decision = review = new TaskCompletionSource<bool>();
+        PendingWorker = worker;
+        Pending = step;
+        Publish();
+        bool approved;
+        try { approved = await decision.Task.WaitAsync(token); }
+        finally
+        {
+            if (review == decision)
+            {
+                review = null;
+                PendingWorker = null;
+                Pending = null;
+                Publish();
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        if (!approved) throw new UserIssue("Review dismissed.");
+        worker.SetStatus(WorkerStatus.Running, "Approved once");
+        humanControl = false;
+    }
+
+    void ResolveApproval(bool accepted)
+    {
+        var decision = review;
+        review = null;
+        Pending = null;
+        PendingWorker = null;
+        decision?.TrySetResult(accepted);
+        Publish();
+    }
+
+    /// Starts listening, or stops if it already is.
+    public async void ToggleMic()
+    {
+        if (Listening) { StopVoice(); return; }
+        SilenceReply();
+        status = "";
+        Listening = true;
+        var run = mic = new CancellationTokenSource();
+        Fold();
+        try { await speech.Listen(() => speech.Playing, UpdateLevel, VoiceCommand, run.Token); }
+        catch (OperationCanceledException) { }
+        catch (Exception e) { if (mic == run) VoiceError(e.Message); }
+        finally { if (mic == run) StopVoice(); }
+    }
+
+    void UpdateLevel(double input)
+    {
+        double level = Meter.Level;
+        double next = level + (input - level) * (input > level ? 0.48 : 0.16);
+        if (Math.Abs(next - level) > 0.002) Meter.Level = next;
+    }
+
+    void VoiceCommand(string words)
+    {
+        string normalized = TrimPunctuation(words.ToLowerInvariant(), false);
+        if (normalized is "stop listening" or "停止监听" or "停止聆听") { StopVoice(); return; }
+        if (normalized is "stop" or "disconnect" or "停止" or "取消") { Stop(); return; }
+        Submit(words, true);
+    }
+
+    void VoiceError(string message)
+    {
+        StopVoice();
+        Status = message;
+    }
+
+    public void StopVoice()
+    {
+        mic?.Cancel();
+        mic = null;
+        if (Listening) status = "";
+        Listening = false;
+        Meter.Level = 0;
+        Publish();
+    }
+
+    static string TrimPunctuation(string text, bool whitespace)
+    {
+        bool Cut(char c) => char.IsPunctuation(c) || whitespace && char.IsWhiteSpace(c);
+        int start = 0, end = text.Length;
+        while (start < end && Cut(text[start])) start++;
+        while (end > start && Cut(text[end - 1])) end--;
+        return text[start..end];
+    }
+
+    public void Submit(string input, bool spoken = false)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return;
+        if (!spoken)
+        {
+            Draft = "";
+            Fold();
+        }
+        Status = "";
+        if (HandleSessionCommand(input)) return;
+        if (RuleDirective.Parse(input) is { } command)
+        {
+            ChangeRule(command);
+            return;
+        }
+        if (spoken && RuleStore.Markers.Rules.Count != 0)
+        {
+            var hits = RuleStore.Markers.Evaluate(new SpeechUtterance(input, "me", true));
+            if (hits.Count != 0)
+            {
+                Status = string.Join(" · ", hits.Select(hit => hit.BadgeText));
+                return;
+            }
+        }
+        if (Rules.Count != 0 && Trigger(new RuleTrigger.Phrase(input), spoken)) return;
+        RunRequest(input, spoken);
+    }
+
+    bool HandleSessionCommand(string input)
+    {
+        string text = TrimPunctuation(input.ToLowerInvariant(), true);
+        if (text is "read that aloud" or "read it aloud" or "read last reply")
+        {
+            if (Reply is not { } reply) { Status = "Choose a reply first."; return true; }
+            if (speech.Ready) Speak(reply.Text);
+            else OpenVoice();
+            return true;
+        }
+        if (TaskListQuery.Parse(input) is { } query)
+        {
+            var snapshot = team.Snapshot();
+            if (query == TaskListQuery.FullHistory && snapshot.Historical.Count != 0)
+            {
+                RunRequest("In parallel, task history", false, history: snapshot);
+                return true;
+            }
+            var report = team.SpawnWorker(select: false);
+            report.Title = "Tasks";
+            report.LocalOnlyReply = true;
+            report.Result = new Reply(snapshot.FormattedReport(query == TaskListQuery.FullHistory));
+            UpdatePanels();
+            Select(report);
+            return true;
+        }
+        if (text is "stop" or "disconnect" or "emergency stop") { Stop(); return true; }
+        if (text == "go ahead and take control")
+        {
+            humanControl = false;
+            Status = "Ready for your next request";
+            return true;
+        }
+        int index = Array.FindIndex(new[] { "first", "second", "third", "fourth" }, ordinal =>
+            text == "stop the " + ordinal || text == "stop the " + ordinal + " task" || text == "cancel the " + ordinal + " task");
+        if (index >= 0)
+        {
+            if (index >= Workers.Count) { Status = "No such task."; return true; }
+            CancelTask(Workers[index]);
+            return true;
+        }
+        var interruption = Interruption.Parse(input);
+        switch (interruption)
+        {
+            case null: return false;
+            case Interruption.EndVoice:
+                StopVoice();
+                SilenceReply();
+                break;
+            case Interruption.EmergencyStop: Stop(); break;
+            case Interruption.Pause or Interruption.HandBack or Interruption.StopAll:
+                if (interruption is Interruption.HandBack) humanControl = true;
+                SilenceReply();
+                foreach (var worker in Workers.Where(worker => worker.Running).ToArray()) CancelTask(worker);
+                Status = "Stopped desktop work. Send a new request to continue.";
+                break;
+            case Interruption.StopTask stop:
+                if (stop.Target is { } target)
+                {
+                    var matches = Workers.Where(worker => worker.Running &&
+                        worker.Title.Contains(target, StringComparison.CurrentCultureIgnoreCase)).ToList();
+                    if (matches.Count != 1)
+                    {
+                        Status = "Select the task you want to stop.";
+                        return true;
+                    }
+                    CancelTask(matches[0]);
+                }
+                else if (Selected is { } selected) CancelTask(selected);
+                break;
+            case Interruption.ContextCheck:
+                var previous = Current.Previous;
+                Status = previous.Count >= 2 ? "Last request · " + previous[^2]
+                    : "I don’t have a prior turn here. Please restate the task.";
+                break;
+        }
+        return true;
+    }
+
+    /// Stops one task at its next safe boundary and leaves the others alone.
+    public void CancelTask(Worker worker)
+    {
+        if (PendingWorker == worker) ResolveApproval(false);
+        if (Selected == worker) SilenceReply();
+        team.CancelWorker(worker.Id, "Stopped by user", inputLane);
+        worker.Progress = "Stopped";
+        Publish();
+    }
+
+    static readonly Regex correction = new(@"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*");
+
+    void RunRequest(string input, bool spoken, Rule? sourceRule = null, TaskOverviewSnapshot? history = null)
+    {
+        var request = new Assignment(input);
+        string goal = request.Prompt;
+        if (!request.Parallel && Selected is { Running: true } interrupted && correction.Match(goal) is { Success: true } prefix)
+        {
+            string previousGoal = interrupted.Title;
+            CancelTask(interrupted);
+            interrupted.Previous.Add("Interrupted request: " + Prefix(previousGoal));
+            goal = goal[prefix.Length..];
+        }
+        string? placed = Desktop.Placement(goal);
+        bool secondary = placed != null;
+        string prompt = placed ?? goal;
+        if (prompt.Length == 0)
+        {
+            if (secondary) Status = "What should I open on the other screen?";
+            return;
+        }
+        if (!Running) SilenceReply();
+        Status = "";
+        bool preview = prompt.ToLowerInvariant() == "/demo";
+
+        if (!secondary && !request.Parallel && Reply is { } shown && LocalEdit(prompt) is { } edited)
+        {
+            if (edited.dismiss) DismissReply(Current);
+            else
+            {
+                Current.ClearCursor();
+                Current.Result = shown with { Style = shown.Style.Apply(edited.style!) };
+            }
+            return;
+        }
+        string check = TrimPunctuation(prompt.ToLowerInvariant(), false);
+        bool hearingCheck = check is "can you hear me" or "hey airglide, can you hear me" or "hey airglide can you hear me"
+            || request.Parallel && check == "hear me";
+        if (secondary)
+        {
+            try { Desktop.ResolveSecondary(); }
+            catch (Exception e)
+            {
+                Status = e.Message;
+                return;
+            }
+        }
+        var config = Settings;
+        bool calculation = false;
+        var direct = preview ? null : Desktop.Direct(prompt, out calculation);
+        bool local = config == null || config.Kind == Profile.Tools;
+        // A named local press needs no screenshot. A guide-only profile must still
+        // review the exact control before any input.
+        var click = secondary || preview ? null : Desktop.Named(prompt, config);
+        ConversationTool? tool = history != null ? new ConversationTool.History(history) : null;
+        // An explicit app name is a local request. It needs neither a screenshot
+        // nor a model's permission to synthesize keyboard input.
+        var target = !secondary && !preview && tool == null && direct == null && click == null ? Desktop.OpenApp(prompt) : null;
+        var movie = tool == null && !secondary && !preview && !hearingCheck && target == null && direct == null && click == null
+            ? Desktop.Edit(prompt) : null;
+        bool movieMode = movie != null || local && Desktop.MovieMode && tool == null && !secondary && !preview &&
+            !hearingCheck && target == null && direct == null && click == null;
+        if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null ||
+            direct != null || target != null || click != null))
+        {
+            Status = "Choose a model in Settings to continue.";
+            if (!spoken)
+            {
+                Draft = prompt;
+                OpenSettings();
+            }
+            return;
+        }
+
+        if (movieMode && !request.Parallel && Selected is { Editing: true, Running: true } editor)
+        {
+            editor.FollowUps.Add(prompt);
+            return;
+        }
+
+        Worker worker;
+        if (!request.Parallel && Selected is { Running: false } idle) worker = idle;
+        else
+        {
+            worker = team.SpawnWorker(request.Parallel ? null : Selected, select: false);
+            UpdatePanels();
+        }
+        var last = worker.LocalOnlyReply ? null : worker.Result ?? (secondary && !Current.LocalOnlyReply ? Reply : null);
+        worker.LocalOnlyReply = false;
+        if (secondary && !Compact) Fold();
+        if (!Compact && worker != Selected) Fold();
+        team.Select(worker);
+        worker.ClearCursor();
+        ulong generation = worker.BeginTask(prompt);
+        if (sourceRule != null) sourceRules[worker.Id] = sourceRule;
+        else sourceRules.Remove(worker.Id);
+        worker.Editing = movieMode;
+        if (hearingCheck && !secondary)
+        {
+            Finish(worker, new(spoken ? "Yes, I can hear you" : "I can read your message"), null);
+            return;
+        }
+
+        var begin = new TaskCompletionSource();
+        worker.Task = WorkerTask.Run(async token =>
+        {
+            await begin.Task;
+            try
+            {
+                Result step;
+                if (secondary)
+                {
+                    worker.Progress = "Working on other screen";
+                    step = await Desktop.OnSide(prompt, last, config)(worker, token);
+                }
+                else if (preview) step = await Preview(worker, token);
+                else if (tool != null) step = await PerformTool(tool, worker, token);
+                else if (click != null) step = await click(worker, token);
+                else if (target != null) step = await target(worker, token);
+                else if (!local && calculation && direct != null) step = await direct(worker, token);
+                else if (local) step = await RunTool(worker, config, last, token);
+                else if (direct != null) step = await direct(worker, token);
+                else step = await Desktop.Run(config!, worker.Title, last)(worker, token);
+                token.ThrowIfCancellationRequested();
+                if (!worker.IsCurrent(generation)) return;
+                if (tool is ConversationTool.History)
+                {
+                    // Keep private history out of model context and synthesized speech.
+                    worker.LocalOnlyReply = true;
+                    worker.Complete(new Reply(step.Message) { Style = new ReplyStyle().Apply(step.Style ?? new()) }, generation, "");
+                    Publish();
+                }
+                else Finish(worker, step, last);
+            }
+            catch (Exception e)
+            {
+                if (token.IsCancellationRequested || !worker.Fail(e.Message, generation)) return;
+                if (Selected == worker)
+                {
+                    Status = e.Message;
+                    if (worker.Draft.Length == 0) worker.Draft = prompt;
+                }
+                Publish();
+            }
+        });
+        begin.SetResult();
+    }
+
+    static string Prefix(string text) => text.Length > 800 ? text[..800] : text;
+
+    // The local wording that restyles or dismisses the reply on screen.
+    static (bool dismiss, ReplyStyle? style)? LocalEdit(string prompt)
+    {
+        string words = Regex.Replace(prompt.ToLowerInvariant(), @"[,!?]", "").Trim(' ', '.');
+        if (Regex.IsMatch(words, @"^(?:(?:okay|ok|nice|um|please)[. ]+)*(get rid of that|dismiss( it| that)?|clear( it| that)?|remove (it|that))$"))
+            return (true, null);
+        return ReplyStyle.Edit(words) is { } style ? (false, style) : null;
+    }
+
+    async Task<Result> Preview(Worker worker, CancellationToken token)
+    {
+        await Sleep(550, token);
+        worker.Fly(new("highlight", "Start menu", .005, .948, .052, .05), Desktop.Size);
+        await Sleep(3200, token);
+        return new("Ready when you are");
+    }
+
+    Task<Result> PerformTool(ConversationTool tool, Worker worker, CancellationToken token) =>
+        inputLane.Run(worker.Id, async () =>
+        {
+            if (humanControl) throw new UserIssue("You have control.");
+            if (tool.Review is { } label)
+                await Confirm(new("done", label + " · " + worker.Title), worker, token);
+            return tool.Perform(worker.Title, worker);
+        }, token);
+
+    public void Select(Worker worker)
+    {
+        if (!Workers.Contains(worker) || Selected == worker) return;
+        if (!Compact) Fold();
+        team.Select(worker);
+        Status = worker.Error ?? "";
+    }
+
+    public void Remove(Worker worker)
+    {
+        if (Selected == worker)
+        {
+            Fold();
+            SilenceReply();
+            status = "";
+        }
+        if (PendingWorker == worker) ResolveApproval(false);
+        team.RemoveWorker(worker.Id, inputLane: inputLane);
+        sourceRules.Remove(worker.Id);
+        UpdatePanels();
+        Publish();
+    }
+
+    void Finish(Worker worker, Result step, Reply? last)
+    {
+        var answer = new Reply(step.Message.Length == 0 ? "Done" : step.Message)
+            { Style = new ReplyStyle().Apply(step.Style ?? new()) };
+        worker.Result = answer;
+        if (Selected == worker && Output.Enabled) Speak(answer.Text);
+        worker.Complete(worker.Result, worker.Generation, "");
+        worker.Previous = worker.Previous.Append(Prefix(worker.Title)).Append(Prefix(answer.Text)).TakeLast(6).ToList();
+        if (Selected == worker) status = "";
+        Publish();
+    }
+
+    void Speak(string text)
+    {
+        narration ??= new CancellationTokenSource();
+        speech.Queue(text, Output, narration.Token);
+    }
+
+    async Task<Result> RunTool(Worker worker, Profile? config, Reply? last, CancellationToken token)
+    {
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            string prompt = worker.Title;
+            Result message;
+            if (Desktop.Edit(prompt) is { } edit) message = await edit(worker, token);
+            else if (Desktop.Direct(prompt, out _) is { } native) message = await native(worker, token);
+            else if (config != null) message = await Desktop.Run(config, prompt, last)(worker, token);
+            else throw new UserIssue("Choose a model in Settings to continue.");
+            token.ThrowIfCancellationRequested();
+            if (worker.FollowUps.Count == 0) return message;
+            worker.Title = worker.FollowUps[0];
+            worker.FollowUps.RemoveAt(0);
+        }
+    }
+
+    public void DismissReply(Worker worker)
+    {
+        if (worker == Selected) SilenceReply();
+        worker.ClearCursor();
+        worker.Result = null;
+    }
+
+    public void ToggleOutput()
+    {
+        if (!speech.Ready) { OpenVoice(); return; }
+        try
+        {
+            Output.Enabled = !Output.Enabled;
+            if (!Output.Enabled) SilenceReply();
+            Models.Save();
+        }
+        catch (Exception e) { status = e.Message; }
+        Publish();
+    }
+
+    void SilenceReply()
+    {
+        narration?.Cancel();
+        narration = null;
+        speech.Stop();
     }
 
     public void ResetContext() => Stop();
-
-    public void SwitchModel(Assistant assistant, Profile profile)
-    {
-        if (assistant == Primary) Models.Select(profile);
-        Reset(assistant);
-        assistant.Profile = profile == Profile.Offline ? null : profile;
-    }
-
-    /// Starts over with the models as they were just saved.
-    public void ApplyModels()
-    {
-        Stop();
-        Primary.Profile = Models.Active;
-    }
-
-    public void ToggleOutput(Assistant assistant)
-    {
-        if (!speech.Ready) { assistant.View.OpenVoice(); return; }
-        try
-        {
-            Models.Voice.Enabled = !Models.Voice.Enabled;
-            if (!Models.Voice.Enabled) speech.Stop();
-            Models.Save();
-        }
-        catch (Exception e) { assistant.Notice = e.Message; }
-        foreach (var each in team) each.View.Refresh();
-    }
 }

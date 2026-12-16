@@ -165,7 +165,8 @@ final class VoiceEditing: XCTestCase {
                 try await Task.sleep(for: .milliseconds(5))
             }
             try await Task.sleep(for: .milliseconds(50))
-            XCTAssertEqual(session.workers.count, requests)
+            XCTAssertEqual(session.workers.count, requests,
+                           "status: \(session.status) turns: \(mic.turns) draft: \(session.draft) speaking: \(session.speaking)")
             XCTAssertTrue(session.listening)
             XCTAssertEqual(mic.stops, 0)
         }

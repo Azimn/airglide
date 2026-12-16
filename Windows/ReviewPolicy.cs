@@ -62,10 +62,15 @@ sealed class ReviewPanel : Border
         ControlFrame: control == null ? null
             : new CGRect(control.Bounds.X, control.Bounds.Y, control.Bounds.Width, control.Bounds.Height));
 
+    static PermissionsCoordinator? permissions;
+
     /// Describes the target of a step for the policy. A profile's Control setting allows desktop input.
+    /// Desktop Control is read live, and so is the automatic approval switch unless the step requires review.
     public static ReviewContext Context(Desktop.Target target, Desktop.Landmark? control, string prompt,
-        Profile? profile, bool automatic, bool draftOnly = false)
+        Profile? profile, bool required = false, bool draftOnly = false)
     {
+        permissions ??= new PermissionsCoordinator();
+        permissions.Refresh();
         string? app = AppName(target.Process);
         var title = new StringBuilder(256);
         GetWindowText(target.Window, title, title.Capacity);
@@ -76,8 +81,10 @@ sealed class ReviewPanel : Border
             BundleIdentifier: app,
             WindowTitle: title.Length == 0 ? null : title.ToString(),
             TargetFingerprint: Fingerprint(target, control),
-            AutomaticActionsEnabled: automatic,
+            AutomaticActionsEnabled: !required && AccessSetup.Automatic(),
             DraftOnly: draftOnly,
+            HasAccessibility: permissions.Snapshot.CanControlDesktop,
+            HasScreenRecording: permissions.Snapshot.CanCaptureScreen,
             AllowActionsSetting: profile?.Control == true);
     }
 
@@ -318,6 +325,22 @@ static class ReviewChecks
         return "";
     }
 
+    // Saves a picture of the panel beside the check report, at twice its size.
+    static void Save(FrameworkElement view, string name)
+    {
+        view.UpdateLayout();
+        int width = (int)Math.Ceiling(view.ActualWidth * 2), height = (int)Math.Ceiling(view.ActualHeight * 2);
+        if (width <= 0 || height <= 0) throw new Exception("The review has no size to draw.");
+        var picture = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 192, 192, PixelFormats.Pbgra32);
+        picture.Render(view);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(picture));
+        string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
+        Directory.CreateDirectory(folder);
+        using var file = File.Create(Path.Combine(folder, name));
+        png.Save(file);
+    }
+
     [Check]
     static async Task ApprovalIsForOneUseOnOneTarget()
     {
@@ -345,8 +368,13 @@ static class ReviewChecks
             Window live = mail;
             TargetFingerprint Now() => ReviewPanel.Fingerprint(Read(live), control);
             var profile = new Profile { Model = "vision", Control = true };
-            var context = ReviewPanel.Context(target, control, "Press Send", profile, automatic: true) with
-                { Recipient = "andrew@example.com" };
+            var context = ReviewPanel.Context(target, control, "Press Send", profile) with
+                { Recipient = "andrew@example.com", AutomaticActionsEnabled = true, HasAccessibility = true };
+            var live0 = ReviewPanel.Context(target, control, "Press Send", profile);
+            var required = ReviewPanel.Context(target, control, "Press Send", profile, required: true);
+            Checks.Check(live0.AutomaticActionsEnabled == AccessSetup.Automatic() && !required.AutomaticActionsEnabled &&
+                live0.HasAccessibility == new PermissionsCoordinator().Snapshot.CanControlDesktop,
+                "A review context reads Desktop Control and the automatic switch as they are now");
             Checks.Check(context.WindowTitle == "Compose - Skydive" && context.TargetFingerprint == Now() &&
                 context.TargetFingerprint!.WindowID == target.Window && context.TargetFingerprint.Pid == Environment.ProcessId,
                 "A review context names the live window, process and control");
@@ -371,6 +399,7 @@ static class ReviewChecks
             Checks.Check(allow.Focusable && allow.IsTabStop && decline.Focusable && decline.IsTabStop &&
                 AutomationProperties.GetAccessKey(allow) == "Alt+A" && AutomationProperties.GetAccessKey(decline) == "Alt+D",
                 "Allow once and Decline are reachable from the keyboard");
+            Save(panel, "review-panel-send.png");
             allow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent });
             bool heard = panel.Hear("uh yeah maybe");
             Checks.Check(!heard && !wait.IsCompleted && panel.Gate.StatusNote != null && Words(panel).Contains("ambiguous"),
@@ -402,6 +431,22 @@ static class ReviewChecks
             live = other;
             Checks.Check(await Within(wait) is ApprovalResolution.Invalidated && !panel.IsVisible,
                 "A target that changes during review ends the review");
+
+            // An ordinary named click asks once when actions do not run automatically.
+            live = mail;
+            var save = control with { Name = "Save" };
+            var manual = ReviewPanel.Context(target, save, "Click Save in Notepad", profile, required: true) with
+                { HasAccessibility = true };
+            var plain = ((ReviewDecision.RequireReview)ReviewPolicy.Evaluate(
+                Desktop.NamedRequest.Parse("Click Save in Notepad")!, save.Name, manual)).Request;
+            wait = panel.Review(plain, null, () => ReviewPanel.Fingerprint(Read(live), save));
+            await Task.Delay(100);
+            Checks.Check(panel.IsVisible && Words(panel).Contains("Approve action once") &&
+                Words(panel).Contains("Click “Save” in " + manual.AppName) && !plain.RequiresExplicitAffirmation,
+                "A named control click shows what would be clicked and where");
+            Save(panel, "review-panel-click.png");
+            Checks.Check(panel.Hear("okay") && await Within(wait) is ApprovalResolution.Approved { Ticket.Source: ApprovalSource.ExplicitSpeech },
+                "Plain assent is enough for an ordinary click");
 
             // Decline, Esc and a cancelled task.
             live = mail;

@@ -7,9 +7,9 @@ namespace Airglide;
 sealed class ConsentRequirement
 {
     public static readonly ConsentRequirement Accessibility =
-        new("accessibility", "Enable Accessibility in Airglide → Permissions.");
+        new("accessibility", "Enable Desktop Control in Airglide → Permissions.");
     public static readonly ConsentRequirement ScreenRecording =
-        new("screenRecording", "Enable Screen Recording in Airglide → Permissions.");
+        new("screenRecording", "Enable Screen Capture in Airglide → Permissions.");
     public static readonly ConsentRequirement Microphone =
         new("microphone", "Enable Microphone in Airglide → Permissions.");
     public static readonly ConsentRequirement SpeechRecognition =

@@ -77,6 +77,8 @@ public class ReviewPolicyTests
         var click = new Step("click", X: 0.2, Y: 0.3);
         var d1 = ReviewPolicy.Evaluate(click, "7", noAccessibility);
         Assert.Equal(ConsentRequirement.Accessibility, Assert.IsType<ReviewDecision.MissingConsent>(d1).Requirement);
+        Assert.Equal("Enable Desktop Control in Airglide → Permissions.", ((ReviewDecision.MissingConsent)d1).Message);
+        Assert.Equal("Enable Screen Capture in Airglide → Permissions.", ConsentRequirement.ScreenRecording.Guidance);
 
         var actionsOff = new ReviewContext(
             Prompt: "Click 7 in Calculator",

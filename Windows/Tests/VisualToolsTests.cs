@@ -108,11 +108,13 @@ public sealed class VisualToolsTests : IDisposable
         Assert.Equal(new VisualIntent.AddDiagramTopic("speech", "voice control", false), VisualIntent.Parse("Add to the diagram, speech under voice control."));
         Assert.Equal(new VisualIntent.AddDiagramTopic("audio", "speech", false), VisualIntent.Parse("Add to diagram audio under speech."));
         Assert.Equal(new VisualIntent.AddDiagramTopic("Latency", null, false), VisualIntent.Parse("diagram topics, Latency."));
-        Assert.Equal(new VisualIntent.AddDiagramTopic("Latency", null, false), VisualIntent.Parse("Add a diagram. Latency"));
-        foreach (string spoken in new[] { "add to diagram", "Add to the diagram.", "add to diagrams Model", "diagram topics" })
+        Assert.Equal(new VisualIntent.AddDiagramTopic("Ship it", null, true), VisualIntent.Parse("add red summary to the diagram: Ship it."));
+        Assert.Equal(new VisualIntent.AddDiagramTopic("Latency", null, false), VisualIntent.Parse("add  to  the diagram  Latency"));
+        foreach (string spoken in new[] { "add to diagram", "Add to the diagram.", "add to diagrams Model", "diagram topics",
+                     "Add a diagram of the release flow", "Add the diagram, then export it", "add diagram Latency", "Add a summary to diagram, Ship it" })
             Assert.Null(VisualIntent.Parse(spoken));
         foreach (string spoken in new[] { "Export diagram as PNG", "Export Diagram as PINGE.", "export the diagram as ping", "Export diagram to P.N.G.",
-                     "export diagram as an image", "Save diagram as picture!" })
+                     "export diagram as an image", "Save diagram as picture!", "Export  diagram as  PNG" })
             Assert.Equal(new VisualIntent.ExportDiagram(DiagramExportFormat.Png), VisualIntent.Parse(spoken));
         Assert.Equal(new VisualIntent.ExportDiagram(DiagramExportFormat.Excalidraw), VisualIntent.Parse("Export diagram."));
         foreach (string spoken in new[] { "add canvas note: Keep it", "Add canvas note, Keep it", "add canvas note Keep it" })

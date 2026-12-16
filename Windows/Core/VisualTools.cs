@@ -240,11 +240,12 @@ abstract record VisualIntent
         if (lower.Contains("draw what we talk about") || lower.StartsWith("start live diagram", StringComparison.Ordinal) ||
             lower.StartsWith("start diagram in excalidraw", StringComparison.Ordinal) || lower.StartsWith("open live diagram", StringComparison.Ordinal))
             return new StartLiveDiagram(ExtractLiveDiagramTitle(trimmed));
-        var prefix = Regex.Match(trimmed, @"(?i)^(?:add red summary to diagram|add summary to diagram)(?:\s*[:,]\s*|\s+)", Plain);
-        if (prefix.Success && trimmed[prefix.Length..].Trim() is { Length: > 0 } summary)
+        var prefix = Regex.Match(trimmed, @"(?i)^add (?:red )?summary to (?:the )?diagram(?:\s*[:,.]\s*|\s+)", Plain);
+        if (prefix.Success && trimmed[prefix.Length..].Trim().TrimEnd('.', '!', '?', ' ') is { Length: > 0 } summary)
             return new AddDiagramTopic(summary, null, true);
-        // Whisper writes "Add to the diagram, speech under voice control." and "diagram topics, …".
-        prefix = Regex.Match(trimmed, @"(?i)^(?:add(?: to| a)?(?: the)? diagram|diagram topics?)(?:\s*[:,.]\s*|\s+)", Plain);
+        // Whisper writes "Add to the diagram, speech under voice control." and "diagram topics, …". The lead-in
+        // needs "to", so typed requests such as "Add a diagram of the release flow" are not taken for topics.
+        prefix = Regex.Match(trimmed, @"(?i)^(?:add\s+to(?:\s+the)?\s+diagram|diagram\s+topics?)(?:\s*[:,.]\s*|\s+)", Plain);
         if (prefix.Success)
         {
             string rest = trimmed[prefix.Length..].Trim().TrimEnd('.', '!', '?', ' ');
@@ -264,7 +265,7 @@ abstract record VisualIntent
         }
         if (cleaned is "export diagram" or "export excalidraw" or "save excalidraw") return new ExportDiagram(DiagramExportFormat.Excalidraw);
         // Whisper hears "PNG" as "ping" or "pinge".
-        if (Regex.IsMatch(cleaned, @"^(?:export|save) (?:the )?diagram (?:as|to) (?:an? )?(?:png|pinge?|p\.?\s?n\.?\s?g|image|picture)$", Plain))
+        if (Regex.IsMatch(cleaned, @"^(?:export|save)\s+(?:the\s+)?diagram\s+(?:as|to)\s+(?:an?\s+)?(?:png|pinge?|p\.?\s?n\.?\s?g|image|picture)$", Plain))
             return new ExportDiagram(DiagramExportFormat.Png);
 
         // Countdown reference, freehand portrait, live revision, annotations

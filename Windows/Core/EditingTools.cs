@@ -411,7 +411,7 @@ sealed class EditingTools
             if (lower.Contains("square") && Has(lower, "document", "make a square", "new square"))
                 return new Intent.VectorNewSquare(ExtractFirstPositiveNumber(lower));
             // Whisper drops the article: "Draw clock."
-            if (Regex.IsMatch(lower, @"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock\b", RegexOptions.CultureInvariant)) return new Intent.VectorDrawClock();
+            if (Regex.IsMatch(lower, @"\bdraw\s+(?:(?:an?|the)\s+)?(?:analog(?:ue)?\s+)?clock\b", RegexOptions.CultureInvariant)) return new Intent.VectorDrawClock();
             if (Has(lower, "fine ticks", "add ticks")) return new Intent.VectorAddFineTicks();
             if (Has(lower, "move the seconds hand", "move seconds hand"))
                 return new Intent.VectorMoveSecondsHand(ExtractFirstPositiveNumber(lower) is double steps ? (int)Math.Min(steps, 1000) : 9);

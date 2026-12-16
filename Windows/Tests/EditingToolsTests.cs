@@ -108,6 +108,7 @@ public class EditingToolsTests : IDisposable
         Assert.True(EditingTools.Accepts("Draw clock."));
         Assert.True(EditingTools.Accepts("draw an analogue clock"));
         Assert.True(EditingTools.Accepts("Draw the analog clock!"));
+        Assert.True(EditingTools.Accepts("draw  an  analog  clock"));
         Assert.True(EditingTools.Accepts("Make that the current time"));
         Assert.True(EditingTools.Accepts("Can you move the seconds hand?"));
         Assert.True(EditingTools.Accepts("Let's export this and title it I Love Me"));

@@ -138,13 +138,14 @@ static class Checks
         using var bar=new Bar(new());
         await bar.CheckWorkers();
         if (Program.Option("--voice-file") is string wav) await bar.CheckSpeech(wav);
-        if (Program.Option("--movie") != null)
+        if (Program.Option("--movie") is string clip)
         {
             using var editor=new Studio();
-            foreach (var words in new[]{"Open the editor","Move the playhead to four seconds","Cut there","Zoom in a little",
+            Check((await editor.Open(clip,default)).Length>0,"Open the editor");
+            foreach (var words in new[]{"Move the playhead to four seconds","Cut there","Zoom in a little",
                 "Go ten more","Set saturation to 150","Set exposure to one","Actually, go back","Turn the volume up by two","Export this as Fixture"})
             {
-                var result=await editor.Run(Edit.Parse(words)!,default);
+                var result=await editor.Perform(Edit.Parse(words,editor.State.Last)!,default);
                 Check(result.Length>0,words+" → "+result);
             }
         }

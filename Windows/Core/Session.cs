@@ -48,6 +48,8 @@ interface ISessionDesktop
     string? ActiveApp { get; }
     /// True when the app was started to edit one movie.
     bool MovieMode { get; }
+    /// The movie the app was started with, or nothing.
+    string? MovieFile { get; }
     /// Airglide may send input to other apps (Desktop Control).
     bool CanControl { get; }
     /// Airglide may read the screen (Screen Capture).
@@ -89,7 +91,6 @@ interface ISessionDesktop
     /// Translates one utterance with the model in use.
     Task<TranslationResult> Translate(string text, string language, Profile? config, CancellationToken token);
     SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display);
-    SessionWork? Edit(string prompt);
     /// Returns false when the front window was already in that state.
     bool SetFullScreen(bool enabled);
     /// The window in front, and a control in it, as an approval is given for them.
@@ -906,10 +907,8 @@ sealed class Session
             Status = e.Message;
             return;
         }
-        var movie = tool == null && !secondary && !preview && !hearingCheck && target == null && direct == null && click == null
-            ? Desktop.Edit(prompt) : null;
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
-            direct == null && (Desktop.MovieMode || movie != null);
+            direct == null && (Desktop.MovieMode || Edit.Parse(prompt, Adjustment.Zoom) != null);
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
             direct != null || target != null || click != null || edit != null))
         {
@@ -1388,7 +1387,23 @@ sealed class Session
             token.ThrowIfCancellationRequested();
             string prompt = worker.Title;
             string message;
-            if (Desktop.Edit(prompt) is { } movie) message = (await movie(worker, token)).Message;
+            var studio = worker.Editor.Studio;
+            if (Edit.Parse(prompt, studio.State.Last) != null || worker.Editing)
+            {
+                worker.Progress = "Editing movie";
+                message = await inputLane.Run(worker.Id, async () =>
+                {
+                    var edit = Edit.Parse(prompt, studio.State.Last) ?? throw new UserIssue("The current edit changed. Try again.");
+                    if (edit.Name == "export") await Confirm(new Step("done", prompt), worker, token, required: true);
+                    var placement = Desktop.Placement(display);
+                    if (Desktop.MovieFile is { } movie && !studio.IsOpen && edit != Edit.Open)
+                        await studio.Open(movie, placement, token: token);
+                    return await studio.Perform(edit, placement, step =>
+                    {
+                        if (!token.IsCancellationRequested) worker.Fly(step, display.Bounds.Size, 3);
+                    }, token);
+                }, token);
+            }
             else
             {
                 Step command;

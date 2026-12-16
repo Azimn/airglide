@@ -85,7 +85,6 @@ sealed partial class Bar : Window, IDisposable
     readonly Shown worker;
     readonly Preferences prefs;
     readonly Voice voice;
-    readonly Studio studio;
     readonly Desktop desktop;
     readonly Bar primary;
     readonly List<Bar> agents;
@@ -121,7 +120,6 @@ sealed partial class Bar : Window, IDisposable
         primary = source?.primary ?? this;
         agents = source?.agents ?? new();
         voice = source?.voice ?? new();
-        studio = source?.studio ?? new();
         desktop = source?.desktop.Fork() ?? new();
         if (source != null) session = source.session;
         else
@@ -638,7 +636,6 @@ sealed partial class Bar : Window, IDisposable
         escape?.Dispose();
         connectivity?.Dispose();
         network?.Dispose();
-        studio.Dispose();
     }
     CoachingOverlayView? coaching;
 }

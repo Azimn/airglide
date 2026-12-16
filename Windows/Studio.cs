@@ -243,7 +243,7 @@ sealed class MovieDesk : IMovieDesk
 
     async void Change(Edit edit)
     {
-        try { status.Text = await studio.Run(edit, default); }
+        try { status.Text = await studio.Perform(edit, default); }
         catch (OperationCanceledException) { }
         catch (Exception e) { Update(); status.Text = e.Message; }
     }

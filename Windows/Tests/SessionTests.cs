@@ -57,7 +57,7 @@ sealed class FakeDesktop : ISessionDesktop
 
     public SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display) =>
         Work("side " + display.Id + " " + prompt);
-    public SessionWork? Edit(string prompt) => prompt.StartsWith("zoom") ? Work("edit " + prompt, "Editing") : null;
+    public string? MovieFile => null;
 
     public bool CanControl { get; set; } = true;
     public bool CanCapture { get; set; }
@@ -305,7 +305,7 @@ public class SessionTests
         var expected = new (string prompt, string reply)[]
         {
             ("open notepad on the other screen", "side 2 open notepad"), ("open notepad", "open Notepad"),
-            ("click File", "Pressed File · Notes changed"), ("zoom in", "edit zoom in"),
+            ("click File", "Pressed File · Notes changed"),
             ("calculate 2+2", "direct calculate 2+2"), ("where is File", "Located File")
         };
         foreach (var (prompt, reply) in expected)
@@ -351,20 +351,16 @@ public class SessionTests
         await session.Current.Finished();
         Assert.Equal("direct write a note", session.Reply?.Text);
         Assert.Single(model.Asked);
-        desktop.Gate = new();
+        // A movie edit goes to the assistant's own editor, which needs a clip first.
         session.Submit("zoom in");
         var editor = session.Current;
-        Assert.True(editor.Editing && editor.Running);
-        Assert.Equal("Editing", editor.Progress);
-        session.Submit("zoom out");
-        Assert.Single(session.Workers);
-        Assert.Equal(new[] { "zoom out" }, editor.FollowUps);
-        var first = desktop.Gate;
-        desktop.Gate = null;
-        first.SetResult(new("Zoomed"));
+        Assert.True(editor.Editing);
         await editor.Finished();
-        Assert.Equal(new[] { "direct write a note", "edit zoom in", "edit zoom out" }, desktop.Calls);
-        Assert.Equal("edit zoom out", session.Reply?.Text);
+        Assert.Equal("Open the editor first.", session.Status);
+        Assert.Equal(new[] { "direct write a note" }, desktop.Calls);
+        session.Submit("Can you hear me?");
+        session.Submit("Okay, get rid of that.");
+        Assert.Null(session.Reply);
     });
 
     [Fact]

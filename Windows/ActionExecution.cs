@@ -24,7 +24,7 @@ sealed class LiveDesktopDriver : DesktopDriver
         if (front == 0) return true;
         GetWindowThreadProcessId(front, out int pid);
         if (pid == 0 || pid == Environment.ProcessId) return true;
-        return Integrity(pid) is not int theirs || Integrity(Environment.ProcessId) is not int ours || theirs <= ours;
+        return ProcessRights.CanDrive(pid);
     }
 
     public bool IsScreenCaptureAuthorized() => InputDesktopOpen();
@@ -286,7 +286,7 @@ sealed class LiveDesktopDriver : DesktopDriver
     }
 
     // The integrity level of a process: 0x2000 for ordinary programs, 0x3000 when run as administrator.
-    static int? Integrity(int pid)
+    internal static int? Integrity(int pid)
     {
         nint process = OpenProcess(0x1000, false, pid);
         if (process == 0) return null;
@@ -357,6 +357,21 @@ sealed class LiveDesktopDriver : DesktopDriver
 
 /// Copies part of the screen with CAPTUREBLT, so other apps' layered windows (drop-downs, menus, tooltips)
 /// are in the picture. Airglide's own windows stay out through their capture exclusion.
+/// One answer, used everywhere, to whether Airglide may send input to a process and read its controls.
+static class ProcessRights
+{
+    /// True when the process runs with no more rights than Airglide. When Windows will not say what rights a
+    /// process has, the answer is no: Windows would silently drop input sent to it, and the person is better
+    /// told to give both the same rights. The cost is that a protected process Windows will not describe is
+    /// refused even where it would have accepted input.
+    public static bool CanDrive(int pid)
+    {
+        if (pid == Environment.ProcessId) return true;
+        return LiveDesktopDriver.Integrity(pid) is int theirs && LiveDesktopDriver.Integrity(Environment.ProcessId) is int ours
+            && theirs <= ours;
+    }
+}
+
 static class ScreenCopy
 {
     public static void Into(Drawing.Bitmap bitmap, int left, int top)

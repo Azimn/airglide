@@ -288,7 +288,7 @@ sealed partial class LivePermissionClient : PermissionClient
             if (!IsWindowVisible(window) || GetWindowTextLength(window) == 0) return true;
             GetWindowThreadProcessId(window,out int process);
             if (process == 0 || process == Environment.ProcessId || !seen.Add(process)) return true;
-            if (IsElevated(process) != true) return true;
+            if (ProcessRights.CanDrive(process)) return true;
             try
             {
                 using var owner = Process.GetProcessById(process);

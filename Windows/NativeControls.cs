@@ -577,19 +577,7 @@ sealed partial class NativeControl
 
     /// Windows asks for no accessibility permission. It does keep an app from reading the
     /// controls of an app that runs with higher privileges.
-    public static bool IsTrusted(int pid)
-    {
-        if (pid == Environment.ProcessId || Environment.IsPrivilegedProcess) return true;
-        nint handle = OpenProcess(0x1000, false, pid);
-        if (handle == 0) return false;
-        try
-        {
-            if (!OpenProcessToken(handle, 8, out nint tokenHandle)) return false;
-            try { return GetTokenInformation(tokenHandle, 20, out int elevated, 4, out _) && elevated == 0; }
-            finally { CloseHandle(tokenHandle); }
-        }
-        finally { CloseHandle(handle); }
-    }
+    public static bool IsTrusted(int pid) => ProcessRights.CanDrive(pid);
 
     // Never fetch editable fields or text, so a typed value or a line of a document cannot be read.
     static readonly ControlType[] hidden = { ControlType.Edit, ControlType.Text, ControlType.ScrollBar,

@@ -335,6 +335,7 @@ static class SessionDesktopChecks
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern nint SendMessageW(nint window,int message,nint wide,string text);
     [DllImport("user32")] static extern nint SendMessageW(nint window,int message,nint wide,nint low);
     [DllImport("user32")] static extern bool ShowWindow(nint window,int command);
+    [DllImport("user32")] static extern bool MoveWindow(nint window,int x,int y,int width,int height,bool repaint);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
     const int WM_SETTEXT = 0x000C, EM_SETSEL = 0x00B1;
 
@@ -387,6 +388,14 @@ static class SessionDesktopChecks
             }
             // A window restored a moment ago may still be settling into place. A press refused because
             // the control moved is asked for again once, the way a person would.
+            // Notepad sits below the bar, so the bar never covers the control it presses.
+            if (first is int shownPid)
+            {
+                using var shown = Process.GetProcessById(shownPid);
+                var area = Forms.Screen.PrimaryScreen!.WorkingArea;
+                MoveWindow(shown.MainWindowHandle,area.Left + 40,area.Top + area.Height / 2,Math.Min(700,area.Width - 80),
+                    area.Height / 2 - 40,true);
+            }
             // The bar takes the keyboard first, as it does when the person clicks the mark and types.
             bar.Open();
             await Checks.Until(() => bar.IsActive);

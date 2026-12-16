@@ -108,13 +108,14 @@ sealed partial class RulesView : Window
         Content = page;
 
         store.Changed += Refresh;
-        this.memory.Changed += Refresh;
-        this.markers.Changed += Refresh;
+        // Memory and markers only change the memory list, so the rule rows and their focus stay.
+        this.memory.Changed += RefreshMemory;
+        this.markers.Changed += RefreshMemory;
         Closed += (_, _) =>
         {
             store.Changed -= Refresh;
-            this.memory.Changed -= Refresh;
-            this.markers.Changed -= Refresh;
+            this.memory.Changed -= RefreshMemory;
+            this.markers.Changed -= RefreshMemory;
         };
         Reset();
     }
@@ -459,6 +460,12 @@ sealed partial class RulesView : Window
         UpdateEditor();
     }
 
+    void RefreshMemory()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(RefreshMemory)); return; }
+        ShowMemory();
+    }
+
     void ShowConflicts()
     {
         var conflicts = Conflicts;
@@ -473,54 +480,105 @@ sealed partial class RulesView : Window
         conflictBanner.Child = lines;
     }
 
+    /// One row of the rule list and the parts that change with its rule.
+    sealed class RuleRow
+    {
+        public Rule Rule = null!;
+        public bool Updating;
+        public Border Frame = null!;
+        public CheckBox Toggle = null!;
+        public TextBlock Trigger = null!, Scope = null!, Placement = null!, Task = null!;
+    }
+
+    readonly Dictionary<Guid, RuleRow> ruleRows = new();
+    FrameworkElement? emptyRules;
+
+    // Rows are kept by rule, like the Mac's list, so a change elsewhere never takes keyboard focus away.
     void ShowRules()
     {
-        ruleList.Children.Clear();
-        rows.Clear();
         var rules = FilteredRules;
         if (rules.Count == 0)
         {
-            ruleList.Children.Add(Unavailable("No saved rules", "Add a custom instruction, shortcut, or speech marker below."));
+            ruleList.Children.Clear();
+            rows.Clear();
+            ruleRows.Clear();
+            emptyRules = Unavailable("No saved rules", "Add a custom instruction, shortcut, or speech marker below.");
+            ruleList.Children.Add(emptyRules);
             return;
         }
-        foreach (var rule in rules)
+        if (emptyRules != null) { ruleList.Children.Remove(emptyRules); emptyRules = null; }
+        var wanted = rules.Select(rule => rule.Id).ToHashSet();
+        foreach (var gone in ruleRows.Keys.Where(id => !wanted.Contains(id)).ToList())
         {
-            var toggle = new CheckBox { IsChecked = rule.Enabled, VerticalAlignment = VerticalAlignment.Center, Margin = new(4, 0, 12, 0),
-                ToolTip = "Enabled" };
-            AutomationProperties.SetName(toggle, "Enabled");
-            toggle.Checked += (_, _) => SetEnabled(rule, true);
-            toggle.Unchecked += (_, _) => SetEnabled(rule, false);
-
-            var caption = new StackPanel { Orientation = Orientation.Horizontal };
-            caption.Children.Add(new TextBlock { Text = rule.IsSpeechMarker ? "Speech marker" : rule.Trigger.Label, FontSize = 12,
-                Foreground = Ink("#5C6573"), VerticalAlignment = VerticalAlignment.Center });
-            caption.Children.Add(new Border { Background = Ink("#E4E8EE"), CornerRadius = new(8), Padding = new(5, 1, 5, 1),
-                Margin = new(6, 0, 6, 0), Child = new TextBlock { Text = rule.Scope.Label, FontSize = 11, Foreground = Ink("#28303C") } });
-            if (rule.MarkerPlacement is MarkerPlacement placement)
-                caption.Children.Add(new TextBlock { Text = placement.Label, FontSize = 11, Foreground = Ink("#5C6573"),
-                    VerticalAlignment = VerticalAlignment.Center });
-            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            text.Children.Add(caption);
-            text.Children.Add(new TextBlock { Text = rule.Task, ToolTip = rule.Task, TextWrapping = TextWrapping.Wrap, MaxHeight = 40,
-                TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(0, 3, 0, 0), Foreground = Ink("#171A20"),
-                Opacity = rule.Enabled ? 1 : .55 });
-
-            var edit = Btn("Edit", () => LoadForEditing(rule));
-            var delete = Glyph("", () => Delete(rule), "Delete rule");
-            edit.VerticalAlignment = delete.VerticalAlignment = VerticalAlignment.Center;
-            var row = new DockPanel { Margin = new(2, 4, 2, 4) };
-            DockPanel.SetDock(toggle, Dock.Left);
-            DockPanel.SetDock(delete, Dock.Right);
-            DockPanel.SetDock(edit, Dock.Right);
-            row.Children.Add(toggle);
-            row.Children.Add(delete);
-            row.Children.Add(edit);
-            row.Children.Add(text);
-            ruleList.Children.Add(new Border { Background = Brushes.White, CornerRadius = new(8), Padding = new(6, 4, 4, 4),
-                Margin = new(0, 0, 0, 4), Child = row, BorderBrush = Ink(draft.Id == rule.Id ? "#15171C" : "#E4E8EE"),
-                BorderThickness = new(1) });
-            rows[rule.Id] = (toggle, edit, delete);
+            ruleList.Children.Remove(ruleRows[gone].Frame);
+            ruleRows.Remove(gone);
+            rows.Remove(gone);
         }
+        for (int index = 0; index < rules.Count; index++)
+        {
+            var rule = rules[index];
+            if (!ruleRows.TryGetValue(rule.Id, out var row)) ruleRows[rule.Id] = row = NewRow(rule);
+            Update(row, rule);
+            int at = ruleList.Children.IndexOf(row.Frame);
+            if (at == index) continue;
+            if (at >= 0) ruleList.Children.RemoveAt(at);
+            ruleList.Children.Insert(index, row.Frame);
+        }
+    }
+
+    RuleRow NewRow(Rule rule)
+    {
+        var row = new RuleRow { Rule = rule };
+        row.Toggle = new CheckBox { VerticalAlignment = VerticalAlignment.Center, Margin = new(4, 0, 12, 0), ToolTip = "Enabled" };
+        AutomationProperties.SetName(row.Toggle, "Enabled");
+        row.Toggle.Checked += (_, _) => { if (!row.Updating) SetEnabled(row.Rule, true); };
+        row.Toggle.Unchecked += (_, _) => { if (!row.Updating) SetEnabled(row.Rule, false); };
+
+        var caption = new StackPanel { Orientation = Orientation.Horizontal };
+        row.Trigger = new TextBlock { FontSize = 12, Foreground = Ink("#5C6573"), VerticalAlignment = VerticalAlignment.Center };
+        row.Scope = new TextBlock { FontSize = 11, Foreground = Ink("#28303C") };
+        row.Placement = new TextBlock { FontSize = 11, Foreground = Ink("#5C6573"), VerticalAlignment = VerticalAlignment.Center };
+        caption.Children.Add(row.Trigger);
+        caption.Children.Add(new Border { Background = Ink("#E4E8EE"), CornerRadius = new(8), Padding = new(5, 1, 5, 1),
+            Margin = new(6, 0, 6, 0), Child = row.Scope });
+        caption.Children.Add(row.Placement);
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(caption);
+        row.Task = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxHeight = 40, TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new(0, 3, 0, 0), Foreground = Ink("#171A20") };
+        text.Children.Add(row.Task);
+
+        var edit = Btn("Edit", () => LoadForEditing(row.Rule));
+        var delete = Glyph("\uE74D", () => Delete(row.Rule), "Delete rule");
+        edit.VerticalAlignment = delete.VerticalAlignment = VerticalAlignment.Center;
+        var line = new DockPanel { Margin = new(2, 4, 2, 4) };
+        DockPanel.SetDock(row.Toggle, Dock.Left);
+        DockPanel.SetDock(delete, Dock.Right);
+        DockPanel.SetDock(edit, Dock.Right);
+        line.Children.Add(row.Toggle);
+        line.Children.Add(delete);
+        line.Children.Add(edit);
+        line.Children.Add(text);
+        row.Frame = new Border { Background = Brushes.White, CornerRadius = new(8), Padding = new(6, 4, 4, 4),
+            Margin = new(0, 0, 0, 4), Child = line, BorderThickness = new(1) };
+        rows[rule.Id] = (row.Toggle, edit, delete);
+        return row;
+    }
+
+    void Update(RuleRow row, Rule rule)
+    {
+        row.Rule = rule;
+        row.Updating = true;
+        try { if (row.Toggle.IsChecked != rule.Enabled) row.Toggle.IsChecked = rule.Enabled; }
+        finally { row.Updating = false; }
+        row.Trigger.Text = rule.IsSpeechMarker ? "Speech marker" : rule.Trigger.Label;
+        row.Scope.Text = rule.Scope.Label;
+        row.Placement.Text = rule.MarkerPlacement?.Label ?? "";
+        row.Placement.Visibility = rule.MarkerPlacement == null ? Visibility.Collapsed : Visibility.Visible;
+        row.Task.Text = rule.Task;
+        row.Task.ToolTip = rule.Task;
+        row.Task.Opacity = rule.Enabled ? 1 : .55;
+        row.Frame.BorderBrush = Ink(draft.Id == rule.Id ? "#15171C" : "#E4E8EE");
     }
 
     void ShowMemory()
@@ -678,10 +736,15 @@ partial class RulesView
             Checks.Check(!view.conflictBanner.IsVisible && store.Rules.All(rule => rule.Id != rival.Id) && !view.rows.ContainsKey(rival.Id),
                 "Deleting a rule removes it and clears the conflict");
 
-            view.rows[preference.Id].Toggle.IsChecked = false;
+            var paused = view.rows[preference.Id].Toggle;
+            view.Activate();
+            paused.Focus();
+            paused.IsChecked = false;
             Checks.Check(!store.Rules.Single(rule => rule.Id == preference.Id).Enabled &&
                 !store.ModelRequest("Draft an email").Contains("Use Outlook for email.") &&
                 view.rows[preference.Id].Toggle.IsChecked == false, "Pausing a rule in the list keeps it saved but out of requests");
+            Checks.Check(ReferenceEquals(view.rows[preference.Id].Toggle, paused) && (!view.IsActive || paused.IsKeyboardFocused),
+                "The row keeps its place and the keyboard focus after its rule changes");
 
             Click(view.rows[phrase.Id].Edit);
             Checks.Check(view.taskBox.Text == "Open Notepad" && view.detailBox.Text == "focus mode" && view.whenBox.SelectedIndex == 1 &&

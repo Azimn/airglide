@@ -239,8 +239,24 @@ sealed record EmailDraft
     static string Header(string value) =>
         new string(value.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
 
-    static string Encoded(string value) => value.All(char.IsAscii)
-        ? value : "=?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(value)) + "?=";
+    /// Text outside ASCII travels as encoded words, each short enough for one header line.
+    static string Encoded(string value)
+    {
+        if (value.All(char.IsAscii)) return value;
+        var words = new List<string>();
+        var word = new StringBuilder();
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (Encoding.UTF8.GetByteCount(word.ToString()) + rune.Utf8SequenceLength > 42)
+            {
+                words.Add(word.ToString());
+                word.Clear();
+            }
+            word.Append(rune.ToString());
+        }
+        words.Add(word.ToString());
+        return string.Join("\r\n ", words.Select(part => "=?utf-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(part)) + "?="));
+    }
 
     static string Mailbox(MailContact contact)
     {

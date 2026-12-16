@@ -39,6 +39,17 @@ partial record struct ControlSnapshot
 
 partial record ControlAnchor
 {
+    /// An anchor on a control that was just read from a window, with its rectangle, so a
+    /// callout never starts on top of it. The display is given in screen pixels.
+    internal static ControlAnchor On(Desktop.Landmark control, Drawing.Rectangle display, string? appBundleID = null,
+        string? shortcut = null, string? windowTitle = null) =>
+        new ControlAnchor(new CGPoint(0, 0))
+        {
+            ControlName = control.Name, ControlRole = control.Role, Shortcut = shortcut,
+            AppBundleID = appBundleID, WindowTitle = windowTitle
+        }.Resolved(new[] { control }, new CGRect(display.X, display.Y, display.Width, display.Height), appBundleID)
+            with { Status = AnchorStatus.Anchored };
+
     internal ControlAnchor Resolved(IEnumerable<Desktop.Landmark> against, CGRect display,
         string? frontmostBundleID, bool accessGranted = true) =>
         Resolved(against.Select(control => new ControlSnapshot(control)).ToList(), display, frontmostBundleID, accessGranted);
@@ -904,12 +915,7 @@ partial class CoachingOverlayView
             var display = Forms.Screen.FromHandle(window).Bounds;
             double scale = OverlayWindow.Scale;
             var control = await Find(window, display, "Quick Selection");
-            var place = control.Place(new("point"), display);
-            var anchor = new ControlAnchor(new CGPoint(place.X!.Value, place.Y!.Value))
-            {
-                ControlName = control.Name, ControlRole = control.Role, Shortcut = "W",
-                AppBundleID = Process.GetCurrentProcess().ProcessName, WindowTitle = fixture.Title
-            };
+            var anchor = ControlAnchor.On(control, display, Process.GetCurrentProcess().ProcessName, "W", fixture.Title);
             view = new CoachingOverlayView(store, () => display);
             view.FollowControls(() => window);
             var note = store.ShowCoaching(text: "Drag across the blossoms to build the selection.", title: "Quick Selection",

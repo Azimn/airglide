@@ -123,9 +123,17 @@ sealed class DisplayTopology : IEquatable<DisplayTopology>
     /// Reads the monitors that are attached right now. The Windows half installs it.
     public static Func<DisplayTopology>? System { get; set; }
 
+    /// Starts listening for display changes the first time someone asks. The Windows half installs it.
+    public static Action? StartWatching { get; set; }
+
+    static Action? screenParametersChanged;
     /// Raised on the interface thread after Windows reports a display change.
-    public static event Action? ScreenParametersChanged;
-    public static void NotifyScreenParametersChanged() => ScreenParametersChanged?.Invoke();
+    public static event Action? ScreenParametersChanged
+    {
+        add { screenParametersChanged += value; StartWatching?.Invoke(); }
+        remove { screenParametersChanged -= value; }
+    }
+    public static void NotifyScreenParametersChanged() => screenParametersChanged?.Invoke();
 
     public IReadOnlyList<DisplayDescriptor> Displays { get; }
 

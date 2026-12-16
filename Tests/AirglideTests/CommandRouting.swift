@@ -230,6 +230,21 @@ final class CommandRouting: XCTestCase {
     }
 
     @MainActor
+    func testDiagramRequestsWithoutToReachTheModel() throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        defer { session.stop() }
+        session.launchSettings = Settings()
+        // Typed or spoken, these ask for something new. No diagram topic is added and nothing runs locally.
+        for (request, spoken) in [("Add a diagram of the release flow", false), ("Add the diagram, then export it", false),
+                                  ("Add a diagram, in Keynote", true), ("Add a summary to the diagram, then export it", true)] {
+            session.status = ""
+            session.submit(request, spoken: spoken)
+            XCTAssertEqual(session.status, "Choose a model in Settings to continue.", request)
+            XCTAssertTrue(session.workers.isEmpty, request)
+        }
+    }
+
+    @MainActor
     func testTextOnlyProfileOpensAndReusesAppLocally() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["AIRGLIDE_HOST_TESTS"] == "1",
                           "This test activates Calculator on the current desktop.")

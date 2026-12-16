@@ -461,9 +461,10 @@ final class EditingTools {
                 return .vectorNewSquare(extractFirstPositiveNumber(from: lower))
             }
             // Whisper often drops the article: "Draw clock", "draw analogue clock". Those forms count only when the
-            // clock ends the request, so "draw clock hands bigger" asks for no new clock.
-            if lower.contains("draw a clock") || lower.contains("draw an analog clock") || lower.contains("draw the clock") ||
-               lower.range(of: #"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock[\s.,!?;:]*$"#, options: .regularExpression) != nil {
+            // clock ends the request, so "draw clock hands bigger" asks for no new clock. Any run of spaces counts as one.
+            let spaced = lower.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if spaced.contains("draw a clock") || spaced.contains("draw an analog clock") || spaced.contains("draw the clock") ||
+               spaced.range(of: #"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock[\s.,!?;:]*$"#, options: .regularExpression) != nil {
                 return .vectorDrawClock
             }
             if lower.contains("fine ticks") || lower.contains("add ticks") {

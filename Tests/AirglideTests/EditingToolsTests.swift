@@ -279,11 +279,12 @@ final class EditingToolsTests: XCTestCase {
     func testWhisperClockRequestsDrawSetAndSaveTheClock() async throws {
         let display = try testDesktop()
         for spoken in ["Draw clock", "Draw clock.", "draw a clock", "Draw a clock.", "Draw an analogue clock!", "draw analog clock",
-                       "Draw the analog clock", "Please draw clock"] {
+                       "Draw the analog clock", "Please draw clock", "Draw  clock", "Draw  a  clock.", "draw   analogue   clock!"] {
             XCTAssertTrue(EditingTools.accepts(spoken), spoken)
         }
         XCTAssertFalse(EditingTools.accepts("Draw clockwise arrows"))
         XCTAssertFalse(EditingTools.accepts("draw clock hands bigger"))
+        XCTAssertFalse(EditingTools.accepts("Draw  clock  hands bigger"))
 
         let tools = EditingTools(outputDirectory: tempDir)
         let drawn = try await tools.perform("Draw clock", display: display)

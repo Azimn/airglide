@@ -194,13 +194,14 @@ final class VisualToolsTests: XCTestCase {
                        .addDiagramTopic(label: "speech", parent: "voice control", isSummary: false))
         XCTAssertEqual(VisualIntent.parse("Add to the diagram, Model, under Speed."),
                        .addDiagramTopic(label: "Model", parent: "Speed", isSummary: false))
-        for spoken in ["Add to the diagram, Model.", "add to the diagram Model", "Add a diagram, Model", "Add the diagram: Model",
-                       "add diagram, Model", "Diagram topics, Model.", "diagram topics Model", "Add to diagram. Model!",
-                       "Add to diagram, Model."] {
+        for spoken in ["Add to the diagram, Model.", "add to the diagram Model", "Diagram topics, Model.", "diagram topics Model",
+                       "Add to diagram. Model!", "Add to diagram, Model.", "Add  to  the  diagram,  Model"] {
             XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Model", parent: nil, isSummary: false), spoken)
         }
-        XCTAssertEqual(VisualIntent.parse("Add a summary to the diagram, Ship it."),
-                       .addDiagramTopic(label: "Ship it", parent: nil, isSummary: true))
+        for spoken in ["Add summary to the diagram, Ship it.", "Add red summary to the diagram: Ship it",
+                       "add summary to the diagram Ship it"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Ship it", parent: nil, isSummary: true), spoken)
+        }
         XCTAssertEqual(VisualIntent.parse("Add to diagram, To-do list"), .addDiagramTopic(label: "To-do list", parent: nil, isSummary: false))
         XCTAssertEqual(VisualIntent.parse("add to diagram: For each user"),
                        .addDiagramTopic(label: "For each user", parent: nil, isSummary: false))
@@ -209,18 +210,25 @@ final class VisualToolsTests: XCTestCase {
                        "Add a diagramming tool"] {
             XCTAssertNil(VisualIntent.parse(spoken), spoken)
         }
-        // A lead-in that also starts an ordinary request needs a comma or colon after it, and words that carry
-        // on a request name no topic. These stay requests for the model.
+        // Only "to diagram" and "diagram topic" lead to a topic. "Add a diagram", "add the diagram" and "add a summary
+        // to the diagram" begin ordinary requests, whatever follows them, and words that carry on a request name no
+        // topic. These stay requests for the model.
         for request in ["add diagram Model", "Add a diagram of the login flow", "Add the diagram to the email.",
                         "Add a diagram to this slide", "Add a diagram. Show the login flow.", "Add a diagram, showing the login flow",
                         "Add a diagram, please.", "Add a summary to the diagram of the meeting", "Add a summary to the diagram",
-                        "add summary to diagram of the meeting", "Add to the diagram for the login flow", "Add to the diagram, please"] {
+                        "add summary to diagram of the meeting", "Add to the diagram for the login flow", "Add to the diagram, please",
+                        "Add a diagram of the release flow", "Add the diagram, then export it", "Add a diagram, in Keynote",
+                        "Add a diagram, then email it to the team", "Add a diagram, below the title",
+                        "Add a diagram, like a flowchart", "Add the diagram, and send it", "Add a diagram, uh, of the login flow",
+                        "Add a summary to the diagram, then export it", "Add a diagram, Model", "Add the diagram: Model",
+                        "add diagram, Model"] {
             XCTAssertNil(VisualIntent.parse(request), request)
         }
 
         for spoken in ["Export Diagram as PINGE.", "export the diagram as png", "Export diagram as ping!", "Export the diagram to P.N.G.",
                        "export diagram as p n g", "Export the diagram as an image.", "Export the diagram as a picture",
-                       "Can you export the diagram as PNG?", "Save the diagram as PNG.", "Export diagram as PNG", "save diagram as png"] {
+                       "Can you export the diagram as PNG?", "Save the diagram as PNG.", "Export diagram as PNG", "save diagram as png",
+                       "Export diagram as  png", "Export  the  diagram  as  PINGE."] {
             XCTAssertEqual(VisualIntent.parse(spoken), .exportDiagram(format: .png), spoken)
         }
         for spoken in ["Export the diagram.", "export diagram", "Export diagram!"] {
@@ -558,6 +566,35 @@ final class VisualToolsTests: XCTestCase {
         // A step that saves nothing leaves the newest file in place.
         try await run("Add fine ticks")
         XCTAssertEqual(worker.tools.lastSavedFile, clock)
+    }
+
+    func testDiagramRequestsWithoutToStayRequestsForTheModel() async throws {
+        let display = try testDesktop()
+        let worker = Worker()
+        worker.visual = makeTools()
+        let requests = ["Add a diagram, in Keynote", "Add a diagram, then email it to the team", "Add the diagram, then export it",
+                        "Add a diagram of the release flow", "Add a summary to the diagram, then export it", "Add a diagram, Model"]
+        // Typed or spoken, these are no diagram topics, so no local tool takes them.
+        for request in requests {
+            XCTAssertNil(ConversationTool(request, current: worker, spoken: true), request)
+            XCTAssertNil(ConversationTool(request, current: worker, spoken: false), request)
+        }
+
+        func run(_ request: String) async throws {
+            let tool = try XCTUnwrap(ConversationTool(request, current: worker, spoken: true), request)
+            _ = try await tool.perform(request, worker: worker, display: display, config: Settings())
+        }
+        try await run("Start live diagram")
+        XCTAssertTrue(worker.visual.diagram.isDrawing)
+        // A live diagram changes nothing: only "to diagram" and "diagram topic" add to it.
+        for request in requests {
+            XCTAssertNil(ConversationTool(request, current: worker, spoken: true), request)
+        }
+        for request in ["Add to the diagram, Model.", "Diagram topics, Latency.", "Add summary to the diagram, Ship it."] {
+            try await run(request)
+        }
+        XCTAssertEqual(worker.visual.diagram.topicOrder, ["Model", "Latency", "Ship it"])
+        XCTAssertEqual(worker.visual.diagram.nodes.first(where: { $0.label == "Ship it" })?.isSummary, true)
     }
 
     // MARK: - SD-58 · Countdown Reference, Portrait & Persistent Annotations

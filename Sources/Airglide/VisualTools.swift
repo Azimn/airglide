@@ -452,9 +452,11 @@ enum VisualIntent: Equatable, Sendable {
         if cleaned == "export diagram" || cleaned == "export the diagram" || cleaned == "export excalidraw" || cleaned == "save excalidraw" {
             return .exportDiagram(format: .excalidraw)
         }
-        // Whisper writes "PNG" as "ping", "pinge" or "p.n.g.", and people say "image" or "picture" too.
-        if trimmed.range(of: #"(?i)^(?:(?:please|can you|could you) )?(?:export|save) (?:the )?diagram (?:as|to) (?:an? )?(?:p\s*\.?\s*n\s*\.?\s*g|pinge?|image|picture)(?: file)?[\s.,!?;:]*$"#,
-                         options: .regularExpression) != nil {
+        // Whisper writes "PNG" as "ping", "pinge" or "p.n.g.", and people say "image" or "picture" too. Any run of
+        // spaces counts as one, as in the exact phrases.
+        let spaced = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if spaced.range(of: #"(?i)^(?:(?:please|can you|could you) )?(?:export|save) (?:the )?diagram (?:as|to) (?:an? )?(?:p\s*\.?\s*n\s*\.?\s*g|pinge?|image|picture)(?: file)?[\s.,!?;:]*$"#,
+                        options: .regularExpression) != nil {
             return .exportDiagram(format: .png)
         }
 
@@ -567,29 +569,24 @@ enum VisualIntent: Equatable, Sendable {
         return body.isEmpty ? nil : body
     }
 
-    /// A lead-in before a diagram topic. Speech recognizers rarely write the colon after it, and Whisper also
-    /// writes "add to diagram" as "add to the diagram", "add a diagram" or "diagram topics".
+    /// A lead-in before a diagram topic. Speech recognizers rarely write the colon after it, so a comma, a period or
+    /// a space counts too, and Whisper writes "add to diagram" as "add to the diagram" or "diagram topics". Every
+    /// lead-in says "to diagram" or "diagram topic": "add a diagram" and "add the diagram" begin ordinary requests,
+    /// such as "Add a diagram of the release flow" or "Add the diagram, then export it", so they lead to no topic.
     private struct DiagramLead: Sendable {
         let pattern: String
         let summary: Bool
-        /// The lead-in also starts ordinary requests, such as "Add a diagram of the login flow" or "Add a summary
-        /// to the diagram of the meeting", so it is a lead-in only before a comma or a colon. Any other lead-in
-        /// also takes a period or a space.
-        let ordinary: Bool
     }
 
     private static let diagramLeads = [
-        DiagramLead(pattern: #"add (?:red )?summary to diagram"#, summary: true, ordinary: false),
-        DiagramLead(pattern: #"add (?:a )?(?:red )?summary to (?:the )?diagram"#, summary: true, ordinary: true),
-        DiagramLead(pattern: #"(?:add to (?:the )?diagram|diagram topics?)"#, summary: false, ordinary: false),
-        DiagramLead(pattern: #"add (?:a |the )?diagram"#, summary: false, ordinary: true)
+        DiagramLead(pattern: #"add\s+(?:red\s+)?summary\s+to\s+(?:the\s+)?diagram"#, summary: true),
+        DiagramLead(pattern: #"(?:add\s+to\s+(?:the\s+)?diagram|diagram\s+topics?)"#, summary: false)
     ]
 
     /// The topic spoken after a diagram lead-in, or nil when the words add no topic.
     private static func diagramTopic(_ text: String) -> VisualIntent? {
         for lead in diagramLeads {
-            let separator = lead.ordinary ? #"(\s*[:,]\s*)"# : #"(\s*[:,.]\s*|\s+)"#
-            guard let regex = try? NSRegularExpression(pattern: "(?i)^" + lead.pattern + separator),
+            guard let regex = try? NSRegularExpression(pattern: "(?i)^" + lead.pattern + #"(\s*[:,.]\s*|\s+)"#),
                   let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                   let whole = Range(match.range, in: text),
                   let mark = Range(match.range(at: 1), in: text) else { continue }

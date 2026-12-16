@@ -145,14 +145,26 @@ sealed class OverlayWindow : Window
             if (area.Width < 2 || area.Height < 2) throw new Exception("nothing on screen");
             using var bitmap = new Drawing.Bitmap(area.Width, area.Height);
             using (var g = Drawing.Graphics.FromImage(bitmap))
-                g.CopyFromScreen(area.Location, Drawing.Point.Empty, area.Size,
-                    Drawing.CopyPixelOperation.SourceCopy | Drawing.CopyPixelOperation.CaptureBlt);
+            {
+                // Transparent overlay windows only appear in a copy that asks for layered windows too.
+                nint screen = GetDC(0), target = g.GetHdc();
+                try
+                {
+                    if (!BitBlt(target, 0, 0, area.Width, area.Height, screen, area.X, area.Y, 0x00CC0020 | 0x40000000))
+                        throw new Exception("the desktop could not be copied");
+                }
+                finally { g.ReleaseHdc(target); ReleaseDC(0, screen); }
+            }
             string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
             Directory.CreateDirectory(folder);
             bitmap.Save(Path.Combine(folder, name + ".png"), Drawing.Imaging.ImageFormat.Png);
         }
         catch (Exception e) { Checks.Skip($"Picture {name}: {e.Message}"); }
     }
+
+    [DllImport("user32")] static extern nint GetDC(nint window);
+    [DllImport("user32")] static extern int ReleaseDC(nint window, nint context);
+    [DllImport("gdi32")] static extern bool BitBlt(nint target, int x, int y, int width, int height, nint source, int fromX, int fromY, uint operation);
 
     internal static void Note(string line)
     {

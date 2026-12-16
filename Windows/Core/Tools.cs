@@ -194,5 +194,5 @@ partial class Tools
         return url;
     }
 
-    static string Prefix(string text, int count) => text.Length <= count ? text : text[..count];
+    static string Prefix(string text, int count) => Characters.Prefix(text, count);
 }

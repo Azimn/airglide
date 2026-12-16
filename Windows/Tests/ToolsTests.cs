@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 
 namespace Airglide;
@@ -75,8 +76,31 @@ public class ToolsTests
             Calculator.Evaluate("9999999999*9999999999*9999999999"));
     }
 
+    // Chart numbers follow the person's own format, so these tests read them in US English.
+    static void InEnglish(Action test)
+    {
+        var saved = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try { test(); }
+        finally { CultureInfo.CurrentCulture = saved; }
+    }
+
     [Fact]
-    public void ChartDataKeepsItsLimitsAndFillsInFromThePreviousChart()
+    public void ChartNumbersFollowThePersonsFormatAndTextsKeepWholeCharacters() => InEnglish(() =>
+    {
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+        Assert.Equal("1.234,5", ChartData.Number(1234.5));
+        Assert.Equal("80,0 %", ChartArt.Percent(0.8));
+        string title = new string('a', 69) + "😀😀";
+        Assert.Equal(new string('a', 69) + "😀", new ChartData(new Step("bar", Title: title, Labels: new[] { "A", "B" }, Values: new[] { 1d, 2d }), null).Title);
+        Assert.Equal(new string('b', 79) + "👍🏽", Characters.Prefix(new string('b', 79) + "👍🏽x", 80));
+        // Printf rounds the exact value: 2.25 to 2.2, and 2.5 to 2 with no decimals.
+        Assert.Equal(("2.2", "2"), (RouteOverlayData.F1(2.25), RouteOverlayData.F0(2.5)));
+        Assert.Equal("3", RouteOverlayData.Whole(2.5));
+    });
+
+    [Fact]
+    public void ChartDataKeepsItsLimitsAndFillsInFromThePreviousChart() => InEnglish(() =>
     {
         var first = new ChartData(Bars(), null);
         var pie = new ChartData(new Step("donut"), first);
@@ -100,10 +124,10 @@ public class ToolsTests
         Assert.Equal(new[] { 40d, 90d }, Tools.Data(new Step("donut"), Bars()).Values);
         Assert.Equal("1,234.5", ChartData.Number(1234.5));
         Assert.Equal("80.0%", ChartArt.Percent(0.8));
-    }
+    });
 
     [Fact]
-    public void ChartLayoutScalesBarsAndSplitsTheRing()
+    public void ChartLayoutScalesBarsAndSplitsTheRing() => InEnglish(() =>
     {
         var art = new ChartArt(new ChartData(new Step("bar", Labels: new[] { "A", "B", "C" }, Values: new[] { 10d, 40d, 0d }), null));
         var bars = art.Bars();
@@ -127,7 +151,7 @@ public class ToolsTests
         Assert.Contains(scene.Items.OfType<SceneText>(), t => t.Text == "80.0%");
         Assert.Contains(scene.Items.OfType<SceneText>(), t => t.Text == "100");
         Assert.All(scene.Items.OfType<SceneText>(), t => Assert.True(t.Box.MinX >= 0 && t.Box.MaxX <= 1040 && t.Box.MinY >= 0 && t.Box.MaxY <= 620));
-    }
+    });
 
     [Fact]
     public void RevisingAChartReplacesItAndTheDraftFollowsTheLastFile()

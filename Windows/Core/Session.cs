@@ -156,7 +156,7 @@ sealed class Session
     /// The display the bars are on. Requests for the other screen are resolved against it.
     public DesktopDisplay Display { get; set; }
     /// The displays to choose from. Tests set it; otherwise the system is asked each time.
-    public DisplayTopology? Topology;
+    public DisplayTopology? Topology { get; set; }
     readonly Dictation speech;
     readonly SoundMonitor sounds;
     readonly Dictionary<Guid, EventTriggerEngine> audioTriggers = new();
@@ -1121,7 +1121,7 @@ sealed class Session
     /// Loads the model client for a request. Tests replace it.
     public Func<Profile, CancellationToken, Task<Provider>> LoadProvider = (profile, token) => Provider.Load(profile, token);
     /// The apps a request can name. Tests set it; otherwise the installed and running apps are read.
-    public Func<AppCatalog>? Apps;
+    public Func<AppCatalog>? Apps { get; set; }
 
     // Every response this client reads first reports its limits for this worker only.
     async Task<Provider> Client(Worker worker, Profile config, CancellationToken token)

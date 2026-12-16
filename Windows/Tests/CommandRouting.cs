@@ -223,4 +223,33 @@ public class CommandRouting
         Assert.Equal("Stopped · Alpha", notice.Caption);
         return Task.CompletedTask;
     });
+
+    [Fact]
+    public void TestSessionVoiceToTypedChannelSteering() => MainActor.Run(async () =>
+    {
+        var (session, desktop, speech) = Sessions.Make();
+        session.ToggleMic();
+        speech.Hear!("Can you hear me?", true);
+        desktop.Clock.Advance(900);
+        await Task.Yield();
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        // A typed follow-up restyles the spoken reply while the microphone stays on.
+        session.Submit("make it red");
+        Assert.True(session.Listening);
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        Assert.Equal("#FF334F", session.Reply?.Style.Color);
+        // A typed correction beats a spoken hypothesis whose final arrives late.
+        var late = speech.Hear!;
+        late("open notepad", false);
+        session.Submit("Can you hear me?");
+        late("open notepad", true);
+        desktop.Clock.Advance(2000);
+        await Task.Yield();
+        Assert.Single(session.Workers);
+        Assert.Equal("I can read your message", session.Reply?.Text);
+        Assert.Empty(desktop.Calls);
+        session.Submit("Meanwhile, can you hear me?");
+        Assert.Equal(2, session.Workers.Count);
+        session.Stop();
+    });
 }

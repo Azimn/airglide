@@ -145,7 +145,7 @@ public sealed class VisualToolsTests : IDisposable
     // Route, terrain and derived chart overlay
 
     [Fact]
-    public void TestSD29RouteOverlayValidationRecordsMismatchesAndRendersWithoutAccumulation()
+    public void TestRouteOverlayValidationRecordsMismatchesAndRendersWithoutAccumulation()
     {
         var tools = MakeTools();
         var profile = new ElevationPoint[] { new(0.0, 120), new(10.0, 540), new(22.5, 1160), new(35.0, 720), new(46.9, 180) };
@@ -194,7 +194,7 @@ public sealed class VisualToolsTests : IDisposable
     }
 
     [Fact]
-    public void TestSD29DetectsUnitMismatchAndOverlappingBands()
+    public void TestDetectsUnitMismatchAndOverlappingBands()
     {
         var profile = new ElevationPoint[] { new(0, 100), new(20, 500) };
         var bands = new OverlayBand[] { new("Leg 1", start: 0, end: 12, unit: RouteUnit.Kilometers), new("Leg 2", start: 10, end: 20) };
@@ -208,7 +208,7 @@ public sealed class VisualToolsTests : IDisposable
     // Capture a region, transfer it to an email draft, record a region
 
     [Fact]
-    public async Task TestSD30CaptureRegionAndTransferToUnsentMailDraft()
+    public async Task TestCaptureRegionAndTransferToUnsentMailDraft()
     {
         var chart = new ChartData(new Step("bar", Title: "Route", Labels: new[] { "D1", "D2" }, Values: new[] { 10d, 14d }), null);
         byte[] chartPNG = ChartArtRenderer.RenderPNG(new ChartArt(chart)).Data;
@@ -243,7 +243,7 @@ public sealed class VisualToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD30DeniedAccessInvalidCropChangedTargetRetriesAndCancellation()
+    public async Task TestDeniedAccessInvalidCropChangedTargetRetriesAndCancellation()
     {
         var display = TestDesktop();
         var half = new CGRect(0.1, 0.1, 0.5, 0.5);
@@ -289,7 +289,7 @@ public sealed class VisualToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD30RegionVideoRecordingVerifiesNewFileAndDurationForKate()
+    public async Task TestRegionVideoRecordingVerifiesNewFileAndDurationForKate()
     {
         var display = TestDesktop();
         var recorder = new StubVideoRecorder(measuredDuration: 3.12);
@@ -314,7 +314,7 @@ public sealed class VisualToolsTests : IDisposable
     // Live discussion diagramming and the stop control
 
     [Fact]
-    public async Task TestSD32LiveDiagramTracksTopicsRevisesWithoutDuplicationStopsAndExportsExcalidraw()
+    public async Task TestLiveDiagramTracksTopicsRevisesWithoutDuplicationStopsAndExportsExcalidraw()
     {
         var display = TestDesktop();
         var tools = MakeTools();
@@ -359,7 +359,7 @@ public sealed class VisualToolsTests : IDisposable
     // Countdown reference, freehand drawing and annotations that stay put
 
     [Fact]
-    public async Task TestSD58CountdownReferencePortraitRevisionWithoutAccumulationAndPersistentAnnotations()
+    public async Task TestCountdownReferencePortraitRevisionWithoutAccumulationAndPersistentAnnotations()
     {
         var display = TestDesktop();
         var tools = MakeTools();
@@ -414,7 +414,7 @@ public sealed class VisualToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD58CountdownCancellationStopsBeforeCapture()
+    public async Task TestCountdownCancellationStopsBeforeCapture()
     {
         var display = TestDesktop();
         var captureStub = new StubCaptureProvider();

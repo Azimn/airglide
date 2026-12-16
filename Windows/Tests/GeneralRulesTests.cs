@@ -57,7 +57,7 @@ public class GeneralRulesTests
     }
 
     [Fact]
-    public void TestSD16EditablePreferencesSaveReadbackFreshSessionConflictAndRemoval()
+    public void TestEditablePreferencesSaveReadbackFreshSessionConflictAndRemoval()
     {
         var defaults = MakeIsolatedDefaults();
 
@@ -114,7 +114,7 @@ public class GeneralRulesTests
     }
 
     [Fact]
-    public void TestSD17MemorySurfaceScoresAcrossRoundsDraftPauseResetAndFreshLaunch()
+    public void TestMemorySurfaceScoresAcrossRoundsDraftPauseResetAndFreshLaunch()
     {
         var defaults = MakeIsolatedDefaults();
 
@@ -163,7 +163,7 @@ public class GeneralRulesTests
     }
 
     [Fact]
-    public void TestSD54ConditionalSpeechMarkerDuringUnrelatedTaskRepositionAndStop()
+    public void TestConditionalSpeechMarkerDuringUnrelatedTaskRepositionAndStop()
     {
         var defaults = MakeIsolatedDefaults();
 

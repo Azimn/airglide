@@ -565,6 +565,7 @@ static class SessionDesktopChecks
                 Checks.Skip("No Microsoft Edge window opened here");
                 return;
             }
+            bar.Display.Screen = Forms.Screen.PrimaryScreen!.Bounds;
             SetForegroundWindow(window);
             await Task.Delay(1500);
             var session = bar.Session;

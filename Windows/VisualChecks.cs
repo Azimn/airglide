@@ -18,16 +18,6 @@ static class VisualChecks
             File.WriteAllBytes(Path.Combine(folder, name), data);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        if (!name.EndsWith(".png") || Program.Option("--test") is not string report) return;
-        var image = Png.Decode(data);
-        int width = image.Width / 2, height = image.Height / 2;
-        var small = new byte[width * height * 4];
-        for (int y = 0; y < height; y++)
-            for (int x = 0; x < width; x++)
-                for (int c = 0; c < 3; c++)
-                    small[(y * width + x) * 4 + c] = (byte)((image.Rgba[(2 * y * image.Width + 2 * x) * 4 + c] + image.Rgba[(2 * y * image.Width + 2 * x + 1) * 4 + c] +
-                        image.Rgba[((2 * y + 1) * image.Width + 2 * x) * 4 + c] + image.Rgba[((2 * y + 1) * image.Width + 2 * x + 1) * 4 + c]) / 4);
-        File.AppendAllText(report, $"PICTURE {name} {Convert.ToBase64String(Jpeg.Encode(small, width, height, 60))}\n");
     }
 
     static bool Near((byte[] Rgba, int Width, int Height) image, double x, double y, string hex, int tolerance = 40)

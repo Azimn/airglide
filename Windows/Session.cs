@@ -156,18 +156,6 @@ partial class Bar
     }
 }
 
-sealed class BarSpeech : ISessionSpeech
-{
-    public readonly Voice Voice;
-    public BarSpeech(Voice voice) { Voice = voice; }
-    public bool Playing => Voice.Playing;
-    public bool Ready => Vault.Read(Voice.Account).Length != 0;
-    public void Stop() => Voice.Stop();
-    public void Queue(string text, SpeechSettings settings, CancellationToken cancel) => Voice.Queue(text, settings, cancel: cancel);
-    public Task Listen(Func<bool> muted, Action<double> level, Action<string> heard, CancellationToken token) =>
-        Speech.Listen(Program.Option("--voice-file"), muted, level, heard, token);
-}
-
 #if DEBUG
 static class SessionChecks
 {

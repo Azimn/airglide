@@ -6,8 +6,36 @@ using System.Threading.Tasks;
 
 namespace Airglide;
 
+/// Time that only moves when a test says so. Waits come due in order as it advances.
+sealed class FakeClock
+{
+    public DateTimeOffset Now = DateTimeOffset.UnixEpoch;
+    readonly List<(DateTimeOffset Due, TaskCompletionSource Wake)> timers = new();
+
+    public Task Sleep(int milliseconds, CancellationToken token)
+    {
+        var wake = new TaskCompletionSource();
+        timers.Add((Now + TimeSpan.FromMilliseconds(milliseconds), wake));
+        token.Register(() => wake.TrySetCanceled(token));
+        return wake.Task;
+    }
+
+    public void Advance(double milliseconds)
+    {
+        var target = Now + TimeSpan.FromMilliseconds(milliseconds);
+        while (timers.Where(timer => timer.Due <= target).OrderBy(timer => timer.Due).ToList() is { Count: > 0 } due)
+        {
+            timers.Remove(due[0]);
+            if (due[0].Due > Now) Now = due[0].Due;
+            due[0].Wake.TrySetResult();
+        }
+        Now = target;
+    }
+}
+
 sealed class FakeDesktop : ISessionDesktop
 {
+    public readonly FakeClock Clock = new();
     public readonly List<string> Calls = new();
     public TaskCompletionSource<Result>? Gate;
     public bool FullScreen;
@@ -48,33 +76,57 @@ sealed class FakeDesktop : ISessionDesktop
     }
 }
 
-sealed class FakeSpeech : ISessionSpeech
+sealed class FakeSpeech : Dictation
 {
-    public bool Playing { get; set; }
-    public bool Ready { get; set; } = true;
-    public int Stops;
-    public readonly List<string> Spoken = new();
-    public Action<string>? Hear;
-    public void Stop() => Stops++;
-    public void Queue(string text, SpeechSettings settings, CancellationToken cancel) => Spoken.Add(text);
-    public async Task Listen(Func<bool> muted, Action<double> level, Action<string> heard, CancellationToken token)
+    public int Starts, Stops;
+    public readonly List<string> Typed = new();
+    public Locale? Locale;
+    public Action<string, bool>? Hear;
+    public Action<double>? Level;
+    public Action<string>? Fail;
+    public Task Start(Action<string, bool> onText, Action<double> onLevel, Action<string> onError, CancellationToken token = default)
     {
-        Hear = heard;
-        level(.5);
-        await Task.Delay(Timeout.Infinite, token);
+        Starts++;
+        Hear = onText;
+        Level = onLevel;
+        Fail = onError;
+        return Task.CompletedTask;
+    }
+    public void Stop() => Stops++;
+    public void SetLocale(Locale? locale) => Locale = locale;
+    public void NotifyTypedInput(string text) => Typed.Add(text);
+}
+
+sealed class FakeVoice : SpeechSynthesizing, AudioPlaying
+{
+    public readonly List<string> Spoken = new();
+    public TaskCompletionSource? Playing;
+    public Task<byte[]> Audio(string text, SpeechSettings settings, CancellationToken token = default)
+    {
+        Spoken.Add(text);
+        return Task.FromResult(new byte[] { 1 });
+    }
+    public async Task Play(byte[] data, Action<double> onLevel, CancellationToken token = default)
+    {
+        onLevel(.4);
+        if (Playing != null) await Playing.Task.WaitAsync(token);
     }
 }
 
 static class Sessions
 {
-    public static (Session session, FakeDesktop desktop, FakeSpeech speech) Make(Profile? launch = null)
+    public static (Session session, FakeDesktop desktop, FakeSpeech speech) Make(Profile? launch = null, FakeVoice? voice = null)
     {
         var desktop = new FakeDesktop();
         var speech = new FakeSpeech();
-        var session = new Session(desktop, speech, new Preferences(), new UserDefaults())
+        voice ??= new FakeVoice();
+        var narration = new SpeechOutput(new SpeechSettings(), new UserDefaults(), () => Task.FromResult<SpeechSynthesizing>(voice),
+            voice, cooldown: TimeSpan.Zero);
+        var session = new Session(desktop, speech, new Preferences(), new UserDefaults(), narration: narration)
         {
             LaunchSettings = launch,
-            Sleep = (_, _) => Task.CompletedTask,
+            Sleep = desktop.Clock.Sleep,
+            Now = () => desktop.Clock.Now,
             Display = new DesktopDisplay(1, Area(0), Area(0)),
             Topology = Displays(false)
         };
@@ -123,16 +175,25 @@ public class SessionTests
     [Fact]
     public void SpokenRequestKeepsTheDraftAndAnswersAloud() => MainActor.Run(async () =>
     {
-        var (session, _, speech) = Sessions.Make();
-        session.Output.Enabled = true;
+        var voice = new FakeVoice();
+        var (session, _, _) = Sessions.Make(voice: voice);
+        session.SetOutput(new SpeechSettings { Enabled = true });
         session.Draft = "half typed";
         session.Submit("Can you hear me?", true);
-        await session.Current.Finished();
+        await session.Narration.WaitUntilIdle();
         Assert.Equal("half typed", session.Draft);
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
-        Assert.Equal(new[] { "Yes, I can hear you" }, speech.Spoken);
+        Assert.Equal(new[] { "Yes, I can hear you" }, voice.Spoken);
+        session.SetOutput(new SpeechSettings { Enabled = true, Mode = SpeechSelectionMode.SelectedOnly });
+        session.Submit("Can you hear me?", true);
+        await session.Narration.WaitUntilIdle();
+        Assert.Single(voice.Spoken);
         session.Submit("Read that aloud.");
-        Assert.Equal(2, speech.Spoken.Count);
+        await session.Narration.WaitUntilIdle();
+        Assert.Equal(2, voice.Spoken.Count);
+        session.Stop();
+        session.Submit("Read it aloud");
+        Assert.Equal("Choose a reply first.", session.Status);
     });
 
     [Fact]
@@ -333,9 +394,14 @@ public class SessionTests
     [Fact]
     public void PreviewPointsThenAnswers() => MainActor.Run(async () =>
     {
-        var (session, _, _) = Sessions.Make();
+        var (session, desktop, _) = Sessions.Make();
         session.Submit("/demo");
         var worker = session.Current;
+        Assert.Null(worker.Flight);
+        desktop.Clock.Advance(600);
+        Assert.NotNull(worker.Flight);
+        Assert.True(worker.Running);
+        desktop.Clock.Advance(3200);
         await worker.Finished();
         Assert.Equal(new CGRect(5, 758.4, 52, 40), worker.Flight?.Highlight);
         Assert.Equal("Ready when you are", session.Reply?.Text);
@@ -347,36 +413,129 @@ public class SessionTests
         var (session, _, speech) = Sessions.Make();
         session.ToggleMic();
         Assert.True(session.Listening && session.Active);
+        Assert.Equal(1, speech.Starts);
+        speech.Level!(.5);
         Assert.True(session.Meter.Level > 0);
-        speech.Hear!("Can you hear me?");
+        speech.Hear!("Can you", false);
+        Assert.Equal("Can you", session.Status);
+        speech.Hear!("Can you hear me?", true);
+        await Task.Yield();
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
-        speech.Hear!("Stop listening.");
+        Assert.Equal(2, speech.Starts);
+        speech.Hear!("Stop listening.", true);
+        await Task.Yield();
         Assert.False(session.Listening);
         Assert.Equal(0, session.Meter.Level);
         Assert.NotNull(session.Reply);
         session.ToggleMic();
-        speech.Hear!("Stop");
+        speech.Hear!("Stop", true);
+        await Task.Yield();
         Assert.False(session.Listening);
         Assert.Null(session.Reply);
-        await Task.Yield();
     });
 
     [Fact]
-    public void SpokenRepliesNeedAVoiceKey() => MainActor.Run(() =>
+    public void AHypothesisBecomesARequestAfterTheRoomGoesQuiet() => MainActor.Run(async () =>
     {
-        var (session, _, speech) = Sessions.Make();
+        var (session, desktop, speech) = Sessions.Make();
+        session.ToggleMic();
+        speech.Level!(.5);
+        speech.Hear!("Can you hear me", false);
+        desktop.Clock.Advance(200);
+        speech.Level!(.5);
+        desktop.Clock.Advance(300);
+        Assert.Null(session.Reply);
+        Assert.Equal("Can you hear me", session.Status);
+        desktop.Clock.Advance(100);
+        await Task.Yield();
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        Assert.Equal(2, speech.Starts);
+        desktop.Clock.Advance(46000);
+        Assert.Equal(3, speech.Starts);
+        speech.Hear!("  ", true);
+        Assert.Equal(3, speech.Starts);
+        desktop.Clock.Advance(150);
+        Assert.Equal(4, speech.Starts);
+        session.StopVoice();
+        desktop.Clock.Advance(60000);
+        Assert.Equal(4, speech.Starts);
+    });
+
+    [Fact]
+    public void TypedInputSupersedesAHypothesisStillWaitingForSilence() => MainActor.Run(async () =>
+    {
+        var (session, desktop, speech) = Sessions.Make();
+        session.ToggleMic();
+        speech.Level!(.5);
+        var early = speech.Hear!;
+        early("open notepad", false);
+        session.Submit("Can you hear me?");
+        Assert.Equal(new[] { "Can you hear me?" }, speech.Typed);
+        Assert.Equal("I can read your message", session.Reply?.Text);
+        desktop.Clock.Advance(1000);
+        early("open notepad", true);
+        for (int i = 0; i < 5; i++) await Task.Yield();
+        Assert.Single(session.Workers);
+        Assert.Equal("I can read your message", session.Reply?.Text);
+        speech.Fail!("Microphone unavailable.");
+        Assert.False(session.Listening);
+        Assert.Equal("Microphone unavailable.", session.Status);
+        session.Submit("Listen in Mandarin");
+        Assert.Equal("zh-CN", speech.Locale?.Identifier);
+        Assert.Equal("普通话", session.Status);
+    });
+
+    [Fact]
+    public void SpokenRepliesGateTheMicrophoneAndNeedAVoiceKey() => MainActor.Run(async () =>
+    {
+        var voice = new FakeVoice { Playing = new() };
+        var (session, _, speech) = Sessions.Make(voice: voice);
         int opened = 0;
         session.OpenVoice = () => opened++;
-        speech.Ready = false;
-        session.ToggleOutput();
+        session.Narration.ToggleOutput(() => false, session.OpenVoice);
         Assert.Equal(1, opened);
         Assert.False(session.Output.Enabled);
-        speech.Ready = true;
-        session.ToggleOutput();
+        session.Narration.ToggleOutput(() => true);
         Assert.True(session.Output.Enabled);
+        session.ToggleMic();
+        int before = speech.Stops;
+        session.Submit("Can you hear me?", true);
+        for (int i = 0; i < 50 && !session.Speaking; i++) await Task.Delay(10);
+        Assert.True(session.Speaking && session.Active);
+        Assert.True(speech.Stops > before);
+        speech.Hear!("Stop", true);
+        Assert.True(session.Listening);
+        voice.Playing.SetResult();
+        await session.Narration.WaitUntilIdle();
+        Assert.True(session.Listening);
         session.ToggleOutput();
         Assert.False(session.Output.Enabled);
-        return Task.CompletedTask;
+        session.Stop();
+    });
+
+    [Fact]
+    public void SoundRulesFireOnlyWhileListeningAndNeverApproveConsequentialWork() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        double uptime = 100;
+        session.Uptime = () => uptime;
+        session.SaveRule(new Rule(new RuleTrigger.Sound(SoundCue.Snap), "calculate 2+2"));
+        session.HeardSound(SoundCue.Snap);
+        Assert.Empty(session.Workers);
+        session.ToggleMic();
+        session.HeardSound(SoundCue.Clap);
+        Assert.Empty(session.Workers);
+        session.HeardSound(SoundCue.Snap);
+        await session.Current.Finished();
+        Assert.Equal("direct calculate 2+2", session.Reply?.Text);
+        uptime += 30;
+        session.SaveRule(new Rule(new RuleTrigger.Sound(SoundCue.Clap), "send the email to everyone"));
+        session.HeardSound(SoundCue.Clap);
+        Assert.Single(session.Workers);
+        Assert.Equal("Review the sound shortcut and submit it to continue.", session.Status);
+        Assert.Equal("send the email to everyone", session.Draft);
+        Assert.Single(desktop.Calls);
+        session.Stop();
     });
 
     [Fact]
@@ -425,7 +584,7 @@ public class SessionTests
     public void AppRulesFireOnceWhileTheBarIsIdle() => MainActor.Run(() =>
     {
         var (session, desktop, _) = Sessions.Make();
-        var now = DateTimeOffset.UnixEpoch;
+        var now = desktop.Clock.Now;
         session.Now = () => now;
         session.SaveRule(new Rule(new RuleTrigger.Application("Notepad"), NativeRuleAction.Enter.RawValue));
         session.ActivatedApp("Notepad", null);

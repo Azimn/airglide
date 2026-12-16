@@ -103,7 +103,12 @@ sealed partial class Bar : Window, IDisposable
         voice = source?.voice ?? new();
         studio = source?.studio ?? new();
         desktop = source?.desktop.Fork() ?? new();
-        session = source?.session ?? new Session(new Host(this),new BarSpeech(voice),prefs) { LaunchSettings = launch };
+        if (source != null) session = source.session;
+        else
+        {
+            var sounds = new SoundMonitor();
+            session = new Session(new Host(this),new Speech(sounds),prefs,sounds: sounds) { LaunchSettings = launch };
+        }
         assistant = forked ?? session.Current;
         worker = new(this);
         ShowActivated = source == null;
@@ -217,7 +222,12 @@ sealed partial class Bar : Window, IDisposable
         session.OpenSettings = () => Configure();
         session.OpenVoice = () => Configure(true);
         session.OpenRules = ShowRules;
-        session.Changed += () => { foreach (var agent in agents.ToArray()) agent.Redraw(); };
+        session.Changed += () =>
+        {
+            // The older settings window and the speaker button read the voice from the preferences.
+            if (settings == null) prefs.Voice = session.Output;
+            foreach (var agent in agents.ToArray()) agent.Redraw();
+        };
         session.Meter.Changed += () =>
         {
             foreach (var agent in agents) agent.logo.Level = agent.mic != null ? session.Meter.Level : 0;
@@ -300,6 +310,7 @@ sealed partial class Bar : Window, IDisposable
         settings = new Settings(prefs,voice,audio);
         settings.Closed += (_,_) =>
         {
+            session.SetOutput(prefs.Voice);
             if (settings.ModelChanged)
             {
                 session.ApplyModels();

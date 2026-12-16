@@ -39,18 +39,6 @@ interface ISessionDesktop
     ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic);
 }
 
-/// Listening and spoken replies.
-interface ISessionSpeech
-{
-    /// True while a spoken reply is audible, so the microphone can ignore it.
-    bool Playing { get; }
-    /// False until a voice key is saved.
-    bool Ready { get; }
-    void Stop();
-    void Queue(string text, SpeechSettings settings, CancellationToken cancel);
-    Task Listen(Func<bool> muted, Action<double> level, Action<string> heard, CancellationToken token);
-}
-
 /// Owns the request pipeline and everything the assistants share: the team, the status,
 /// listening, the pending review, the models, the rules and the one input lane. The bar
 /// windows only draw it.
@@ -82,8 +70,11 @@ sealed class Session
     public bool Compact { get; private set; } = true;
     public VoiceMeter Meter { get; } = new();
     public Step? Pending { get; private set; }
-    public SpeechSettings Output => Models.Voice;
-    public bool Speaking => speech.Playing;
+    readonly SpeechOutput narration;
+    public SpeechOutput Narration => narration;
+    public SpeechSettings Output => narration.Settings;
+    public bool Speaking => narration.Speaking;
+    public bool Synthesizing => narration.Synthesizing;
     public Action OpenVoice = () => { };
     public Preferences Models { get; }
     Profile? launchSettings;
@@ -104,7 +95,9 @@ sealed class Session
     public DesktopDisplay Display { get; set; }
     /// The displays to choose from. Tests set it; otherwise the system is asked each time.
     public DisplayTopology? Topology;
-    readonly ISessionSpeech speech;
+    readonly Dictation speech;
+    readonly SoundMonitor sounds;
+    readonly Dictionary<Guid, EventTriggerEngine> audioTriggers = new();
     public RuleStore RuleStore { get; }
     public IReadOnlyList<Rule> Rules { get; private set; }
     public Action OpenRules = () => { };
@@ -125,7 +118,11 @@ sealed class Session
     public bool ResumeUsage(Worker worker, UsageRecoveryAction action) =>
         extras.TryGetValue(worker, out var kept) && kept.UsageResume?.TrySetResult(action) == true;
     DateTimeOffset nextAppTrigger = DateTimeOffset.MinValue;
-    CancellationTokenSource? mic, narration;
+    readonly LocalSpeech localSpeech;
+    DateTimeOffset lastSound;
+    CancellationTokenSource? voiceTask, silence;
+    Guid voiceTurn = Guid.NewGuid();
+    string partial = "";
     readonly HumanTakeoverMonitor takeover = new();
     readonly ReviewGate reviewGate = new();
     public ReviewGate ReviewGate => reviewGate;
@@ -135,14 +132,25 @@ sealed class Session
     /// The time, and the wait between the steps of the preview. Tests replace them.
     public Func<DateTimeOffset> Now = () => DateTimeOffset.Now;
     public Func<int, CancellationToken, Task> Sleep = Task.Delay;
+    /// Seconds on a clock that never goes back, for telling repeated sounds apart.
+    public Func<double> Uptime = () => Environment.TickCount64 / 1000.0;
 
-    public Session(ISessionDesktop desktop, ISessionSpeech speech, Preferences? models = null, UserDefaults? ruleDefaults = null)
+    public Session(ISessionDesktop desktop, Dictation speech, Preferences? models = null, UserDefaults? ruleDefaults = null,
+        SoundMonitor? sounds = null, SpeechOutput? narration = null, LocalSpeech? localSpeech = null)
     {
         Desktop = desktop;
         this.speech = speech;
+        this.sounds = sounds ?? new SoundMonitor();
+        this.narration = narration ?? new SpeechOutput();
+        this.localSpeech = localSpeech ?? new LocalSpeech();
         Models = models ?? Preferences.Load();
         RuleStore = new RuleStore(ruleDefaults ?? UserDefaults.Standard);
         Rules = RuleStore.Rules.ToList();
+        lastSound = Now();
+        this.narration.Changed += Publish;
+        this.narration.OnError = message => Status = "Voice · " + message;
+        this.narration.OnLevel = level => Meter.Level = level;
+        this.narration.OnListeningGateChange = GateMicrophone;
     }
 
     void Publish() => Changed?.Invoke();
@@ -162,9 +170,12 @@ sealed class Session
     void RefreshRules(string message)
     {
         Rules = RuleStore.Rules.ToList();
+        foreach (var id in audioTriggers.Keys.Where(id => !Rules.Any(rule => rule.Id == id && rule.Enabled)).ToArray())
+            audioTriggers.Remove(id);
         foreach (var worker in Workers.Where(worker => worker.Running).ToArray())
             if (sourceRules.TryGetValue(worker.Id, out var source) && !Rules.Contains(source)) CancelTask(worker);
         Status = message;
+        ListenForSounds();
     }
 
     void ChangeRule(RuleDirective directive)
@@ -184,6 +195,39 @@ sealed class Session
             case RuleDirectiveResult.MemoryUpdated memory: Status = memory.Message; break;
             default: OpenRules(); break;
         }
+    }
+
+    void ListenForSounds()
+    {
+        var watched = Rules.Where(rule => rule.Enabled && rule.Trigger is RuleTrigger.Sound)
+            .Select(rule => AudioCueKind.From(((RuleTrigger.Sound)rule.Trigger).Cue)).Distinct().ToList();
+        if (!Listening || Speaking || watched.Count == 0) { sounds.Stop(); return; }
+        sounds.Start(watched, HeardEvent,
+            () => Status = "Sound recognition unavailable. Restart listening to retry.");
+    }
+
+    public void HeardSound(SoundCue cue) =>
+        HeardEvent(new AudioTriggerEvent(AudioCueKind.From(cue), 1, SignalCertainty.High, Uptime()));
+
+    public void HeardEvent(AudioTriggerEvent heard)
+    {
+        if (!Listening || Speaking || Synthesizing || Pending != null || heard.Cue.SoundCue is not { } cue) return;
+        RuleStore.FireSimultaneousTriggers(new RuleTrigger.Sound(cue), Desktop.ActiveApp, rule =>
+        {
+            if (!audioTriggers.TryGetValue(rule.Id, out var engine)) audioTriggers[rule.Id] = engine = new EventTriggerEngine();
+            engine.Sync(new[] { rule });
+            double now = Uptime();
+            if (engine.Evaluate(new TriggerSignal.Audio(heard), now: now) is not TriggerDispatchDecision.Fire fire) return;
+            if (fire.RequiresReview)
+            {
+                // Never treat a noise as authorization to start a consequential workflow.
+                engine.DenyPending(heard.Id, now);
+                if (Draft.Length == 0) Draft = rule.Task;
+                Status = "Review the sound shortcut and submit it to continue.";
+            }
+            else if (NativeRuleAction.From(rule.Task) is { } action) PerformRuleAction(action);
+            else RunRequest(rule.Task, true, rule);
+        });
     }
 
     public void ActivatedApp(string name, string? bundle)
@@ -245,7 +289,7 @@ sealed class Session
         LaunchSettings = null;
     }
 
-    public bool Active => Running || Listening || Speaking;
+    public bool Active => Running || Listening || Speaking || Synthesizing;
 
     public void Expand()
     {
@@ -345,29 +389,123 @@ sealed class Session
     }
 
     /// Starts listening, or stops if it already is.
-    public async void ToggleMic()
+    public void ToggleMic()
     {
         if (Listening) { StopVoice(); return; }
         SilenceReply();
         status = "";
         Listening = true;
-        var run = mic = new CancellationTokenSource();
+        ListenForSounds();
         Fold();
-        try { await speech.Listen(() => speech.Playing, UpdateLevel, VoiceCommand, run.Token); }
-        catch (OperationCanceledException) { }
-        catch (Exception e) { if (mic == run) VoiceError(e.Message); }
-        finally { if (mic == run) StopVoice(); }
+        if (CommandLine.Value("--whisper") is { } model)
+        {
+            Status = "Preparing speech";
+            var run = voiceTask = new CancellationTokenSource();
+            _ = ListenLocally(model, run.Token);
+            return;
+        }
+        StartDictation();
+    }
+
+    async Task ListenLocally(string model, CancellationToken token)
+    {
+        try
+        {
+            // Resolve model access and first-launch checks before starting the audio clock.
+            await LocalSpeech.Transcribe(new float[16000], 16000, model, token);
+            token.ThrowIfCancellationRequested();
+            Status = "";
+            await localSpeech.Start(model, CommandLine.Value("--voice-file"), sounds, VoiceCommand, UpdateLevel,
+                VoiceError, StopVoice, token);
+        }
+        catch (Exception e)
+        {
+            if (!token.IsCancellationRequested) VoiceError(e.Message);
+        }
+    }
+
+    void StartDictation(bool afterIdle = false)
+    {
+        voiceTask?.Cancel();
+        var turn = voiceTurn = Guid.NewGuid();
+        var run = voiceTask = new CancellationTokenSource();
+        _ = Dictate(turn, afterIdle, run.Token);
+    }
+
+    async Task Dictate(Guid turn, bool afterIdle, CancellationToken token)
+    {
+        try
+        {
+            if (afterIdle) await Sleep(150, token);
+            token.ThrowIfCancellationRequested();
+            if (!Listening || Speaking) return;
+            await speech.Start((words, final) =>
+            {
+                if (voiceTurn == turn) Heard(words, final);
+            }, level =>
+            {
+                if (voiceTurn == turn) UpdateLevel(level);
+            }, message =>
+            {
+                if (voiceTurn == turn) VoiceError(message);
+            }, token);
+            // Renew an idle recognition task without disturbing a live utterance.
+            await Sleep(45000, token);
+            while (partial.Length != 0 || Now() < lastSound + TimeSpan.FromSeconds(1)) await Sleep(1000, token);
+            if (Listening && !Speaking && !token.IsCancellationRequested) StartDictation();
+        }
+        catch (Exception e)
+        {
+            if (!token.IsCancellationRequested) VoiceError(e.Message);
+        }
     }
 
     void UpdateLevel(double input)
     {
+        if (input > 0.08) lastSound = Now();
         double level = Meter.Level;
         double next = level + (input - level) * (input > level ? 0.48 : 0.16);
         if (Math.Abs(next - level) > 0.002) Meter.Level = next;
     }
 
+    void Heard(string words, bool final)
+    {
+        if (!Listening || Speaking) return;
+        if (string.IsNullOrWhiteSpace(words))
+        {
+            if (final && partial.Length == 0) StartDictation(afterIdle: true);
+            return;
+        }
+        if (!final && words == partial) return;
+        partial = words;
+        if (!Running && Reply == null) Status = words;
+        silence?.Cancel();
+        var wait = silence = new CancellationTokenSource();
+        _ = Settle(words, final, wait.Token);
+    }
+
+    // A hypothesis becomes a request once the room has been quiet for a moment.
+    async Task Settle(string words, bool final, CancellationToken token)
+    {
+        if (!final)
+        {
+            try
+            {
+                await Sleep(150, token);
+                while (lastSound + TimeSpan.FromMilliseconds(360) - Now() is { } quiet && quiet > TimeSpan.Zero)
+                    await Sleep(Math.Max(1, (int)quiet.TotalMilliseconds), token);
+            }
+            catch (OperationCanceledException) { return; }
+        }
+        if (token.IsCancellationRequested) return;
+        partial = "";
+        VoiceCommand(words);
+        if (Listening) StartDictation();
+    }
+
     void VoiceCommand(string words)
     {
+        if (narration.ShouldIgnoreHeardInput(words)) return;
         string normalized = TrimPunctuation(words.ToLowerInvariant(), false);
         if (normalized is "stop listening" or "停止监听" or "停止聆听") { StopVoice(); return; }
         if (normalized is "stop" or "disconnect" or "停止" or "取消") { Stop(); return; }
@@ -382,8 +520,13 @@ sealed class Session
 
     public void StopVoice()
     {
-        mic?.Cancel();
-        mic = null;
+        voiceTurn = Guid.NewGuid();
+        sounds.Stop();
+        partial = "";
+        voiceTask?.Cancel();
+        silence?.Cancel();
+        speech.Stop();
+        localSpeech.Stop();
         if (Listening) status = "";
         Listening = false;
         Meter.Level = 0;
@@ -404,6 +547,19 @@ sealed class Session
         if (string.IsNullOrWhiteSpace(input)) return;
         if (!spoken)
         {
+            if (Listening)
+            {
+                speech.NotifyTypedInput(input);
+                localSpeech.NotifyTypedInput(input);
+            }
+            // A typed correction supersedes a recognition hypothesis still
+            // waiting for silence. Its late final must never execute too.
+            if (Listening && partial.Length != 0)
+            {
+                silence?.Cancel();
+                partial = "";
+                StartDictation();
+            }
             Draft = "";
             Fold();
         }
@@ -433,8 +589,7 @@ sealed class Session
         if (text is "read that aloud" or "read it aloud" or "read last reply")
         {
             if (Reply is not { } reply) { Status = "Choose a reply first."; return true; }
-            if (speech.Ready) Speak(reply.Text);
-            else OpenVoice();
+            if (!narration.SpeakSelected(reply.Text)) OpenVoice();
             return true;
         }
         if (TaskListQuery.Parse(input) is { } query)
@@ -454,6 +609,15 @@ sealed class Session
             return true;
         }
         if (text is "stop" or "disconnect" or "emergency stop") { Stop(); return true; }
+        if (text is "listen in mandarin" or "listen in english" or "用英语听" or "用中文听")
+        {
+            bool chinese = text.Contains("mandarin") || text.Contains("中文");
+            var locale = new Locale(chinese ? "zh-CN" : "en-US");
+            speech.SetLocale(locale);
+            localSpeech.SetLocale(locale);
+            Status = chinese ? "普通话" : "English";
+            return true;
+        }
         if (text == "go ahead and take control")
         {
             takeover.ResumeAssistantControl();
@@ -776,17 +940,11 @@ sealed class Session
         var answer = new Reply(step.Message.Length == 0 ? "Done" : step.Message)
             { Style = new ReplyStyle().Apply(step.Style ?? new()) };
         worker.Result = answer;
-        if (Selected == worker && Output.Enabled) Speak(answer.Text);
+        if (Selected == worker) narration.SpeakReply(answer.Text);
         worker.Complete(worker.Result, worker.Generation, "");
         worker.Previous = worker.Previous.Append(Prefix(worker.Title)).Append(Prefix(answer.Text)).TakeLast(6).ToList();
         if (Selected == worker) status = "";
         Publish();
-    }
-
-    void Speak(string text)
-    {
-        narration ??= new CancellationTokenSource();
-        speech.Queue(text, Output, narration.Token);
     }
 
     async Task<Result> RunTool(Worker worker, Profile? config, Reply? last, CancellationToken token)
@@ -816,22 +974,41 @@ sealed class Session
 
     public void ToggleOutput()
     {
-        if (!speech.Ready) { OpenVoice(); return; }
-        try
-        {
-            Output.Enabled = !Output.Enabled;
-            if (!Output.Enabled) SilenceReply();
-            Models.Save();
-        }
-        catch (Exception e) { status = e.Message; }
-        Publish();
+        try { narration.ToggleOutput(openVoice: OpenVoice); }
+        catch (Exception e) { Status = e.Message; }
     }
 
-    void SilenceReply()
+    public void SetOutput(SpeechSettings settings)
     {
-        narration?.Cancel();
-        narration = null;
-        speech.Stop();
+        narration.Stop();
+        narration.SetSettings(settings);
+    }
+
+    void SilenceReply() => narration.Stop();
+
+    void GateMicrophone(bool gated)
+    {
+        if (!Listening) return;
+        bool local = CommandLine.Value("--whisper") != null;
+        if (gated)
+        {
+            sounds.Stop();
+            silence?.Cancel();
+            partial = "";
+            if (local) localSpeech.MuteMicrophone(true);
+            else
+            {
+                voiceTurn = Guid.NewGuid();
+                voiceTask?.Cancel();
+                speech.Stop();
+            }
+        }
+        else
+        {
+            ListenForSounds();
+            if (local) localSpeech.MuteMicrophone(false);
+            else StartDictation();
+        }
     }
 
     public void ResetContext() => Stop();

@@ -7,7 +7,7 @@ namespace Airglide;
 
 /// Sends input with SendInput and observes the desktop with Win32 window queries and screen copies.
 /// A display carries the same identifier as in the display topology and is measured in the pixels Windows reports to Airglide.
-sealed class LiveDesktopDriver : DesktopDriver
+sealed partial class LiveDesktopDriver : DesktopDriver
 {
     static UserIssue Blocked => new("Windows blocked this input.");
 
@@ -358,6 +358,34 @@ sealed class LiveDesktopDriver : DesktopDriver
 /// Copies part of the screen with CAPTUREBLT, so other apps' layered windows (drop-downs, menus, tooltips)
 /// are in the picture. Airglide's own windows stay out through their capture exclusion.
 /// One answer, used everywhere, to whether Airglide may send input to a process and read its controls.
+sealed partial class LiveDesktopDriver
+{
+    /// Presses and releases a media key, tagged as Airglide's own like all its input, so the takeover and
+    /// Escape watchers never count it as the person's.
+    public static bool PressMediaKey(byte code)
+    {
+        var inputs = new[]
+        {
+            new MediaInput { Type = 1, Key = code, Flags = 1, Extra = (nuint)HumanInput.OwnInputTag },
+            new MediaInput { Type = 1, Key = code, Flags = 1 | 2, Extra = (nuint)HumanInput.OwnInputTag }
+        };
+        return SendMediaInput((uint)inputs.Length, inputs, Marshal.SizeOf<MediaInput>()) == inputs.Length;
+    }
+
+    // INPUT holding a KEYBDINPUT, 40 bytes on 64-bit Windows: the tag sits in dwExtraInfo at offset 24.
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    struct MediaInput
+    {
+        [FieldOffset(0)] public int Type;
+        [FieldOffset(8)] public ushort Key;
+        [FieldOffset(10)] public ushort Scan;
+        [FieldOffset(12)] public uint Flags;
+        [FieldOffset(16)] public uint Time;
+        [FieldOffset(24)] public nuint Extra;
+    }
+    [DllImport("user32", EntryPoint = "SendInput")] static extern uint SendMediaInput(uint count, MediaInput[] inputs, int size);
+}
+
 static class ProcessRights
 {
     /// True when the process runs with no more rights than Airglide. When Windows will not say what rights a

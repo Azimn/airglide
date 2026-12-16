@@ -116,8 +116,7 @@ sealed partial class SystemMediaPlayer
         key =>
         {
             byte code = key switch { MediaKey.Stop => 0xB2, MediaKey.NextTrack => 0xB0, MediaKey.PreviousTrack => 0xB1, _ => 0xB3 };
-            keybd_event(code, 0, 0, 0);
-            keybd_event(code, 0, 2, 0);
+            LiveDesktopDriver.PressMediaKey(code);
         },
         Environment.ProcessId,
         process =>

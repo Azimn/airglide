@@ -27,6 +27,29 @@ public class MotionTests
     }
 
     [Fact]
+    public void CurvesStartAtRestEndExactlyAndNeverGoBack()
+    {
+        foreach (var curve in new Func<double, double>[] { Motion.EaseOutValue, Motion.CubicOut, Motion.Panel.Ease, Motion.Smooth.Ease })
+        {
+            Assert.Equal(0, curve(0));
+            Assert.Equal(1, curve(1));
+            Assert.Equal(40, Motion.Tween(10, 40, 1.5, curve));
+            Assert.Equal(10, Motion.Tween(10, 40, -1, curve));
+            Assert.InRange(Motion.Tween(10, 40, 0.5, curve), 25, 40.3);
+        }
+        // An ease-out covers most of the distance in the first half.
+        Assert.InRange(Motion.EaseOutValue(0.5), 0.65, 0.9);
+        Assert.Equal(0.875, Motion.CubicOut(0.5));
+        double previous = 0;
+        for (int i = 1; i <= 50; i++)
+        {
+            double value = Motion.EaseOutValue(i / 50.0);
+            Assert.True(value >= previous);
+            previous = value;
+        }
+    }
+
+    [Fact]
     public void RestingCursorCirclesOnlyWhileRunning()
     {
         Assert.Equal(CGPoint.Zero, Motion.RestingCursorOffset(3, 1, running: false, reduceMotion: false));

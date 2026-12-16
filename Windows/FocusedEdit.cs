@@ -309,7 +309,7 @@ sealed partial record FocusedEdit
 static class FocusedEditChecks
 {
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowEx(nint parent, nint after, string kind, string? title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowEx(nint parent, nint after, string? kind, string? title);
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     static extern nint SendMessageTimeout(nint window, int message, nint w, nint l, int flags, int milliseconds, out nint result);
     const int EM_SETSEL = 0x00B1, EM_SETREADONLY = 0x00CF;
@@ -384,25 +384,47 @@ static class FocusedEditChecks
         return "";
     }
 
+    static ProcessStartInfo Script(string script) => new("powershell.exe")
+    {
+        UseShellExecute = false, CreateNoWindow = true,
+        ArgumentList = { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) }
+    };
+
     [Check]
     static async Task TypingReplacesTheSelectionInAnotherApp()
     {
         Checks.Check(await Refused(() => Read(Environment.ProcessId)) == "Place the caret in an editable document or text field, then try again.",
             "Airglide never offers its own windows for typing");
-        var (app, window) = await Front(new ProcessStartInfo("notepad.exe") { UseShellExecute = false });
+        // A classic multiline edit control in a process of its own.
+        var (app, window) = await Front(Script("""
+            Add-Type -AssemblyName System.Windows.Forms
+            $t = New-Object Windows.Forms.TextBox
+            $t.Multiline = $true; $t.Dock = 'Fill'
+            $f = New-Object Windows.Forms.Form
+            $f.Text = 'Airglide edit check'; $f.Width = 420; $f.Height = 200; $f.Controls.Add($t)
+            $f.Add_Shown({ $f.Activate(); $t.Focus() })
+            [Windows.Forms.Application]::Run($f)
+            """));
         if (app == null)
         {
-            Checks.Check(true, "SKIP  Notepad did not take the keyboard on this desktop, so typing into another app's edit control is not checked");
+            Checks.Check(true, "SKIP  An edit control in another process did not take the keyboard here, so typing into it is not checked");
             return;
         }
         try
         {
             int pid = app.Id;
-            var empty = await Read(pid);
-            nint field = FindWindowEx(window, 0, "Edit", null);
-            if (empty.Route != "edit control" || field == 0)
+            nint field = FindWindowEx(window, 0, null, null);
+            FocusedEdit.Selection? empty = null;
+            string problem = "";
+            for (int i = 0; i < 30 && empty?.Route != "edit control"; i++)
             {
-                Checks.Check(true, $"SKIP  This Notepad has no classic edit control (it takes text by {empty.Route}), so the edit control is not checked");
+                try { empty = await Read(pid); }
+                catch (UserIssue issue) { problem = issue.Message; }
+                if (empty?.Route != "edit control") await Task.Delay(100);
+            }
+            if (empty?.Route != "edit control" || field == 0)
+            {
+                Checks.Check(true, "SKIP  The edit control did not hold the keyboard here: " + (empty?.Route ?? problem));
                 return;
             }
             await empty.Insert("Dear team, hello there.", pid).WaitAsync(TimeSpan.FromSeconds(15));
@@ -440,9 +462,7 @@ static class FocusedEditChecks
             $w.Add_ContentRendered({ $w.Activate(); $t.Focus(); $t.Select(8, 4) })
             $w.ShowDialog() | Out-Null
             """;
-        var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true,
-            ArgumentList = { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) } };
-        var (app, _) = await Front(info);
+        var (app, _) = await Front(Script(script));
         if (app == null)
         {
             Checks.Check(true, "SKIP  A text field in another process did not take the keyboard here, so typing through UI Automation is not checked");

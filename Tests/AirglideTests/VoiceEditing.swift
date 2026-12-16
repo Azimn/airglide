@@ -154,19 +154,18 @@ final class VoiceEditing: XCTestCase {
         session.toggleMic()
         // A recognizer final starts a new task; each request runs once its words settle.
         for (text, requests) in [("", 0), ("Can you hear me?", 1), ("Meanwhile, can you hear me?", 2)] {
-            let turns = mic.turns
             let ready = ContinuousClock.now + .seconds(2)
             while mic.turns == 0 && ContinuousClock.now < ready {
                 try await Task.sleep(for: .milliseconds(5))
             }
+            let turns = mic.turns
             mic.transcript?(text, true)
             let deadline = ContinuousClock.now + .seconds(3)
             while (session.workers.count < requests || mic.turns <= turns) && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(5))
             }
             try await Task.sleep(for: .milliseconds(50))
-            XCTAssertEqual(session.workers.count, requests,
-                           "status: \(session.status) turns: \(mic.turns) draft: \(session.draft) speaking: \(session.speaking)")
+            XCTAssertEqual(session.workers.count, requests)
             XCTAssertTrue(session.listening)
             XCTAssertEqual(mic.stops, 0)
         }

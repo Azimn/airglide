@@ -430,12 +430,13 @@ static class AppIdentity
     /// The identity the catalog uses for a running process. An identity the index lists stays
     /// as it is. Otherwise it becomes the one installed app of the same family, so that a
     /// launcher stub and the process it starts count as one app. Identities adopted after a
-    /// launch come next. Anything else stays itself.
+    /// launch come next. A shortcut with arguments hides its real executable, so it is matched
+    /// by the name the process shows. Anything else stays itself.
     public static string Canonical(string identity, IReadOnlyList<AppEntry> installed,
-        IReadOnlyDictionary<string, string>? adopted = null)
+        IReadOnlyDictionary<string, string>? adopted = null, string? name = null)
     {
-        AppEntry? family = null;
-        int familyCount = 0;
+        AppEntry? family = null, named = null;
+        int familyCount = 0, namedCount = 0;
         string key = Family(identity);
         foreach (var entry in installed)
         {
@@ -445,10 +446,19 @@ static class AppIdentity
                 family ??= entry;
                 familyCount++;
             }
+            if (name != null && IsShortcut(entry.Bundle) && string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                named ??= entry;
+                namedCount++;
+            }
         }
         if (adopted != null && adopted.TryGetValue(identity, out var chosen)) return chosen;
-        return familyCount == 1 ? family!.Bundle : identity;
+        if (familyCount == 1) return family!.Bundle;
+        return familyCount == 0 && namedCount == 1 ? named!.Bundle : identity;
     }
+
+    /// A shortcut that passes arguments is its own app: the shortcut file is its identity.
+    public static bool IsShortcut(string bundle) => bundle.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
 }
 
 sealed class AppCatalog

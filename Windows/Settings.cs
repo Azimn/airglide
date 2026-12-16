@@ -3,7 +3,7 @@ using System.Windows.Threading;
 
 namespace Airglide;
 
-// The Settings window: saved models on the left, and on the right either one model or the voice.
+// The Settings window: saved models on the left and one model on the right. Voice has its own page.
 // A model is set up by entering a key and letting discovery fill in the rest. The fields stay
 // editable for custom and local endpoints and for anything a provider does not list.
 sealed class Settings : Window
@@ -11,7 +11,6 @@ sealed class Settings : Window
     public static bool NeedsModelSetup(Preferences library) => ProfileSetupModel.NeedsModelSetup(library);
 
     readonly Preferences prefs;
-    readonly Voice voice;
     readonly UserDefaults defaults;
     readonly Action<Preferences?>? close;
     readonly ProfileSetupModel model;
@@ -20,7 +19,7 @@ sealed class Settings : Window
     readonly StackPanel sidebar = new();
     readonly DockPanel footer = new() { LastChildFill = true, Margin = new(26,10,26,14) };
     readonly DispatcherTimer discoverSoon = new() { Interval = TimeSpan.FromMilliseconds(750) };
-    bool audio, syncing, reported;
+    bool syncing, reported;
 
     // The parts of the model page that keep their text while everything around them is redrawn.
     readonly TextBlock heading = new(), subheading = new(), keyLabel = new(), keyStatus = new(), failure = new();
@@ -43,8 +42,6 @@ sealed class Settings : Window
         ProfileSetupModel? model = null, PermissionsCoordinator? permissions = null, UserDefaults? defaults = null)
     {
         this.prefs=prefs;
-        this.voice=voice;
-        this.audio=audio;
         this.close=close;
         this.defaults=defaults ?? UserDefaults.Standard;
         this.model=model ?? new ProfileSetupModel(prefs,launchSettings);
@@ -96,8 +93,12 @@ sealed class Settings : Window
             this.model.CancelAsyncWork();
             Report(null);
         };
-        if (audio) Audio(); else ModelPage();
+        ModelPage();
+        if (audio) Dispatcher.BeginInvoke(() => OpenVoice());
     }
+
+    /// Opens the voice page. The app sets it to the speech output's own preferences.
+    public Action OpenVoice = () => { };
 
     void Report(Preferences? updated)
     {
@@ -209,21 +210,19 @@ sealed class Settings : Window
         foreach (var p in model.Library.Profiles)
         {
             var saved=p;
-            sidebar.Children.Add(Entry((model.Library.Selected==p.Id?"✓ ":"")+p.Title,p.Kind,!audio && model.Draft.Id==p.Id,()=>
+            sidebar.Children.Add(Entry((model.Library.Selected==p.Id?"✓ ":"")+p.Title,p.Kind,model.Draft.Id==p.Id,()=>
             {
-                audio=false;
                 model.SelectProfile(saved);
                 ModelPage();
             }));
         }
-        sidebar.Children.Add(Entry("+  Add Model","",!audio && model.Original==null,()=>
+        sidebar.Children.Add(Entry("+  Add Model","",model.Original==null,()=>
         {
-            audio=false;
             model.BeginNewProfile();
             ModelPage();
         }));
         sidebar.Children.Add(new Separator {Margin=new(0,12,0,12)});
-        sidebar.Children.Add(Entry("Voice","",audio,()=>{ audio=true; Audio(); }));
+        sidebar.Children.Add(Entry("Voice","",false,()=>OpenVoice()));
     }
 
     // Model page
@@ -354,7 +353,6 @@ sealed class Settings : Window
         try
         {
             DrawSidebar();
-            if (audio) return;
             var draft=model.Draft;
             bool original=model.Original!=null, fresh=model.IsFreshInstall;
             heading.Text=original?"Edit model":fresh?"Set up your first model":"Add model";
@@ -588,41 +586,6 @@ sealed class Settings : Window
     {
         model.CancelAsyncWork();
         Close();
-    }
-
-    // Voice page
-
-    void Audio()
-    {
-        fields.Children.Clear();
-        footer.Visibility=Visibility.Collapsed;
-        DrawSidebar();
-        Label("Voice",22);
-        var enabled=Field("",new CheckBox {Content="Speak replies",IsChecked=prefs.Voice.Enabled,Margin=new(0,16,0,0)});
-        Label("ElevenLabs receives final reply text. Microphone input pauses during playback.");
-        var key=Field("API key · leave blank to keep the saved key",new PasswordBox());
-        var clear=Field("",new CheckBox {Content="Remove saved key",Margin=new(0,8,0,0)});
-        var picker=Field("Voice ID",new ComboBox {IsEditable=true,Text=prefs.Voice.Id});
-        var model=Field("Speech model",new ComboBox {ItemsSource=new[]{"eleven_flash_v2_5","eleven_turbo_v2_5","eleven_multilingual_v2"},SelectedItem=prefs.Voice.Model});
-        string Key() => clear.IsChecked==true?"":key.Password==""?Vault.Read(Voice.Account):key.Password.Trim();
-        SpeechSettings Read()=>new(){Enabled=enabled.IsChecked==true,Id=picker.Text.Split(' ')[0],Model=(string)model.SelectedItem};
-        var load=Btn("Load voices",async ()=>
-        {
-            try { picker.ItemsSource=await voice.Voices(Key()); picker.IsDropDownOpen=true; }
-            catch (Exception e) { MessageBox.Show(e.Message,"Airglide"); }
-        });
-        fields.Children.Add(Row(load,Btn("Preview voice",()=>Try(()=>voice.Queue("Hello, I'm Airglide. Can you hear me?",Read(),Key())))));
-        Actions(()=>
-        {
-            var next=Read();
-            if (clear.IsChecked==true) next.Enabled=false;
-            if (next.Enabled) Voice.Validate(Key(),next);
-            if (clear.IsChecked==true || key.Password!="") Vault.Save(Voice.Account,Key());
-            voice.Stop();
-            prefs.Voice=next;
-            prefs.Save();
-            Close();
-        });
     }
 }
 

@@ -41,13 +41,30 @@ partial class Bar
             agent.Top = top;
             agent.draft.Width = Math.Clamp(agent.Width-235,80,340);
             agent.answer.MaxWidth = Math.Max(100,agent.Width-92);
-            agent.desktop.Approval.MaxWidth = Math.Min(500,agent.Width-20);
+            agent.review.MaxWidth = Math.Min(500,agent.Width-20);
             agent.Compose();
-            if (!agent.IsVisible) { if (agent == primary) agent.Appear(); }
+            if (!agent.IsVisible || agent.reserved) { if (agent == primary) agent.Appear(); }
             else if (oldCenter != center)
                 Glide(agent.slide,TranslateTransform.XProperty,0,Motion.Panel,Math.Clamp(oldCenter-center,-cell*.30,cell*.30));
             agent.Refresh();
         }
+    }
+
+    // A request for review grows out of its top edge like the status strip.
+    void AnimateReview()
+    {
+        review.RenderTransformOrigin = new(.5,0);
+        review.RenderTransform = approvalScale;
+        review.IsVisibleChanged += (_,_) =>
+        {
+            Refresh();
+            if (!review.IsVisible) return;
+            // A request for review grows out of its top edge like the status strip.
+            Glide(review,OpacityProperty,1,Motion.Panel,0);
+            foreach (var axis in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
+                if (Reduce) Settle(approvalScale,axis,1);
+                else Glide(approvalScale,axis,1,Motion.Panel,Motion.BadgeScale);
+        };
     }
 
     double Scale() => IsLoaded ? VisualTreeHelper.GetDpi(this).DpiScaleX :
@@ -141,18 +158,6 @@ partial class Bar
             Circle(false);
             FrameClock.Remove(Carry);
         };
-        desktop.Approval.RenderTransformOrigin = new(.5,0);
-        desktop.Approval.RenderTransform = approvalScale;
-        desktop.Approval.IsVisibleChanged += (_,_) =>
-        {
-            Refresh();
-            if (!desktop.Approval.IsVisible) return;
-            // A request for review grows out of its top edge like the status strip.
-            Glide(desktop.Approval,OpacityProperty,1,Motion.Panel,0);
-            foreach (var axis in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
-                if (Reduce) Settle(approvalScale,axis,1);
-                else Glide(approvalScale,axis,1,Motion.Panel,Motion.BadgeScale);
-        };
         desktop.FlightChanged = UpdatePointer;
         desktop.Origin = () => new Point(Left+Width/2+31,Top+49);
         Desktop.WarmGuidance();
@@ -193,7 +198,7 @@ partial class Bar
         get
         {
             if (expanded || !IsVisible) return false;
-            if (agents.Count > 1) return !worker.Busy && !desktop.Approval.IsVisible;
+            if (agents.Count > 1) return !worker.Busy && !review.IsVisible;
             return (launcher.IsMouseOver || close.IsMouseOver) && !dragging;
         }
     }
@@ -216,7 +221,7 @@ partial class Bar
     // What the close button does: dismiss an idle teammate, or put the lone mark away.
     void Minimize()
     {
-        if (agents.Count > 1 && !worker.Busy && !desktop.Approval.IsVisible) StopSelected();
+        if (agents.Count > 1 && !worker.Busy && !review.IsVisible) StopSelected();
         else if (expanded) SetExpanded(false);
         else if (Actions.OnMinimize is { } minimize) minimize();
         UpdateClose();
@@ -333,7 +338,7 @@ partial class Bar
         if (dock != null) Add("Reset Position",Actions.OnResetPosition);
         menu.Items.Add(new Separator());
         Add("Manage Models…",() => Configure());
-        Add("Voice Settings…",() => Configure(true));
+        Add("Voice Settings…",ConfigureVoice);
         Add("Send Feedback…",Actions.OnSendFeedback);
         menu.Items.Add(new Separator());
         Add("Quit Airglide",Quit);
@@ -453,7 +458,7 @@ partial class Bar
         selected: true,
         team: agents.Count > 1,
         folded: !expanded,
-        pending: desktop.Approval.IsVisible ? new Step("click") : null,
+        pending: review.IsVisible ? new Step("click") : null,
         listening: mic != null,
         speaking: mic != null && voice.Playing,
         synthesizing: false,
@@ -476,7 +481,7 @@ partial class Bar
         bool shown = status.Visibility == Visibility.Visible && !leaving;
         bool changed = badge.Text != state;
         badge.Text = state;
-        badge.MaxWidth = Math.Max(80,Width-140);
+        badge.MaxWidth = double.IsNaN(Width) ? 260 : Math.Max(80,Width-140);
         badge.TextWrapping = TextWrapping.Wrap;
         stop.Content = logo.Busy ? "" : "";
         stop.ToolTip = logo.Busy ? "Stop this task" : this == primary ? "Dismiss reply" : "Close this Airglide";

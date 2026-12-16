@@ -409,4 +409,51 @@ public class WorkerStateTests
         Assert.Equal("Drawn", first.Result?.Text);
         Assert.Equal(WorkerStatus.Cancelled, second.Status);
     });
+
+    [Fact]
+    public async Task AStepInsideTheLaneUsesTheDesktopAgainWhileOthersWait()
+    {
+        var lane = new WorkLane();
+        var order = new List<string>();
+        var release = new TaskCompletionSource();
+        var outer = lane.Run(async () =>
+        {
+            await lane.Run(async () => { order.Add("inner"); await Task.Yield(); });
+            await release.Task;
+            order.Add("outer");
+        });
+        var other = lane.Run(async () => { order.Add("other"); await Task.Yield(); });
+        Assert.Equal(new[] { "inner" }, order);
+        Assert.Equal(1, lane.WaiterCount);
+        release.SetResult();
+        await Task.WhenAll(outer, other);
+        Assert.Equal(new[] { "inner", "outer", "other" }, order);
+        Assert.False(lane.Occupied);
+    }
+
+    [Fact]
+    public async Task WorkStartedInsideTheLaneWaitsOnceTheEntryHasLeft()
+    {
+        var lane = new WorkLane();
+        Task<bool>? later = null;
+        var release = new TaskCompletionSource();
+        await lane.Run(() =>
+        {
+            // Captured inside the entry, run after it: it must take its own turn.
+            later = Task.Run(async () =>
+            {
+                await release.Task;
+                bool waited = false;
+                var other = new TaskCompletionSource();
+                var blocker = lane.Run(async () => { await other.Task; });
+                var mine = lane.Run(async () => { waited = blocker.IsCompleted; await Task.Yield(); });
+                other.SetResult();
+                await Task.WhenAll(blocker, mine);
+                return waited;
+            });
+            return Task.CompletedTask;
+        });
+        release.SetResult();
+        Assert.True(await later!);
+    }
 }

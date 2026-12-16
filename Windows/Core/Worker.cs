@@ -113,6 +113,29 @@ sealed partial class Worker
     public List<string> Previous = new();
     public bool Editing { get; set; }
     public List<string> FollowUps = new();
+    /// The rule that started the current task, so editing or removing it stops the task.
+    public Rule? SourceRule;
+    /// How much of the provider's allowance this worker has seen used.
+    public UsageAllowanceTracker Allowance { get; } = new();
+    /// Set while the worker waits for the person to continue after a usage warning.
+    public TaskCompletionSource<UsageRecoveryAction>? UsageResume;
+    /// What the planner remembers between this worker's requests.
+    public PlanContext Plan = new();
+    /// The local tools and what they made last, for follow-ups such as a chart revision.
+    public Tools Tools = new();
+    // The other tool packages are made when a request first needs them.
+    ProductivityTools? productivity;
+    VisualTools? visual;
+    PlaybackTools? media;
+    EditingTools? editor;
+    public ProductivityTools Productivity { get => productivity ??= new(); set => productivity = value; }
+    public VisualTools Visual { get => visual ??= new(); set => visual = value; }
+    public PlaybackTools Media => media ??= new();
+    public EditingTools Editor => editor ??= new();
+    /// True once the editor exists, so a worker that never edited is never asked about it.
+    public bool HasEditor => editor != null;
+    public LiveTranslationState Translation = new();
+    public RecapDeck Recap = new();
 
     public WorkerStatus Status { get; private set; } = WorkerStatus.Idle;
     public CorrectionTarget? CorrectionTarget { get => correctionTarget; set { correctionTarget = value; Publish(); } }
@@ -142,6 +165,11 @@ sealed partial class Worker
     public void Fork(Worker source)
     {
         ForkPackages(source);
+        Tools = source.Tools.Fork();
+        if (source.visual != null) visual = source.visual.Fork();
+        if (source.productivity != null) productivity = source.productivity.Fork();
+        Translation = source.Translation;
+        Plan = source.Plan.Forked();
         Previous = new(source.Previous);
     }
 
@@ -454,6 +482,11 @@ sealed partial class Worker
 
     void CancelInternal(string? reason, DateTimeOffset now)
     {
+        UsageResume?.TrySetCanceled();
+        UsageResume = null;
+        Allowance.Recover(UsageRecoveryAction.ContinueWork);
+        media?.StopAssistantOnly();
+        editor?.Studio.CancelExport();
         StopPackages();
         Generation = unchecked(Generation + 1);
         ClearCursor();
@@ -502,6 +535,10 @@ sealed class WorkLane
     int revision;
     Guid? activeWorkerID;
     Guid? lastChangedByWorkerID;
+    // The entry that holds the lane, as seen by the flow inside it, so a step inside can use the
+    // desktop again. Work started inside and still running after the entry left holds nothing.
+    readonly AsyncLocal<long> held = new();
+    long entries, holder;
 
     public bool Occupied { get { lock (gate) return occupied; } }
     public int Revision => Volatile.Read(ref revision);
@@ -524,6 +561,7 @@ sealed class WorkLane
     public async Task<T> Run<T>(Guid? workerID, Func<Task<T>> operation, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        if (held.Value != 0 && held.Value == Interlocked.Read(ref holder)) return await operation();
         Waiter? waiter = null;
         lock (gate)
         {
@@ -548,9 +586,16 @@ sealed class WorkLane
         try
         {
             token.ThrowIfCancellationRequested();
+            long entry = Interlocked.Increment(ref entries);
+            Interlocked.Exchange(ref holder, entry);
+            held.Value = entry;
             return await operation();
         }
-        finally { Leave(); }
+        finally
+        {
+            Interlocked.Exchange(ref holder, 0);
+            Leave();
+        }
     }
 
     void Abandon(Waiter waiter)

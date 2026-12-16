@@ -44,7 +44,12 @@ static class MotionReport
             throw new Exception("Frame pacing outside its limits · " + summary.Line);
     }
 
-    public static void Note(string line) => lines.Add(line);
+    /// A measurement worth keeping that is neither a pass nor a failure.
+    public static void Note(string line)
+    {
+        lines.Add(line);
+        File.AppendAllText(Report, "NOTE  " + line + "\n");
+    }
 
     /// A check that needs hardware this machine does not have.
     public static void Skip(string message)
@@ -88,6 +93,36 @@ static class MotionReport
         return bitmap;
     }
 
+    public static readonly Drawing.Color BackdropInk = Drawing.Color.FromArgb(255, 255, 0, 255);
+
+    public static bool Near(Drawing.Color a, Drawing.Color b, int tolerance = 12) =>
+        Math.Abs(a.R - b.R) <= tolerance && Math.Abs(a.G - b.G) <= tolerance && Math.Abs(a.B - b.B) <= tolerance;
+
+    /// Opens an opaque window to draw over, so a transparent pixel is one that still shows its color.
+    /// Open it before the window under test, which then sits above it.
+    public static async Task<(Window window, nint handle)> Backdrop(Drawing.Rectangle pixels, double scale)
+    {
+        var window = new Window
+        {
+            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true,
+            Background = new SolidColorBrush(Color.FromRgb(255, 0, 255)), Title = "Airglide check backdrop",
+            Left = pixels.Left / scale, Top = pixels.Top / scale, Width = pixels.Width / scale, Height = pixels.Height / scale
+        };
+        window.Show();
+        await Task.Delay(250);
+        return (window, new WindowInteropHelper(window).Handle);
+    }
+
+    /// The share of a picture, in percent, whose pixels pass a test.
+    public static double Share(Drawing.Bitmap picture, Func<Drawing.Color, bool> test)
+    {
+        int count = 0;
+        for (int y = 0; y < picture.Height; y++)
+            for (int x = 0; x < picture.Width; x++)
+                if (test(picture.GetPixel(x, y))) count++;
+        return count * 100.0 / (picture.Width * picture.Height);
+    }
+
     /// How many pixels differ between two pictures of the same rectangle.
     public static int Difference(Drawing.Bitmap a, Drawing.Bitmap b)
     {
@@ -103,24 +138,14 @@ static class GuidanceChecks
 {
     [DllImport("user32")] static extern nint WindowFromPoint(Drawing.Point point);
     [DllImport("user32")] static extern int GetWindowLong(nint window, int index);
-    static readonly Drawing.Color backdropInk = Drawing.Color.FromArgb(255, 255, 0, 255);
+    static readonly Drawing.Color backdropInk = MotionReport.BackdropInk;
+    static bool Near(Drawing.Color a, Drawing.Color b, int tolerance = 12) => MotionReport.Near(a, b, tolerance);
 
-    static bool Near(Drawing.Color a, Drawing.Color b, int tolerance = 12) =>
-        Math.Abs(a.R - b.R) <= tolerance && Math.Abs(a.G - b.G) <= tolerance && Math.Abs(a.B - b.B) <= tolerance;
-
-    // Opens an opaque window to fly over, so a transparent pixel is one that still shows its color.
     static async Task<(Window window, nint handle, Drawing.Rectangle pixels)> Backdrop(Drawing.Rectangle screen, double scale)
     {
         var pixels = new Drawing.Rectangle(screen.Left + screen.Width / 8, screen.Top + screen.Height / 4, screen.Width * 3 / 4, screen.Height / 2);
-        var window = new Window
-        {
-            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, ShowActivated = false, Topmost = true,
-            Background = new SolidColorBrush(Color.FromRgb(255, 0, 255)), Title = "Airglide check backdrop",
-            Left = pixels.Left / scale, Top = pixels.Top / scale, Width = pixels.Width / scale, Height = pixels.Height / scale
-        };
-        window.Show();
-        await Task.Delay(250);
-        return (window, new WindowInteropHelper(window).Handle, pixels);
+        var (window, handle) = await MotionReport.Backdrop(pixels, scale);
+        return (window, handle, pixels);
     }
 
     // Flies a pointer over the backdrop and proves its windows are small, see-through and never take a click.
@@ -221,6 +246,28 @@ static class GuidanceChecks
             backdrop.Close();
         }
 
+        // In the air the pointer window itself travels, a little every frame, along a rising arc.
+        var flyer = new Desktop { Screen = primary };
+        flyer.Show(new("point", "", .15, .5), null);
+        await Task.Delay(1000);
+        double startX = flyer.GuideWindows[0].Pixels.MidX, level = flyer.GuideWindows[0].Pixels.MidY, highest = level;
+        var places = new List<double>();
+        flyer.Show(new("point", "", .85, .5), null);
+        for (int i = 0; i < 30; i++)
+        {
+            var now = flyer.GuideWindows[0].Pixels;
+            if (places.Count == 0 || now.MidX != places[^1]) places.Add(now.MidX);
+            highest = Math.Min(highest, now.MidY);
+            await Task.Delay(12);
+        }
+        await Task.Delay(700);
+        var landed = flyer.GuideWindows[0].Pixels;
+        Checks.Check(places.Count >= 6 && places.SequenceEqual(places.OrderBy(v => v)) && highest < level - 20 * scale &&
+            Math.Abs(landed.MidX - startX - .7 * primary.Width) <= 2 && Math.Abs(landed.MidY - level) <= 1 && landed.Size == flyer.GuideWindows[0].Pixels.Size,
+            FormattableString.Invariant($"A flight moves one small window along an arc: {places.Count} places seen, {level - highest:F0} px rise, landing on target"));
+        flyer.Clear();
+        await Task.Delay(260);
+
         // Every display, including ones left of or above the primary display.
         var others = Forms.Screen.AllScreens.Where(s => !s.Primary).ToArray();
         if (others.Length == 0)
@@ -268,6 +315,15 @@ partial class Bar
     static void Alone()
     {
         foreach (var other in Application.Current.Windows.OfType<Bar>().Where(bar => bar.IsVisible).ToList()) other.Hide();
+    }
+
+    // A backdrop under the top center of the display, where the bar opens.
+    static Task<(Window window, nint handle)> BarBackdrop()
+    {
+        Alone();
+        var screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
+        double scale = VisualTreeHelper.GetDpi(Application.Current.Windows.OfType<Bar>().First()).DpiScaleX;
+        return MotionReport.Backdrop(new(screen.Left + screen.Width / 2 - (int)(330 * scale), screen.Top, (int)(660 * scale), (int)(260 * scale)), scale);
     }
 
     static async Task<Bar> Opened()
@@ -361,9 +417,29 @@ partial class Bar
     [Check(Order = 101)]
     static async Task MarkStatesAnimateDistinctly()
     {
+        var (backdrop, _) = await BarBackdrop();
         var bar = await Opened();
         try
         {
+            using (var home = MotionReport.Snap("home-mark", bar.Pixels(bar.logo)))
+            {
+                double ink = MotionReport.Share(home, c => c.R < 40 && c.G < 40 && c.B < 40);
+                double outline = MotionReport.Share(home, c => c.R > 215 && c.G > 215 && c.B > 215);
+                double clear = MotionReport.Share(home, c => MotionReport.Near(c, MotionReport.BackdropInk));
+                Checks.Check(ink is > 3 and < 60 && outline > 1 && clear > 15, FormattableString.Invariant(
+                    $"The home mark is two black strokes with a white outline on a clear window: {ink:F0}% ink, {outline:F0}% outline, {clear:F0}% clear"));
+            }
+            bar.SetExpanded(true);
+            await Task.Delay(500);
+            using (var field = MotionReport.Snap("command-field", bar.Pixels(bar.composer)))
+            {
+                double pill = MotionReport.Share(field, c => c.R > 225 && c.G > 225 && c.B > 225);
+                var corner = field.GetPixel(1, 1);
+                Checks.Check(pill > 50 && MotionReport.Near(corner, MotionReport.BackdropInk, 40) && bar.composer.Clip == null, FormattableString.Invariant(
+                    $"The command field is revealed whole with rounded, clear corners: {pill:F0}% field"));
+            }
+            bar.SetExpanded(false);
+            await Task.Delay(500);
             var seen = new List<string>();
             foreach (var state in MarkState.All)
             {
@@ -394,7 +470,11 @@ partial class Bar
             await Task.Delay(50);
             Checks.Check(bar.logo.Shown == MarkState.Idle && !bar.status.IsVisible, "The mark returns home when nothing is pending");
         }
-        finally { bar.Finish(); }
+        finally
+        {
+            bar.Finish();
+            backdrop.Close();
+        }
     }
 
     [Check(Order = 102)]
@@ -491,6 +571,16 @@ partial class Bar
             bar.Open(expand: false);
             await Task.Delay(500);
             Checks.Check(bar.IsVisible && bar.root.Opacity == 1 && bar.appear.ScaleX == 1, "Invoking again brings the mark back at full size");
+
+            // The close button puts a lone, folded mark away through the same hook.
+            bool minimized = false;
+            bar.Actions = new ControlActions(onMinimize: () => minimized = true);
+            bar.close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Checks.Check(minimized && bar.IsVisible && (string)bar.close.ToolTip == "Minimize Airglide", "The close button minimizes a lone mark");
+            bar.SetExpanded(true);
+            bar.close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Checks.Check(!bar.expanded && bar.IsVisible, "With the field open the close button folds it first");
+            await Task.Delay(400);
 
             bool feedback = false, quit = false;
             bar.Actions = new ControlActions(onSendFeedback: () => feedback = true, onQuit: () => quit = true);

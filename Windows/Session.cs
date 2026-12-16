@@ -330,8 +330,133 @@ static class SessionChecks
     }
 }
 
+static class SessionDesktopChecks
+{
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern nint FindWindowExW(nint parent,nint after,string cls,string? title);
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern nint SendMessageW(nint window,int message,nint wide,string text);
+    [DllImport("user32")] static extern nint SendMessageW(nint window,int message,nint wide,nint low);
+    [DllImport("user32")] static extern bool ShowWindow(nint window,int command);
+    [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
+    const int WM_SETTEXT = 0x000C, EM_SETSEL = 0x00B1;
+
+    static HashSet<int> Notepads() => Process.GetProcessesByName("notepad").Select(app => app.Id).ToHashSet();
+
+    static void CloseNew(HashSet<int> before)
+    {
+        foreach (var app in Process.GetProcessesByName("notepad"))
+            if (!before.Contains(app.Id))
+                try { app.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
+    static async Task Done(Session session)
+    {
+        await Checks.Until(() => session.Pending != null || !session.Running,15000);
+    }
+
+    [Check]
+    static async Task ATextOnlyProfileOpensAndReusesAnAppLocally()
+    {
+        var before = Notepads();
+        var bar = new Bar(new());
+        try
+        {
+            var session = bar.Session;
+            session.LaunchSettings = new Profile { Kind = Profile.Chat, Endpoint = "invalid", Model = "text" };
+            bar.Display.Screen = Forms.Screen.PrimaryScreen!.Bounds;
+            int? first = null;
+            for (int round = 0; round < 3; round++)
+            {
+                if (round == 2 && first is int pid)
+                {
+                    using var shown = Process.GetProcessById(pid);
+                    ShowWindow(shown.MainWindowHandle,6);
+                    await Checks.Until(() => new Workspace(bar.Display).Front != pid);
+                }
+                session.Submit("Open Notepad",round == 1);
+                await Done(session);
+                if (round == 0 && session.Current.Error is { } error && error.Contains("isn’t installed"))
+                {
+                    Checks.Skip("Notepad is not installed here: " + error);
+                    return;
+                }
+                var state = new Workspace(bar.Display);
+                Checks.Check(session.Current.Error == null && session.Reply?.Text.Contains("Notepad") == true &&
+                    state.FrontName.Contains("Notepad",StringComparison.OrdinalIgnoreCase) &&
+                    state.Windows.Any(window => window.Pid == state.Front) && (first == null || first == state.Front),
+                    $"Opening Notepad with a text-only model is local and reuses the same app ({round + 1}: {session.Reply?.Text ?? session.Status})");
+                first = state.Front;
+            }
+            session.Submit("Click File in Notepad");
+            await Done(session);
+            if (session.Pending == null)
+            {
+                Checks.Skip("No single File control was found to press: " + session.Status);
+                return;
+            }
+            Checks.Check(session.Pending.Message.Contains("File"),"Pressing a named control asks first and names it");
+            session.Approve();
+            await Done(session);
+            Checks.Check(session.Reply?.Text.StartsWith("Pressed File") == true,
+                "An allowed press uses the control once ("+(session.Reply?.Text ?? session.Status)+")");
+        }
+        finally
+        {
+            bar.Dispose();
+            CloseNew(before);
+        }
+    }
+
+    [Check]
+    static async Task AReviewedEditRefusesASelectionThatChanged()
+    {
+        var started = new List<Process>();
+        var bar = new Bar(new());
+        try
+        {
+            if (await ActionExecutionChecks.OpenNotepad(started) is not var (_,window))
+            {
+                Checks.Skip("No classic Notepad opened a window in front");
+                return;
+            }
+            var session = bar.Session;
+            bar.Display.Screen = Forms.Screen.FromHandle(window).Bounds;
+            nint field = FindWindowExW(window,0,"Edit",null);
+            SendMessageW(field,WM_SETTEXT,0,"original");
+            SendMessageW(field,EM_SETSEL,0,-1);
+            session.Submit("type stale");
+            await Done(session);
+            if (session.Pending == null)
+            {
+                Checks.Skip("The focused Notepad field could not be read: " + session.Status);
+                return;
+            }
+            Checks.Check(session.Pending.Message == "Replace selection with “stale” in " + new Workspace(bar.Display).FrontName,
+                "A typed edit names the selection it replaces before anything is typed");
+            SendMessageW(field,EM_SETSEL,0,1);
+            session.Approve();
+            await Done(session);
+            Checks.Check(ActionExecutionChecks.NotepadText(window) == "original" && session.Current.Status == WorkerStatus.Failed,
+                "An edit allowed after the selection changed is refused and types nothing ("+session.Status+")");
+            SetForegroundWindow(window);
+            SendMessageW(field,EM_SETSEL,0,-1);
+            session.Submit("type fresh");
+            await Done(session);
+            if (session.Pending != null) session.Approve();
+            await Done(session);
+            Checks.Check(ActionExecutionChecks.NotepadText(window) == "fresh" && session.Reply?.Text.StartsWith("Edited") == true,
+                "An allowed edit replaces exactly the reviewed selection ("+(session.Reply?.Text ?? session.Status)+")");
+        }
+        finally
+        {
+            bar.Dispose();
+            ActionExecutionChecks.CloseNotepads(started);
+        }
+    }
+}
+
 partial class Bar
 {
+    public Desktop Display => desktop;
     public string Reads => answer.Words;
     public bool Asking => review.IsVisible;
     public List<Bar> Team => agents;

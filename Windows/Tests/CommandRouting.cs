@@ -213,6 +213,14 @@ public class CommandRouting
         Assert.Equal("", session.Status);
         Assert.Equal(WorkerStatus.Cancelled, alpha.Status);
         Assert.Equal("Stopped", alpha.Progress);
+        var notice = StatusPresentation.Resolve(
+            workerTitle: alpha.Title, workerProgress: alpha.Progress, workerRunning: alpha.Running,
+            workerError: alpha.Error, sessionStatus: session.Status, selected: false, team: true, folded: true,
+            pending: null, listening: false, speaking: false, synthesizing: false, previewing: false,
+            workerCancelled: alpha.Status == WorkerStatus.Cancelled);
+        Assert.True(notice.ShowBadge);
+        Assert.True(notice.ShowDismiss);
+        Assert.Equal("Stopped · Alpha", notice.Caption);
         return Task.CompletedTask;
     });
 }

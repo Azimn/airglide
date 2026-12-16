@@ -1087,8 +1087,8 @@ partial class CoachingOverlayView
             for (int i = 0; i < 20 && clicks == 0; i++) await Task.Delay(25);
             Checks.Check(view.Windows.All(w => w.Handle != OverlayWindow.GetForegroundWindow()) && store.Annotations.Count == 1,
                 "A click on a coaching card neither focuses nor dismisses it");
-            Checks.Check(true, clicks == 1 ? "A real click on a coaching card reaches the button underneath"
-                : "SKIP real click through a coaching card: this desktop did not deliver injected input");
+            if (clicks == 1) Checks.Check(true, "A real click on a coaching card reaches the button underneath");
+            else Checks.Skip("Real click through a coaching card: this desktop did not deliver injected input");
         }
         finally
         {

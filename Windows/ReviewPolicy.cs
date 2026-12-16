@@ -74,6 +74,8 @@ sealed class ReviewPanel : Border
         string? app = AppName(target.Process);
         var title = new StringBuilder(256);
         GetWindowText(target.Window, title, title.Capacity);
+        var type = new StringBuilder(256);
+        GetClassName(target.Window, type, type.Capacity);
         return new ReviewContext(
             Prompt: prompt,
             Provider: profile == null || ReferenceEquals(profile, Profile.Offline) ? ReviewPolicy.Demo : profile.Kind,
@@ -85,7 +87,8 @@ sealed class ReviewPanel : Border
             DraftOnly: draftOnly,
             HasAccessibility: permissions.Snapshot.CanControlDesktop,
             HasScreenRecording: permissions.Snapshot.CanCaptureScreen,
-            AllowActionsSetting: profile?.Control == true);
+            AllowActionsSetting: profile?.Control == true,
+            WindowClass: type.Length == 0 ? null : type.ToString());
     }
 
     /// Shows a request and waits for the decision. While it waits, a target that no longer
@@ -282,6 +285,7 @@ sealed class ReviewPanel : Border
     }
 
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(nint window, StringBuilder text, int count);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder text, int count);
 }
 
 #if DEBUG
@@ -318,6 +322,19 @@ static class ReviewChecks
         }
         Visit(root);
         return found ?? throw new Exception("The review has no " + name + " choice.");
+    }
+
+    // A refusal comes back at once. A review opened instead would wait for ever, so it is cancelled and reported.
+    static async Task<string> Refusal(ReviewPanel panel, Task step)
+    {
+        if (await Task.WhenAny(step, Task.Delay(5000)) != step)
+        {
+            panel.Gate.CancelPending();
+            throw new Exception("A review was opened instead of a refusal");
+        }
+        try { await step; }
+        catch (UserIssue issue) { return issue.Message; }
+        return "";
     }
 
     static string Rejected(Action action)
@@ -478,14 +495,10 @@ static class ReviewChecks
             panel.Approve();
             await Task.WhenAny(confirm, Task.Delay(5000));
             Checks.Check(confirm.IsCompletedSuccessfully, "An approved step may run");
-            string blocked = "";
-            try { await panel.Confirm(click, control.Name, context with { DraftOnly = true }, Now); }
-            catch (UserIssue issue) { blocked = issue.Message; }
+            string blocked = await Refusal(panel, panel.Confirm(click, control.Name, context with { DraftOnly = true }, Now));
             Checks.Check(blocked.Contains("draft-only") && panel.Gate.ActiveRequest == null,
                 "A draft-only request blocks the send without asking");
-            string missing = "";
-            try { await panel.Confirm(click, control.Name, context with { AllowActionsSetting = false }, Now); }
-            catch (UserIssue issue) { missing = issue.Message; }
+            string missing = await Refusal(panel, panel.Confirm(click, control.Name, context with { AllowActionsSetting = false }, Now));
             Checks.Check(missing == ConsentRequirement.InAppActionsDisabled.Guidance,
                 "Missing consent is reported as such, not as a review");
             confirm = panel.Confirm(click, control.Name, context, Now);

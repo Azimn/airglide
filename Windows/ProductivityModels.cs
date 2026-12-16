@@ -323,7 +323,7 @@ static class ProductivityChecks
     {
         if (WindowsProductivityHost.Handler(".txt") is not string app)
         {
-            Checks.Check(true, "SKIP  No default app for text files on this system");
+            Checks.Skip("No default app for text files on this system");
             return;
         }
         string folder = Scratch();
@@ -336,7 +336,7 @@ static class ProductivityChecks
             process = WindowsProductivityHost.Launch(file);
             if (process == null)
             {
-                Checks.Check(true, "SKIP  The default app for text files reuses a running process");
+                Checks.Skip("The default app for text files reuses a running process");
                 return;
             }
             for (int i = 0; i < 40 && !process.HasExited && process.MainWindowHandle == 0; i++)

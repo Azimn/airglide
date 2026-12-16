@@ -75,6 +75,9 @@ sealed class Settings : Window
 
         SourceInitialized += (_,_) => Desktop.Exclude(new System.Windows.Interop.WindowInteropHelper(this).Handle);
         Activated += (_,_) => this.permissions.Refresh();
+        Action refreshed = () => this.permissions.Refresh();
+        LivePermissionClient.Updated += refreshed;
+        Closed += (_,_) => LivePermissionClient.Updated -= refreshed;
         this.model.Changed += Refresh;
         this.permissions.Changed += Refresh;
         discoverSoon.Tick += (_,_) =>

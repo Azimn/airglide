@@ -12,7 +12,7 @@ readonly struct DisplayRequest
     public DisplayRequest(string words)
     {
         const string primaryPattern = @"(?i)\b(?:back )?(?:on|onto|to|over on|over to) (?:the |my |this )?(?:primary|main) (?:screen|monitor|display)\b|\bback (?:on|to) this (?:screen|monitor|display)\b";
-        var match = Regex.Match(words, primaryPattern);
+        var match = Regex.Match(words, primaryPattern, RegexOptions.CultureInvariant);
         if (match.Success)
         {
             Secondary = false;
@@ -23,7 +23,7 @@ readonly struct DisplayRequest
         }
 
         const string directionalPattern = @"(?i)\b(?:on|onto|to|over on|over to) (?:the |my )?(left|right|top|upper|above|bottom|lower|below) (?:screen|monitor|display)\b";
-        match = Regex.Match(words, directionalPattern);
+        match = Regex.Match(words, directionalPattern, RegexOptions.CultureInvariant);
         if (match.Success)
         {
             string matchedText = match.Value.ToLowerInvariant();
@@ -40,7 +40,7 @@ readonly struct DisplayRequest
         }
 
         const string secondaryPattern = @"(?i)\b(?:on|onto|to|over on|over to) (?:the |my |your |a )?(other|second|secondary|external|side|spare|extra|adjacent) (?:screen|monitor|display)\b";
-        match = Regex.Match(words, secondaryPattern);
+        match = Regex.Match(words, secondaryPattern, RegexOptions.CultureInvariant);
         if (!match.Success)
         {
             Prompt = words;
@@ -88,7 +88,7 @@ readonly struct DisplayRequest
 
     public static Step? Note(string prompt, Step? previous)
     {
-        var result = Regex.Match(prompt, @"(?i)^(?:please )?(write|type|append|add)(?: a note(?: saying| that says)?)?[: ]+(.+)\z");
+        var result = Regex.Match(prompt, @"(?i)^(?:please )?(write|type|append|add)(?: a note(?: saying| that says)?)?[: ]+(.+)\z", RegexOptions.CultureInvariant);
         if (!result.Success) return null;
         string verb = result.Groups[1].Value.ToLowerInvariant();
         string text = result.Groups[2].Value;
@@ -317,7 +317,7 @@ sealed partial class SideDesk
     }
 
     /// Where the panel sits: centered in the part of the display that is free of the taskbar.
-    static CGRect PanelFrame(DisplayDescriptor descriptor)
+    internal static CGRect PanelFrame(DisplayDescriptor descriptor)
     {
         var area = descriptor.VisibleFrame;
         var size = PanelSize(descriptor);

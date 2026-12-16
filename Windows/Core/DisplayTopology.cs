@@ -76,9 +76,22 @@ abstract record DisplayTopologyState
 {
     public sealed record Empty : DisplayTopologyState;
     public sealed record SingleDisplay(DisplayDescriptor Primary) : DisplayTopologyState;
-    public sealed record Mirrored(DisplayDescriptor Primary, IReadOnlyList<DisplayDescriptor> Displays) : DisplayTopologyState;
-    public sealed record Extended(DisplayDescriptor Primary, IReadOnlyList<DisplayDescriptor> Secondaries) : DisplayTopologyState;
-    public sealed record HostDisconnected(uint HostID, IReadOnlyList<DisplayDescriptor> Available) : DisplayTopologyState;
+    // Lists compare by their items, so two readings of the same displays are equal.
+    public sealed record Mirrored(DisplayDescriptor Primary, IReadOnlyList<DisplayDescriptor> Displays) : DisplayTopologyState
+    {
+        public bool Equals(Mirrored? other) => other != null && Primary == other.Primary && Displays.SequenceEqual(other.Displays);
+        public override int GetHashCode() => HashCode.Combine(Primary, Displays.Count);
+    }
+    public sealed record Extended(DisplayDescriptor Primary, IReadOnlyList<DisplayDescriptor> Secondaries) : DisplayTopologyState
+    {
+        public bool Equals(Extended? other) => other != null && Primary == other.Primary && Secondaries.SequenceEqual(other.Secondaries);
+        public override int GetHashCode() => HashCode.Combine(Primary, Secondaries.Count);
+    }
+    public sealed record HostDisconnected(uint HostID, IReadOnlyList<DisplayDescriptor> Available) : DisplayTopologyState
+    {
+        public bool Equals(HostDisconnected? other) => other != null && HostID == other.HostID && Available.SequenceEqual(other.Available);
+        public override int GetHashCode() => HashCode.Combine(HostID, Available.Count);
+    }
 }
 
 abstract record DisplayTopologyValidation

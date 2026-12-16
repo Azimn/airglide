@@ -474,12 +474,13 @@ static class IntentPlanner
         "stop", "cancel", "abort", "disconnect", "never mind", "nevermind", "stop listening", "quit"
     };
 
-    // The Mac grammars run on ICU. These spell out its whitespace class, its dot,
-    // its end of text and its word boundary so .NET accepts exactly the same input.
-    const string S = @"[\t\n\f\r\p{Z}]";
-    const string Dot = @"[^\n\r\u0085  ]";
-    const string End = @"(?=(?:\r\n|[\n\r\u0085  ])?\z)";
-    const string Sep = @"[,.\t\n\f\r\p{Z}]";
+    // The Mac grammars run on ICU. These come close to its whitespace class, its dot, its end of text and its
+    // word boundary: .NET's \s and these line ends cover what ICU's do for spoken and typed requests, though the
+    // two engines are not identical for every code point.
+    const string S = @"\s";
+    const string Dot = @"[^\n\v\f\r\u0085\u2028\u2029]";
+    const string End = @"(?=(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])?\z)";
+    const string Sep = @"[,.\s]";
     const string W = @"[\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}‌‍]";
     const string B = "(?:(?<=" + W + ")(?!" + W + ")|(?<!" + W + ")(?=" + W + "))";
     const RegexOptions Options = RegexOptions.CultureInvariant;
@@ -497,7 +498,7 @@ static class IntentPlanner
     static readonly Regex[] sourcePrefixes =
     {
         new("(?i)^no" + Sep + "+i" + S + "+asked" + S + "+(?:about|you" + S + "+to" + S + "+check)" + S + "+", Options),
-        new("(?i)^you" + S + "+misheard(?:" + S + @"+me)?[,.\t\n\f\r\p{Z}—–-]*(?:check|please" + S + "+check)?" + S + "*", Options),
+        new("(?i)^you" + S + "+misheard(?:" + S + @"+me)?[,.\s—–-]*(?:check|please" + S + "+check)?" + S + "*", Options),
         new("(?i)^i" + S + "+meant" + S + "+(?:check|look" + S + "+up)" + S + "+", Options),
         new("(?i)^(?:please" + S + "+)?(?:check|look" + S + "+up|verify)" + S + "+", Options)
     };

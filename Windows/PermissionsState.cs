@@ -33,7 +33,9 @@ sealed partial class LivePermissionClient : PermissionClient
 
     readonly UserDefaults defaults;
     bool microphoneFailed;
-    (DateTime at,bool reach,string elevated) desktop;
+    // Shared by every client, so a new coordinator reuses what the last probe read.
+    sealed record Reach(DateTime At,bool Reachable,string Elevated);
+    static volatile Reach? desktop;
 
     public LivePermissionClient(UserDefaults? defaults = null) => this.defaults = defaults ?? UserDefaults.Standard;
 
@@ -140,10 +142,25 @@ sealed partial class LivePermissionClient : PermissionClient
         File.Exists(Program.Option("--whisper") ?? Path.Combine(RuntimeFolder,"ggml-base.en.bin"));
 
     /// Installs the Whisper files with the script that ships beside Airglide, or shows where they go.
-    public async Task RequestRecognition()
+    // One installer for the whole app: a second request waits for the run already going instead of starting another.
+    static Task? installing;
+    static readonly object installGate = new();
+    /// Whether the speech files are being installed right now.
+    public static bool Installing { get { lock (installGate) return installing is { IsCompleted: false }; } }
+
+    public Task RequestRecognition()
     {
         defaults.Set(true,PermissionsCoordinator.RequestedSpeechKey);
-        if (HasTranscriber() && HasSpeechModel()) return;
+        if (HasTranscriber() && HasSpeechModel()) return Task.CompletedTask;
+        lock (installGate)
+        {
+            if (installing is { IsCompleted: false } running) return running;
+            return installing = Install();
+        }
+    }
+
+    async Task Install()
+    {
         using var limit = new CancellationTokenSource(InstallTimeout);
         try
         {
@@ -193,18 +210,39 @@ sealed partial class LivePermissionClient : PermissionClient
 
     /// UI Automation must answer and the input desktop must be ours. Elevated apps are listed, not counted as a refusal,
     /// because every other window still accepts input.
+    /// The first answer is read at once. After that the last answer is returned while one probe at a time
+    /// reads a fresh one off the interface thread, and Updated is raised there when it has.
     (bool reach,string elevated) DesktopReach()
     {
-        if ((DateTime.UtcNow - desktop.at).TotalSeconds < 2) return (desktop.reach,desktop.elevated);
+        if (desktop is not { } known) return Probe();
+        if ((DateTime.UtcNow - known.At).TotalSeconds >= 2 && Interlocked.CompareExchange(ref probing,1,0) == 0)
+        {
+            var dispatcher = Application.Current?.Dispatcher;
+            Task.Run(() =>
+            {
+                try { Probe(); }
+                finally { Interlocked.Exchange(ref probing,0); }
+                dispatcher?.BeginInvoke(() => Updated?.Invoke());
+            });
+        }
+        return (known.Reachable,known.Elevated);
+    }
+
+    (bool reach,string elevated) Probe()
+    {
         bool reach = InputDesktopOpen() && AutomationAnswers();
         string elevated = IsElevated(Environment.ProcessId) == true ? "" : ElevatedSummary(ElevatedWindows());
-        desktop = (DateTime.UtcNow,reach,elevated);
+        desktop = new Reach(DateTime.UtcNow,reach,elevated);
         return (reach,elevated);
     }
 
+    static int probing;
+    /// Raised on the interface thread when a background probe has read desktop control afresh.
+    public static event Action? Updated;
+
     public bool RequestAccessibility()
     {
-        desktop = default;
+        desktop = null;
         return DesktopReach().reach;
     }
 
@@ -250,7 +288,7 @@ sealed partial class LivePermissionClient : PermissionClient
             if (!IsWindowVisible(window) || GetWindowTextLength(window) == 0) return true;
             GetWindowThreadProcessId(window,out int process);
             if (process == 0 || process == Environment.ProcessId || !seen.Add(process)) return true;
-            if (IsElevated(process) != true) return true;
+            if (ProcessRights.CanDrive(process)) return true;
             try
             {
                 using var owner = Process.GetProcessById(process);
@@ -300,24 +338,63 @@ sealed partial class LivePermissionClient : PermissionClient
         catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
     }
 
-    static IEnumerable<string> RelaunchArguments() =>
-        Environment.GetCommandLineArgs().Skip(1).Where(argument => argument != "--after")
-            .Append("--after").Append(Environment.ProcessId.ToString());
+    /// This instance's arguments without an earlier --after and its value, then --after with this process.
+    internal static IEnumerable<string> RelaunchArguments(IEnumerable<string> arguments, int process)
+    {
+        var kept = new List<string>();
+        var list = arguments.ToList();
+        for (int index = 0; index < list.Count; index++)
+        {
+            if (list[index] == "--after") { index++; continue; }
+            kept.Add(list[index]);
+        }
+        return kept.Append("--after").Append(process.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
 
-    static string Quote(string text) => "'"+text.Replace("'","''")+"'";
+    static IEnumerable<string> RelaunchArguments() => RelaunchArguments(Environment.GetCommandLineArgs().Skip(1), Environment.ProcessId);
 
-    /// Only one Airglide runs at a time, so the new one is started by a helper that waits for this one to leave.
+    /// Only one Airglide runs at a time. The new one is started directly and told which process to wait for.
     public void RelaunchApp()
     {
-        string arguments = string.Join(",",Environment.GetCommandLineArgs().Skip(1).Select(Quote));
-        string start = $"Start-Process -FilePath {Quote(Environment.ProcessPath!)}"+(arguments.Length == 0 ? "" : " -ArgumentList "+arguments);
-        var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
-        foreach (string argument in new[]{"-NoProfile","-WindowStyle","Hidden","-Command",
-            $"Wait-Process -Id {Environment.ProcessId} -Timeout 20 -ErrorAction SilentlyContinue; {start}"})
-            info.ArgumentList.Add(argument);
+        var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        foreach (string argument in RelaunchArguments()) info.ArgumentList.Add(argument);
         try { Launch(info); }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException) { return; }
         Quit();
+    }
+
+    public const string InstanceName = "Local\\Airglide.Desktop";
+
+    /// The single-instance lock, or null when another Airglide holds it. A relaunched Airglide is told the old
+    /// process with --after; it waits up to 20 seconds for that one to leave, then keeps trying for the lock.
+    public static Mutex? SingleInstance(IReadOnlyList<string> arguments)
+    {
+        int at = arguments.ToList().IndexOf("--after");
+        bool relaunched = at >= 0 && at + 1 < arguments.Count && int.TryParse(arguments[at + 1], out int previous) && previous > 0
+            && Wait(previous);
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var instance = new Mutex(true, InstanceName, out bool first);
+                if (first) return instance;
+                instance.Dispose();
+            }
+            catch (UnauthorizedAccessException) { }
+            if (!relaunched || attempt >= 20) return null;
+            Thread.Sleep(250);
+        }
+
+        static bool Wait(int process)
+        {
+            try
+            {
+                using var old = Process.GetProcessById(process);
+                old.WaitForExit(20000);
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { }
+            return true;
+        }
     }
 
     /// Asks Windows to start Airglide as administrator. Declining the consent prompt leaves this instance running.

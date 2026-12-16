@@ -71,6 +71,25 @@ public class VoiceEditing
     });
 
     [Fact]
+    public void AFailingCommandIsReportedAndListeningGoesOn() => VoiceTestThread.Run(async () =>
+    {
+        var mic = new TestDictation();
+        var statuses = new List<string>();
+        var session = new VoiceLoop(mic, new LocalSpeech(), new SoundMonitor())
+        {
+            OnCommand = _ => throw new UserIssue("Choose a model first."),
+            OnStatus = statuses.Add
+        };
+        session.ToggleMic();
+        await VoiceTestThread.Until(() => mic.Turns == 1);
+        mic.Transcript?.Invoke("Open the chart", true);
+        await VoiceTestThread.Until(() => statuses.Contains("Choose a model first."));
+        Assert.Contains("Choose a model first.", statuses);
+        Assert.True(session.Listening);
+        session.StopVoice();
+    });
+
+    [Fact]
     public void TestStopCancelsIdleRenewal() => VoiceTestThread.Run(async () =>
     {
         var mic = new TestDictation();

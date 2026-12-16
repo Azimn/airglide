@@ -149,7 +149,7 @@ sealed partial class SideDesk
             Checks.Check(descriptor.VisibleFrame.Contains(placed.InsetBy(2,2)) &&
                 Math.Abs(placed.MidX-expected.MidX)<=2 && Math.Abs(placed.MidY-expected.MidY)<=2,
                 $"The side panel is centered inside its display's work area at {descriptor.Scale:0.##}× scale");
-            Snap(side.panel,"sidedesk-note");
+            Snap(side.panel!,"sidedesk-note");
             string folder=Path.Combine(Environment.CurrentDirectory,"artifacts");
             File.WriteAllLines(Path.Combine(folder,"sidedesk-placement.txt"),new[]
             {

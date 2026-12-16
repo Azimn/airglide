@@ -21,7 +21,7 @@ static class HumanInput
     internal static void Install()
     {
         HumanTakeoverMonitor.LiveProbe = () => LiveHumanInputProbe.Shared;
-        HumanControlCoordinator.SystemSecureInputCheck = SecureInput.Active;
+        HumanControlCoordinator.SystemSecureInputCheck = SecureInput.Reading;
     }
 
     /// The extra information on every input event that Airglide posts.
@@ -35,6 +35,7 @@ static class HumanInput
     public static long OwnEvents => Interlocked.Read(ref ownEvents);
 
     static readonly object gate = new();
+    static int users;
     static readonly Stopwatch clock = Stopwatch.StartNew();
     static Thread? thread;
     static uint threadId;
@@ -46,22 +47,20 @@ static class HumanInput
     /// Seconds since the person last pressed a key, pressed a mouse button or turned the wheel.
     public static double? SecondsSinceLastHardwareInput()
     {
-        if (!hooksInstalled)
-        {
-            // Without the watch, the time Windows last saw any input is the nearest answer.
-            // It cannot tell injected events apart, so the monitor's grace window covers Airglide's own.
-            var info = new LastInput { Size = Marshal.SizeOf<LastInput>() };
-            return GetLastInputInfo(ref info) ? unchecked((uint)Environment.TickCount - info.Time) / 1000.0 : null;
-        }
+        // Without the watch there is no telling the person's keys and clicks from pointer moves or Airglide's
+        // own input, so the answer is unknown, as on the Mac.
+        if (!hooksInstalled) return null;
         long last = Interlocked.Read(ref lastHardwareTicks);
         return last < 0 ? null : Math.Max(0, (clock.ElapsedTicks - last) / (double)Stopwatch.Frequency);
     }
 
     /// Starts watching on a thread of its own, so a busy interface never delays the person's input.
+    /// Each Start is matched by a Stop; the hooks come off when the last user stops.
     public static bool Start()
     {
         lock (gate)
         {
+            users++;
             if (thread != null) return hooksInstalled;
             using var ready = new ManualResetEventSlim();
             thread = new Thread(() => Pump(ready)) { IsBackground = true, Name = "Airglide input watch" };
@@ -71,11 +70,19 @@ static class HumanInput
         }
     }
 
+    /// Removes the hooks whoever still uses them, for when Airglide closes.
+    public static void StopAll()
+    {
+        lock (gate) users = 0;
+        Stop();
+    }
+
     public static void Stop()
     {
         lock (gate)
         {
-            if (thread == null) return;
+            if (users > 0) users--;
+            if (users > 0 || thread == null) return;
             if (threadId != 0) PostThreadMessageW(threadId, 0x0012, 0, 0);
             thread.Join(1000);
             thread = null;
@@ -119,7 +126,10 @@ static class HumanInput
                 bool own = Own(Marshal.ReadIntPtr(data, 24));
                 if (kind is { } seen)
                 {
+                    // The hook reports physical pixels. A press or the wheel reads the logical cursor instead,
+                    // as the keyboard path does, so the window under it is found in the same coordinates.
                     var at = new Spot { X = Marshal.ReadInt32(data, 0), Y = Marshal.ReadInt32(data, 4) };
+                    if (seen != HumanInputKind.PointerMove && GetCursorPos(out var logical)) at = logical;
                     bool toAirglide = !own && seen != HumanInputKind.PointerMove && Ours(WindowFromPoint(at));
                     Report(new HumanInputObservation(seen, new CGPoint(at.X, at.Y), own), toAirglide);
                 }
@@ -192,7 +202,7 @@ static class HumanInput
             else dispatcher.BeginInvoke(() => Deliver(seen));
         }
         Observed += Handle;
-        return new Detach(() => Observed -= Handle);
+        return new Detach(() => { Observed -= Handle; Stop(); });
     }
 
     /// Lets a takeover monitor learn at once that the person touched the mouse or keyboard.
@@ -212,7 +222,7 @@ static class HumanInput
             });
         }
         Observed += Handle;
-        return new Detach(() => Observed -= Handle);
+        return new Detach(() => { Observed -= Handle; Stop(); });
     }
 
     public static CGPoint? Pointer() => GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : null;
@@ -231,7 +241,6 @@ static class HumanInput
     }
 
     [StructLayout(LayoutKind.Sequential)] struct Spot { public int X, Y; }
-    [StructLayout(LayoutKind.Sequential)] struct LastInput { public int Size; public uint Time; }
     [StructLayout(LayoutKind.Sequential)] struct Message { public nint Window; public uint Id; public nint W, L; public uint Time; public Spot At; public uint Extra; }
     delegate nint HookProc(int code, nint message, nint data);
     [DllImport("user32")] static extern nint SetWindowsHookExW(int kind, HookProc proc, nint module, uint thread);
@@ -241,7 +250,6 @@ static class HumanInput
     [DllImport("user32")] static extern bool PeekMessageW(out Message message, nint window, uint first, uint last, uint remove);
     [DllImport("user32")] static extern bool PostThreadMessageW(uint thread, uint message, nint w, nint l);
     [DllImport("user32")] static extern bool GetCursorPos(out Spot point);
-    [DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput info);
     [DllImport("user32")] static extern nint WindowFromPoint(Spot point);
     [DllImport("user32")] static extern nint GetForegroundWindow();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
@@ -333,10 +341,15 @@ static class HumanInput
             monitor.ResumeAssistantControl();
             Checks.Check(paused.StartsWith("Paused because you took control") && !monitor.ExplicitHumanControl &&
                 monitor.CheckTakeover() == null, "Explicit hand-back holds until the person says to take control again");
-            var secure = Task.Run(SecureInput.Active);
-            Checks.Check(await Task.WhenAny(secure, Task.Delay(3000)) == secure, "Secure input is read without waiting on another app");
+            var clock = Stopwatch.StartNew();
+            bool? reading = SecureInput.Reading();
+            Checks.Check(clock.ElapsedMilliseconds < 1000 && (reading != null || await Checks.Until(() => SecureInput.Reading() != null, 2000)),
+                "Secure input is read without waiting long on another app");
         }
         finally { Stop(); }
+        LiveHumanInputProbe.Shared.SecondsSinceLastHardwareInput();
+        Checks.Check(!Running && LiveHumanInputProbe.Shared.SecondsSinceLastHardwareInput() == null,
+            "The input watch comes off with its last user, and asking for idle time never installs it");
     }
 #endif
 }
@@ -348,24 +361,19 @@ sealed class LiveHumanInputProbe : HumanInputProbe
 
     public CGPoint? CurrentPointerLocation() => HumanInput.Pointer();
 
-    public double? SecondsSinceLastHardwareInput()
-    {
-        HumanInput.Start();
-        return HumanInput.SecondsSinceLastHardwareInput();
-    }
+    // A query never installs the hooks; whoever shares control attaches the watch for as long as it lasts.
+    public double? SecondsSinceLastHardwareInput() => HumanInput.SecondsSinceLastHardwareInput();
 }
 
 /// The nearest thing Windows has to secure keyboard entry: the secure desktop that
 /// shows sign-in and elevation prompts, or a password field holding the keyboard.
 static class SecureInput
 {
-    static readonly Stopwatch clock = Stopwatch.StartNew();
-    static readonly object gate = new();
-    static Task<bool>? reading;
-    static bool lastPassword;
-    static long lastReadAt = long.MinValue / 2;
+    // Browsers and modern apps only say a field is a password through UI Automation, which can be slow.
+    static readonly SecureInputReader reader = new(() => SecureDesktop() || ClassicPasswordFocused(), AutomationPassword);
 
-    public static bool Active() => SecureDesktop() || PasswordFieldFocused();
+    /// True or false when known, null when UI Automation did not answer in time.
+    public static bool? Reading() => reader.Read();
 
     public static bool SecureDesktop()
     {
@@ -375,37 +383,24 @@ static class SecureInput
         return false;
     }
 
-    public static bool PasswordFieldFocused()
+    static bool ClassicPasswordFocused()
     {
         nint window = GetForegroundWindow();
         if (window == 0 || GetWindowThreadProcessId(window, out int pid) == 0 || pid == Environment.ProcessId) return false;
         var info = new GuiThread { Size = Marshal.SizeOf<GuiThread>() };
-        if (GetGUIThreadInfo(0, ref info) && info.Focus != 0)
-        {
-            var name = new StringBuilder(64);
-            const int style = -16, password = 0x20;
-            if (GetClassNameW(info.Focus, name, name.Capacity) > 0 && name.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
-                (GetWindowLongW(info.Focus, style) & password) != 0) return true;
-        }
-        // Browsers and modern apps only say so through UI Automation, which can be slow. Never wait long for it.
-        lock (gate)
-        {
-            long now = clock.ElapsedMilliseconds;
-            if (reading == null && now - lastReadAt < 300) return lastPassword;
-            bool started = reading == null;
-            reading ??= Task.Run(() =>
-            {
-                try { return AutomationElement.FocusedElement?.Current.IsPassword == true; }
-                catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or TimeoutException) { return false; }
-            });
-            if (reading.IsCompleted || started && reading.Wait(120))
-            {
-                lastPassword = reading.Status == TaskStatus.RanToCompletion && reading.Result;
-                lastReadAt = clock.ElapsedMilliseconds;
-                reading = null;
-            }
-            return lastPassword;
-        }
+        if (!GetGUIThreadInfo(0, ref info) || info.Focus == 0) return false;
+        var name = new StringBuilder(64);
+        const int style = -16, password = 0x20;
+        return GetClassNameW(info.Focus, name, name.Capacity) > 0 && name.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase) &&
+            (GetWindowLongW(info.Focus, style) & password) != 0;
+    }
+
+    static bool AutomationPassword()
+    {
+        nint window = GetForegroundWindow();
+        if (window == 0 || GetWindowThreadProcessId(window, out int pid) == 0 || pid == Environment.ProcessId) return false;
+        try { return AutomationElement.FocusedElement?.Current.IsPassword == true; }
+        catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or TimeoutException) { return false; }
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -65,7 +65,7 @@ partial class Tools
     }
 
     static bool IsExpression(string expression) =>
-        expression.Length <= 32 && Regex.IsMatch(expression, @"\A[0-9]+([+*/-][0-9]+)+\z");
+        expression.Length <= 32 && Regex.IsMatch(expression, @"\A[0-9]+([+*/-][0-9]+)+\z", RegexOptions.CultureInvariant);
 
     /// Removes spaces and accepts only whole numbers joined by + - * /.
     public static string Expression(string text)

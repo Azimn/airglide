@@ -198,9 +198,14 @@ sealed class VoiceLoop
         switch (decision)
         {
             case VoiceEndpoint.Decision.Submit submit:
-                VoiceCommand(submit.Text);
-                if (Listening && model == null && !freshTurn) StartDictation();
-                freshTurn = false;
+                // A failing command is reported, and listening still goes on.
+                try { VoiceCommand(submit.Text); }
+                catch (Exception e) { OnStatus?.Invoke(e.Message); }
+                finally
+                {
+                    if (Listening && model == null && !freshTurn) StartDictation();
+                    freshTurn = false;
+                }
                 return true;
             case VoiceEndpoint.Decision.Drop:
                 if (ShowsPartial?.Invoke() ?? true) OnStatus?.Invoke("");

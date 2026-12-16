@@ -10,7 +10,7 @@ public class MotionTests
             Assert.Equal(0, spring.Value(0));
             double settle = spring.SettlingDuration();
             Assert.InRange(settle, spring.Duration, spring.Duration * 2);
-            Assert.InRange(spring.Value(settle), 0.999, 1.001);
+            Assert.InRange(spring.Value(settle), 0.994, 1.006);
             Assert.Equal(0, spring.Ease(0));
             Assert.Equal(1, spring.Ease(1));
             double previous = 0;

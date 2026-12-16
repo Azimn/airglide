@@ -57,7 +57,7 @@ sealed record Spring(double Duration, double Bounce)
     }
 
     /// When the spring stays within `epsilon` of rest.
-    public double SettlingDuration(double epsilon = 0.001)
+    public double SettlingDuration(double epsilon = 0.005)
     {
         double step = Duration / 60, limit = Duration * 6, settled = step;
         for (double t = step; t <= limit; t += step)

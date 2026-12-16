@@ -196,6 +196,46 @@ static class SpeechOutputChecks
     }
 
     [Check]
+    static async Task SystemLocalSpeechIgnoresStaleUtteranceCallbacks()
+    {
+        // Long enough that both cancellations land while the voice is still rendering.
+        string text=string.Join(" ",Enumerable.Repeat("This sentence is long enough to be cut off.",80));
+        var speech=new SystemLocalSpeech();
+        var staleLevels=new List<double>();
+        var activeLevels=new List<double>();
+        var stale=speech.Speak(text,staleLevels.Add);
+        int before=staleLevels.Count;
+        var active=speech.Speak(text,activeLevels.Add);
+
+        static async Task<Exception?> Outcome(Task task)
+        {
+            try { await task.WaitAsync(TimeSpan.FromSeconds(10)); return null; }
+            catch (Exception e) { return e; }
+        }
+        var superseded=await Outcome(stale);
+        if (superseded is UserIssue { Message: SystemLocalSpeech.NoVoice })
+        {
+            speech.Stop();
+            await Outcome(active);
+            Checks.Skip("Stale Windows voice callbacks: "+superseded.Message);
+            return;
+        }
+        Checks.Check(superseded is OperationCanceledException && !staleLevels.Skip(before).Contains(0) && !active.IsCompleted,
+            "A superseded Windows voice clip ends as cancelled and leaves the current clip alone");
+
+        var clock=Stopwatch.StartNew();
+        speech.Stop();
+        var stopped=await Outcome(active);
+        if (stopped is UserIssue { Message: Speaker.NoOutput or SystemLocalSpeech.NoVoice })
+        {
+            Checks.Skip("Stopping the Windows voice: "+stopped.Message);
+            return;
+        }
+        Checks.Check(stopped is OperationCanceledException && clock.ElapsedMilliseconds<3000,
+            "Stopping cancels the current Windows voice clip promptly");
+    }
+
+    [Check]
     static async Task RecapPanelsShowAsStyledReplies()
     {
         var deck=new RecapDeck()

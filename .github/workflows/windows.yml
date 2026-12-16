@@ -1,0 +1,70 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['Windows/**', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['Windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core tests on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Run the platform-neutral tests
+        run: dotnet test Windows/Tests --nologo
+      - name: Compile the Windows app
+        run: dotnet build Windows/Airglide.csproj --nologo
+
+  desktop:
+    name: Build and desktop checks
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: Windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Publish the portable build
+        run: ./build.ps1
+      - name: Build with checks
+        run: dotnet build Airglide.csproj --no-restore
+      - name: Run the built-in desktop checks
+        run: |
+          $binary = "./bin/Debug/net8.0-windows/win-x64/Airglide.exe"
+          $result = Start-Process $binary -ArgumentList "--test", "$PWD/checks.txt", "--animate" -PassThru -Wait
+          Get-Content ./checks.txt
+          if ($result.ExitCode -ne 0 -or !(Select-String -Path ./checks.txt -SimpleMatch "All selected checks passed.")) {
+            throw "Windows checks failed"
+          }
+      - name: Keep the check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-checks
+          path: |
+            Windows/checks.txt
+            Windows/artifacts/**
+          if-no-files-found: ignore

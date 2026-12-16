@@ -53,7 +53,7 @@ public sealed class PlaybackMediaTests
     public async Task UnsupportedRequestsAndMissingMediaAreUserIssues()
     {
         var tools = new PlaybackTools();
-        var display = new PlaybackDisplay(7);
+        var display = new DesktopDisplay(7, CGRect.Zero);
         Assert.Equal("Unsupported playback or media request: 'Open TextEdit'.",
             (await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Open TextEdit", display))).Message);
         Assert.Equal("No active media player session to pause.",
@@ -164,7 +164,7 @@ public sealed class PlaybackMediaTests
             vault.Authorize(LocalMediaVault.FileUrl(clip));
             var player = new LocalAVMediaPlayer(vault, new ClockMediaTransport(() => now));
             var tools = new PlaybackTools(vault: vault, player: player);
-            var display = new PlaybackDisplay(1);
+            var display = new DesktopDisplay(1, CGRect.Zero);
 
             Assert.Contains("was not found", (await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Play my warmup playlist", display))).Message);
             player.RegisterPlaylist("Warmup", new[] { LocalMediaVault.FileUrl(clip) });
@@ -319,7 +319,7 @@ public sealed class PlaybackMediaTests
             mute: (process, muted) => sessions[1] = sessions[1] with { IsMuted = muted })
         { Sleep = (_, _) => Task.CompletedTask };
         var tools = new PlaybackTools(player: player) { Sleep = (_, _) => Task.CompletedTask };
-        var display = new PlaybackDisplay(1);
+        var display = new DesktopDisplay(1, CGRect.Zero);
 
         var playing = await tools.InspectPlaybackState();
         Assert.Equal(("Spotify", "Morning Sun - Lo-Fi Collective", PlaybackTransportState.Playing), (playing.PlayerName, playing.TrackTitle, playing.Transport));

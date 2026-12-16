@@ -113,7 +113,7 @@ file sealed class MutableTargetGuard : PlaybackTargetGuard
 {
     public string TargetID;
     public MutableTargetGuard(string targetID = "target-a") => TargetID = targetID;
-    public PlaybackTargetContext CurrentContext(PlaybackDisplay display) => new(TargetID, display.Id);
+    public PlaybackTargetContext CurrentContext(DesktopDisplay display) => new(TargetID, display.Id);
 }
 
 file sealed class ScriptedFrameAnalyzer : FrameAnalyzer
@@ -152,7 +152,7 @@ public sealed class PlaybackToolsTests : IDisposable
 {
     readonly string tempDirectory;
     readonly HashSet<string> silent = new();
-    static readonly PlaybackDisplay display = new(1);
+    static readonly DesktopDisplay display = new(1, CGRect.Zero);
 
     public PlaybackToolsTests()
     {

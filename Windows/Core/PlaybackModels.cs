@@ -238,9 +238,6 @@ sealed record OverlayAlignmentReport(
     int StaleCount,
     IReadOnlyList<OverlayAlignmentEntry> Entries);
 
-/// The display a playback request belongs to. The Windows half converts a Desktop into one.
-readonly partial record struct PlaybackDisplay(uint Id);
-
 readonly record struct PlaybackTargetContext(string TargetID, uint DisplayID);
 
 interface MediaPlayerBridge
@@ -263,7 +260,7 @@ interface FrameAnalyzer
 
 interface PlaybackTargetGuard
 {
-    PlaybackTargetContext CurrentContext(PlaybackDisplay display);
+    PlaybackTargetContext CurrentContext(DesktopDisplay display);
 }
 
 sealed class DefaultPlaybackTargetGuard : PlaybackTargetGuard
@@ -273,7 +270,7 @@ sealed class DefaultPlaybackTargetGuard : PlaybackTargetGuard
     public DefaultPlaybackTargetGuard(Func<string>? activeTargetProvider = null) =>
         this.activeTargetProvider = activeTargetProvider ?? (() => "local-media");
 
-    public PlaybackTargetContext CurrentContext(PlaybackDisplay display) => new(activeTargetProvider(), display.Id);
+    public PlaybackTargetContext CurrentContext(DesktopDisplay display) => new(activeTargetProvider(), display.Id);
 }
 
 /// One audio session as Windows reports it: who is producing sound and how loud it is right now.

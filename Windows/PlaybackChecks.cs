@@ -62,16 +62,11 @@ static partial class PlaybackChecks
     }
 
     [Check]
-    static void DesktopsStandForTheirDisplay()
+    static void TheTargetGuardSeesTheHostDisplay()
     {
-        var bounds = Forms.Screen.PrimaryScreen!.Bounds;
-        PlaybackDisplay display = new Desktop { Screen = bounds };
-        var moved = bounds;
-        moved.Offset(bounds.Width, 0);
-        Checks.Check(display.Id == PlaybackDisplay.IdOf(bounds) && display.Id != PlaybackDisplay.IdOf(moved),
-            "A desktop becomes the same playback display every time, and another display is a different one");
-        var context = new DefaultPlaybackTargetGuard().CurrentContext(new Desktop { Screen = bounds });
-        Checks.Check(context == new PlaybackTargetContext("local-media", display.Id), "The target guard sees the desktop's display");
+        var display = SystemDisplays.Host();
+        Checks.Check(new DefaultPlaybackTargetGuard().CurrentContext(display) == new PlaybackTargetContext("local-media", display.Id),
+            "The target guard follows the display the request came from");
     }
 
     [Check]
@@ -84,7 +79,7 @@ static partial class PlaybackChecks
             File.WriteAllBytes(picture, LocalMediaVault.RenderAnnotatedFrame(null, 320, 180)!);
             File.WriteAllBytes(secret, LocalMediaVault.RenderAnnotatedFrame(null, 320, 180)!);
             var tools = new PlaybackTools();
-            Desktop desktop = new() { Screen = Forms.Screen.PrimaryScreen!.Bounds };
+            var desktop = SystemDisplays.Host();
 
             string denied = "";
             try { await tools.Perform($"Analyze visual clues without search in {picture}", desktop); }
@@ -133,7 +128,7 @@ static partial class PlaybackChecks
         try
         {
             string clip = Path.Combine(folder, "Keynote.mp4");
-            Desktop desktop = new() { Screen = Forms.Screen.PrimaryScreen!.Bounds };
+            var desktop = SystemDisplays.Host();
             if (!FfmpegMediaDecoder.IsInstalled)
             {
                 File.WriteAllBytes(clip, new byte[32]);
@@ -261,7 +256,7 @@ static partial class PlaybackChecks
             var vault = new LocalMediaVault(new ToneDecoder());
             var transport = new WindowsMediaTransport();
             var tools = new PlaybackTools(vault, new LocalAVMediaPlayer(vault, transport));
-            Desktop desktop = new() { Screen = Forms.Screen.PrimaryScreen!.Bounds };
+            var desktop = SystemDisplays.Host();
             tools.AuthorizeLocalMedia(LocalMediaVault.FileUrl(tone));
 
             var clock = Stopwatch.StartNew();
@@ -334,7 +329,7 @@ static partial class PlaybackChecks
         var state = await system.CurrentState();
         Checks.Check(state.PositionSeconds == 0 && state.Transport is PlaybackTransportState.Playing or PlaybackTransportState.Stopped,
             $"Another app's player is observed without pressing a key → {state.PlayerName} [{state.Transport}]");
-        string reply = await tools.Perform("Check audio routing", new Desktop { Screen = Forms.Screen.PrimaryScreen!.Bounds });
+        string reply = await tools.Perform("Check audio routing", SystemDisplays.Host());
         Checks.Check(reply.StartsWith("Audio routing: browserAudible="), reply);
     }
 }

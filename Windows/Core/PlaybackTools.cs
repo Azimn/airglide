@@ -274,7 +274,7 @@ sealed partial class PlaybackTools
         activeTask = null;
     }
 
-    public async Task<string> Perform(string input, PlaybackDisplay display, CancellationToken token = default)
+    public async Task<string> Perform(string input, DesktopDisplay display, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var command = PlaybackCommand.Parse(input) ?? throw new UserIssue($"Unsupported playback or media request: '{input}'.");
@@ -284,7 +284,7 @@ sealed partial class PlaybackTools
         finally { if (activeTask == operation) activeTask = null; }
     }
 
-    async Task<string> Perform(PlaybackCommand command, PlaybackDisplay display, CancellationToken token)
+    async Task<string> Perform(PlaybackCommand command, DesktopDisplay display, CancellationToken token)
     {
         var initialTarget = TargetGuard.CurrentContext(display);
         string result;
@@ -451,7 +451,7 @@ sealed partial class PlaybackTools
 
     // MARK: - Music and playback state
 
-    public Task<PlaybackTrackState> StartPlaylist(string name, PlaybackDisplay? display = null, CancellationToken token = default) =>
+    public Task<PlaybackTrackState> StartPlaylist(string name, DesktopDisplay? display = null, CancellationToken token = default) =>
         Guarded(display, () => Player.StartPlaylist(name, token), token);
 
     public async Task<PlaybackTrackState> InspectPlaybackState(CancellationToken token = default)
@@ -478,13 +478,13 @@ sealed partial class PlaybackTools
         return verification;
     }
 
-    public Task<PlaybackTrackState> PauseThroughPlayer(PlaybackDisplay? display = null, CancellationToken token = default) =>
+    public Task<PlaybackTrackState> PauseThroughPlayer(DesktopDisplay? display = null, CancellationToken token = default) =>
         Guarded(display, () => Player.Pause(token), token);
 
-    public Task<PlaybackTrackState> ResumePlayback(PlaybackDisplay? display = null, CancellationToken token = default) =>
+    public Task<PlaybackTrackState> ResumePlayback(DesktopDisplay? display = null, CancellationToken token = default) =>
         Guarded(display, () => Player.Resume(token), token);
 
-    public Task<PlaybackTrackState> SetMuted(bool muted, PlaybackDisplay? display = null, CancellationToken token = default) =>
+    public Task<PlaybackTrackState> SetMuted(bool muted, DesktopDisplay? display = null, CancellationToken token = default) =>
         Guarded(display, () => Player.SetMuted(muted, token), token);
 
     public void SetAudioChannel(AudioSourceKind source, bool isActive, bool isMuted, bool hasAudioTrack = true, string detail = "") =>
@@ -513,7 +513,7 @@ sealed partial class PlaybackTools
     public Task<IReadOnlyList<LocalMediaItem>> DiscoverLocalMedia(string? query = null, Uri? root = null, CancellationToken token = default) =>
         Vault.Discover(query, root, token);
 
-    public async Task<PlaybackTrackState> OpenLocalMedia(Uri url, PlaybackDisplay? display = null, CancellationToken token = default)
+    public async Task<PlaybackTrackState> OpenLocalMedia(Uri url, DesktopDisplay? display = null, CancellationToken token = default)
     {
         var initial = Context(display);
         var resolved = Vault.ResolveAuthorized(LocalMediaVault.PathOf(url));
@@ -529,7 +529,7 @@ sealed partial class PlaybackTools
         (double Start, double End) interval,
         int sampleCount = 6,
         bool includePNG = false,
-        PlaybackDisplay? display = null,
+        DesktopDisplay? display = null,
         CancellationToken token = default)
     {
         var media = ActiveMedia ?? throw new UserIssue("Select and open a local video before inspecting an interval.");
@@ -539,14 +539,14 @@ sealed partial class PlaybackTools
         return frames;
     }
 
-    public Task<PlaybackTrackState> Seek(double to, bool pause, PlaybackDisplay? display = null, CancellationToken token = default) =>
+    public Task<PlaybackTrackState> Seek(double to, bool pause, DesktopDisplay? display = null, CancellationToken token = default) =>
         Guarded(display, () => Player.Seek(to, pause, token), token);
 
     public async Task<FrameSearchResult> SearchVideoFrames(
         FrameSearchQuery query,
         (double Start, double End)? interval = null,
         int sampleCount = 8,
-        PlaybackDisplay? display = null,
+        DesktopDisplay? display = null,
         CancellationToken token = default)
     {
         var media = ActiveMedia ?? throw new UserIssue("Select and open a local video before searching frames.");
@@ -594,7 +594,7 @@ sealed partial class PlaybackTools
         FrameSearchQuery refinement,
         (double Start, double End)? interval = null,
         int sampleCount = 8,
-        PlaybackDisplay? display = null,
+        DesktopDisplay? display = null,
         CancellationToken token = default)
     {
         var last = LastSearchQuery ?? new FrameSearchQuery();
@@ -607,7 +607,7 @@ sealed partial class PlaybackTools
         return SearchVideoFrames(merged, interval, sampleCount, display, token);
     }
 
-    public async Task ClosePlayer(PlaybackDisplay? display = null, CancellationToken token = default)
+    public async Task ClosePlayer(DesktopDisplay? display = null, CancellationToken token = default)
     {
         var initial = Context(display);
         try { await Player.Stop(token); }
@@ -686,7 +686,7 @@ sealed partial class PlaybackTools
         DisconnectAssistantSpeech();
     }
 
-    public async Task<string> StopHostPlayback(PlaybackDisplay? display = null, CancellationToken token = default)
+    public async Task<string> StopHostPlayback(DesktopDisplay? display = null, CancellationToken token = default)
     {
         var initial = Context(display);
         if (InstrumentSession != null) InstrumentSession = InstrumentSession with { HostPlaybackActive = false };
@@ -774,7 +774,7 @@ sealed partial class PlaybackTools
 
     // MARK: - Playback analysis with field markings
 
-    public Task<PlaybackTrackState> MuteBroadcast(PlaybackDisplay? display = null, CancellationToken token = default) =>
+    public Task<PlaybackTrackState> MuteBroadcast(DesktopDisplay? display = null, CancellationToken token = default) =>
         SetMuted(true, display, token);
 
     public async Task<FieldMarking> AddFieldMarking(FieldMarkingKind kind, bool requirePaused = true, CancellationToken token = default)
@@ -813,7 +813,7 @@ sealed partial class PlaybackTools
         return fieldMarkings[index];
     }
 
-    public async Task<OverlayAlignmentReport> AdvanceFrame(int by = 1, PlaybackDisplay? display = null, CancellationToken token = default)
+    public async Task<OverlayAlignmentReport> AdvanceFrame(int by = 1, DesktopDisplay? display = null, CancellationToken token = default)
     {
         if (by <= 0) throw new UserIssue("Frame step count must be positive.");
         var state = await InspectPlaybackState(token);
@@ -855,7 +855,7 @@ sealed partial class PlaybackTools
     // MARK: - Helpers and resilience
 
     /// Runs one player operation with retries, and declines the result when the target changed meanwhile.
-    async Task<PlaybackTrackState> Guarded(PlaybackDisplay? display, Func<Task<PlaybackTrackState>> operation, CancellationToken token)
+    async Task<PlaybackTrackState> Guarded(DesktopDisplay? display, Func<Task<PlaybackTrackState>> operation, CancellationToken token)
     {
         var initial = Context(display);
         var state = await WithRetry(operation, token);
@@ -901,10 +901,10 @@ sealed partial class PlaybackTools
             || text.StartsWith("install ", StringComparison.Ordinal);
     }
 
-    PlaybackTargetContext? Context(PlaybackDisplay? display) =>
+    PlaybackTargetContext? Context(DesktopDisplay? display) =>
         display is { } shown ? TargetGuard.CurrentContext(shown) : null;
 
-    void VerifyTargetUnchanged(PlaybackTargetContext? initial, PlaybackDisplay? display)
+    void VerifyTargetUnchanged(PlaybackTargetContext? initial, DesktopDisplay? display)
     {
         if (initial is not { } before || display is not { } shown) return;
         if (TargetGuard.CurrentContext(shown) != before)

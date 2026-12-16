@@ -1,17 +1,6 @@
 using System.Windows.Threading;
-using Drawing = System.Drawing;
 
 namespace Airglide;
-
-readonly partial record struct PlaybackDisplay
-{
-    /// A desktop stands for the display it works on, so playback calls read as they do on the Mac.
-    public static implicit operator PlaybackDisplay(Desktop desktop) => new(IdOf(desktop.Screen));
-
-    /// A number that stays the same for a display until its place or size changes.
-    public static uint IdOf(Drawing.Rectangle screen) => unchecked(
-        (uint)screen.X * 73856093u ^ (uint)screen.Y * 19349663u ^ (uint)screen.Width * 83492791u ^ (uint)screen.Height * 2654435761u);
-}
 
 sealed partial class LocalAVMediaPlayer
 {

@@ -526,7 +526,7 @@ public class SessionTests
     [Fact]
     public void ListeningRoutesSpeechAndStopsOnRequest() => MainActor.Run(async () =>
     {
-        var (session, _, speech) = Sessions.Make();
+        var (session, desktop, speech) = Sessions.Make();
         session.ToggleMic();
         Assert.True(session.Listening && session.Active);
         Assert.Equal(1, speech.Starts);
@@ -535,9 +535,12 @@ public class SessionTests
         speech.Hear!("Can you", false);
         Assert.Equal("Can you", session.Status);
         speech.Hear!("Can you hear me?", true);
+        // A final starts a new recognizer turn but the request waits for the pause.
+        Assert.Equal(2, speech.Starts);
+        Assert.Null(session.Reply);
+        desktop.Clock.Advance(900);
         await Task.Yield();
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
-        Assert.Equal(2, speech.Starts);
         speech.Hear!("Stop listening.", true);
         await Task.Yield();
         Assert.False(session.Listening);
@@ -545,6 +548,7 @@ public class SessionTests
         Assert.NotNull(session.Reply);
         session.ToggleMic();
         speech.Hear!("Stop", true);
+        desktop.Clock.Advance(900);
         await Task.Yield();
         Assert.False(session.Listening);
         Assert.Null(session.Reply);
@@ -557,12 +561,12 @@ public class SessionTests
         session.ToggleMic();
         speech.Level!(.5);
         speech.Hear!("Can you hear me", false);
-        desktop.Clock.Advance(200);
-        speech.Level!(.5);
         desktop.Clock.Advance(300);
+        speech.Level!(.5);
+        desktop.Clock.Advance(600);
         Assert.Null(session.Reply);
         Assert.Equal("Can you hear me", session.Status);
-        desktop.Clock.Advance(100);
+        desktop.Clock.Advance(300);
         await Task.Yield();
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
         Assert.Equal(2, speech.Starts);
@@ -575,6 +579,44 @@ public class SessionTests
         session.StopVoice();
         desktop.Clock.Advance(60000);
         Assert.Equal(4, speech.Starts);
+    });
+
+    [Fact]
+    public void ListeningGoesOnUntilTheWordsDescribeATask() => MainActor.Run(async () =>
+    {
+        var (session, desktop, speech) = Sessions.Make();
+        session.ToggleMic();
+        // A filler is dropped and does not come back as the transcript grows.
+        speech.Hear!("um", false);
+        desktop.Clock.Advance(1000);
+        Assert.Null(session.Reply);
+        Assert.Empty(session.Workers);
+        // The pause after "can you" keeps listening.
+        speech.Hear!("um can you", false);
+        desktop.Clock.Advance(1200);
+        Assert.Empty(session.Workers);
+        speech.Hear!("um can you hear me", false);
+        desktop.Clock.Advance(1000);
+        await Task.Yield();
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        Assert.Equal("can you hear me", session.Current.Title);
+        // A final ends a recognizer turn, not the request.
+        speech.Hear!("Can you", true);
+        desktop.Clock.Advance(1200);
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        speech.Hear!("hear me", false);
+        desktop.Clock.Advance(1000);
+        await Task.Yield();
+        Assert.Equal("Can you hear me", session.Current.Title);
+        // Words that never become a task move to the command field after a long silence, without running.
+        speech.Hear!("write about", false);
+        desktop.Clock.Advance(1000);
+        Assert.Equal("", session.Draft);
+        desktop.Clock.Advance(9000);
+        Assert.Equal("write about", session.Draft);
+        Assert.Equal("Finish the request by voice or typing", session.Status);
+        Assert.Single(session.Workers);
+        session.StopVoice();
     });
 
     [Fact]

@@ -165,10 +165,13 @@ sealed class Session
         worker.UsageResume?.TrySetResult(action) == true;
     DateTimeOffset nextAppTrigger = DateTimeOffset.MinValue;
     readonly LocalSpeech localSpeech;
-    DateTimeOffset lastSound;
+    readonly VoiceEndpoint endpoint = new();
     CancellationTokenSource? voiceTask, silence;
     Guid voiceTurn = Guid.NewGuid();
-    string partial = "";
+    bool freshTurn;
+    /// When a pause ends an utterance and how long listening waits for the rest of a request.
+    public VoiceEndpoint.Timing ListeningTiming { get => endpoint.Timings; set => endpoint.Timings = value; }
+    TimeSpan VoiceNow => Now() - DateTimeOffset.UnixEpoch;
     readonly HumanTakeoverMonitor takeover;
     public HumanTakeoverMonitor Takeover => takeover;
     readonly ReviewGate reviewGate = new();
@@ -198,7 +201,7 @@ sealed class Session
         Models = models ?? Preferences.Load();
         RuleStore = new RuleStore(ruleDefaults ?? UserDefaults.Standard);
         Rules = RuleStore.Rules.ToList();
-        lastSound = Now();
+        endpoint.Recognizes = RecognizesCommand;
         this.narration.Changed += Publish;
         this.narration.OnError = message => Status = "Voice · " + message;
         this.narration.OnLevel = level => Meter.Level = level;
@@ -503,7 +506,7 @@ sealed class Session
             }, token);
             // Renew an idle recognition task without disturbing a live utterance.
             await Sleep(45000, token);
-            while (partial.Length != 0 || Now() < lastSound + TimeSpan.FromSeconds(1)) await Sleep(1000, token);
+            while (endpoint.IsOpen || endpoint.HeardSound(TimeSpan.FromSeconds(1), VoiceNow)) await Sleep(1000, token);
             if (Listening && !Speaking && !token.IsCancellationRequested) StartDictation();
         }
         catch (Exception e)
@@ -514,45 +517,101 @@ sealed class Session
 
     void UpdateLevel(double input)
     {
-        if (input > 0.08) lastSound = Now();
+        endpoint.HeardLevel(input, VoiceNow);
         double level = Meter.Level;
         double next = level + (input - level) * (input > level ? 0.48 : 0.16);
         if (Math.Abs(next - level) > 0.002) Meter.Level = next;
     }
 
+    // Words keep coming in until they describe a task. A recognizer final ends its own task, not the request.
     void Heard(string words, bool final)
     {
         if (!Listening || Speaking) return;
-        if (string.IsNullOrWhiteSpace(words))
+        bool changed = endpoint.Heard(words, final, VoiceNow);
+        if (TaskCompleteness.IsStopListening(words) && !narration.ShouldIgnoreHeardInput(words))
         {
-            if (final && partial.Length == 0) StartDictation(afterIdle: true);
+            StopVoice();
             return;
         }
-        if (!final && words == partial) return;
-        partial = words;
-        if (!Running && Reply == null) Status = words;
-        silence?.Cancel();
-        var wait = silence = new CancellationTokenSource();
-        _ = Settle(words, final, wait.Token);
+        if (changed && !Running && Reply == null) Status = endpoint.Text;
+        if (final)
+        {
+            bool open = endpoint.IsOpen || endpoint.Draft.Length > 0;
+            StartDictation(afterIdle: !open);
+            freshTurn = true;
+        }
+        else if (changed) freshTurn = false;
+        if (changed) WaitForEnd();
     }
 
-    // A hypothesis becomes a request once the room has been quiet for a moment.
-    async Task Settle(string words, bool final, CancellationToken token)
+    // Judges the words each time they stop changing, until they describe a task or are held as a draft.
+    void WaitForEnd()
     {
-        if (!final)
+        silence?.Cancel();
+        var source = silence = new CancellationTokenSource();
+        _ = Wait(source.Token);
+    }
+
+    async Task Wait(CancellationToken token)
+    {
+        try
         {
-            try
+            while (endpoint.Deadline is { } due)
             {
-                await Sleep(150, token);
-                while (lastSound + TimeSpan.FromMilliseconds(360) - Now() is { } quiet && quiet > TimeSpan.Zero)
-                    await Sleep(Math.Max(1, (int)quiet.TotalMilliseconds), token);
+                var wait = due - VoiceNow;
+                if (wait > TimeSpan.Zero)
+                {
+                    await Sleep(Math.Max(1, (int)Math.Ceiling(wait.TotalMilliseconds)), token);
+                    continue;
+                }
+                if (token.IsCancellationRequested) return;
+                if (Decide(endpoint.Evaluate(VoiceNow))) return;
             }
-            catch (OperationCanceledException) { return; }
         }
-        if (token.IsCancellationRequested) return;
-        partial = "";
-        VoiceCommand(words);
-        if (Listening) StartDictation();
+        catch (OperationCanceledException) { }
+    }
+
+    // Acts on a decision. Returns false while the words stay open.
+    bool Decide(VoiceEndpoint.Decision decision)
+    {
+        switch (decision)
+        {
+            case VoiceEndpoint.Decision.Submit submit:
+                bool fresh = freshTurn;
+                freshTurn = false;
+                VoiceCommand(submit.Text);
+                if (Listening && !fresh) StartDictation();
+                return true;
+            case VoiceEndpoint.Decision.Drop:
+                if (!Running && Reply == null) Status = "";
+                return true;
+            case VoiceEndpoint.Decision.Hold hold:
+                Draft = hold.Draft;
+                Status = "Finish the request by voice or typing";
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// True when the words are a request on their own, by the same parsers a request goes through.
+    bool RecognizesCommand(string words)
+    {
+        string text = TrimPunctuation(words.ToLowerInvariant(), true);
+        if (text.Length == 0) return false;
+        if (TaskCompleteness.IsStopPhrase(words) || text is "read that aloud" or "read it aloud" or "read last reply" or
+            "emergency stop" or "listen in mandarin" or "listen in english" or "go ahead and take control" or
+            "can you hear me" or "hey airglide, can you hear me" or "hey airglide can you hear me") return true;
+        if (TaskListQuery.Parse(words) != null || Interruption.Parse(words) != null || RuleDirective.Parse(words) != null) return true;
+        if (Reply is { } shown && shown.Edit(words) != null) return true;
+        var request = new Assignment(words);
+        string prompt = new DisplayRequest(request.Prompt).Prompt;
+        if (prompt.Length == 0) return false;
+        if (NamedClick.Parse(prompt) != null || TargetQuery.Parse(prompt)?.Intent == TargetQuery.IntentKind.Locate ||
+            FocusedEdit.Parse(prompt) != null || Tools.Direct(prompt) != null || Edit.Parse(prompt, null) != null) return true;
+        if (ConversationTool.From(prompt, Current, true) != null) return true;
+        try { return AppTarget.ResolveResult(prompt, Apps?.Invoke()).Target != null; }
+        catch (Exception) { return false; }
     }
 
     void VoiceCommand(string words)
@@ -574,7 +633,8 @@ sealed class Session
     {
         voiceTurn = Guid.NewGuid();
         sounds.Stop();
-        partial = "";
+        endpoint.Reset();
+        freshTurn = false;
         voiceTask?.Cancel();
         silence?.Cancel();
         speech.Stop();
@@ -606,10 +666,10 @@ sealed class Session
             }
             // A typed correction supersedes a recognition hypothesis still
             // waiting for silence. Its late final must never execute too.
-            if (Listening && partial.Length != 0)
+            if (Listening && (endpoint.IsOpen || endpoint.Draft.Length > 0))
             {
                 silence?.Cancel();
-                partial = "";
+                endpoint.Cancel();
                 StartDictation();
             }
             Draft = "";
@@ -1358,7 +1418,7 @@ sealed class Session
         {
             sounds.Stop();
             silence?.Cancel();
-            partial = "";
+            endpoint.Cancel();
             if (local) localSpeech.MuteMicrophone(true);
             else
             {

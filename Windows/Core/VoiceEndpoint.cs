@@ -188,9 +188,13 @@ sealed class VoiceEndpoint
         return spoken;
     }
 
+    // Dropped words are used up: a recognizer that carries on with the same transcript starts after them.
     Decision Dropped()
     {
+        string used = transcript;
         Cancel();
+        anchor = used;
+        transcript = used;
         return new Decision.Drop();
     }
 
@@ -269,6 +273,13 @@ static class TaskCompleteness
         "from", "into", "about", "like", "um", "uh", "please", "also", "plus"
     };
 
+    /// A request that ends on one of these words is still naming something, so the session's own
+    /// recognition does not finish it: "open the" must not open an app whose name starts with "the".
+    public static readonly HashSet<string> Articles = new(StringComparer.Ordinal)
+    {
+        "the", "a", "an", "my", "your", "our", "their"
+    };
+
     /// A request that ends on one of these phrases is still being spoken.
     public static readonly string[] OpenEndings =
     {
@@ -302,7 +313,7 @@ static class TaskCompleteness
     {
         var words = Words(text);
         if (words.Count == 0) return Verdict.Filler;
-        if (recognizes?.Invoke(text.Trim()) == true) return Verdict.Complete;
+        if (!Articles.Contains(words[^1]) && recognizes?.Invoke(text.Trim()) == true) return Verdict.Complete;
         if (words.All(Fillers.Contains)) return Verdict.Filler;
         if (OpenWords.Contains(words[^1])) return Verdict.Incomplete;
         foreach (string ending in OpenEndings)

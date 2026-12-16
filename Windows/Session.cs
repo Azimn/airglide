@@ -247,25 +247,40 @@ partial class Bar
 static class CheckProgress
 {
     static Timer? timer;
+    static string folder = "";
 
-    // While the checks run, their report is copied where the workflow prints it even when a run times out.
+    static void Note(string line)
+    {
+        try { File.AppendAllText(Path.Combine(folder,"checks-events.txt"),$"{DateTime.UtcNow:HH:mm:ss.fff} {line}\n"); }
+        catch (IOException) { }
+    }
+
+    // While the checks run, their report is copied where the workflow prints it even when a run times out,
+    // with any crash and whether the interface thread still answers.
     [System.Runtime.CompilerServices.ModuleInitializer]
     internal static void Start()
     {
         if (Program.Option("--test") is not { } report) return;
+        folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
+        Directory.CreateDirectory(folder);
+        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+        AppDomain.CurrentDomain.UnhandledException += (_,e) => Note("crash " + e.ExceptionObject);
+        ui.UnhandledException += (_,e) => Note("interface exception " + e.Exception);
+        TaskScheduler.UnobservedTaskException += (_,e) => Note("unobserved " + e.Exception.InnerException?.Message);
+        long answered = Environment.TickCount64;
         timer = new Timer(_ =>
         {
             try
             {
-                string folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
-                Directory.CreateDirectory(folder);
                 // The checks keep appending, so the report is read without locking it.
-                using var source = new FileStream(report,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete);
-                using var copy = File.Create(Path.Combine(folder,"checks-progress.txt"));
-                source.CopyTo(copy);
+                using (var source = new FileStream(report,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete))
+                using (var copy = File.Create(Path.Combine(folder,"checks-progress.txt"))) source.CopyTo(copy);
+                long quiet = Environment.TickCount64 - Interlocked.Read(ref answered);
+                if (quiet > 15000) Note($"interface thread silent for {quiet / 1000} s");
+                ui.BeginInvoke(() => Interlocked.Exchange(ref answered,Environment.TickCount64));
             }
             catch (IOException) { }
-        },null,20000,20000);
+        },null,20000,10000);
     }
 }
 

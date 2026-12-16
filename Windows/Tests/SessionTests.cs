@@ -534,6 +534,20 @@ public class SessionTests
     });
 
     [Fact]
+    public void AnExportGoesToTheMovieOnlyWhenOneIsMeant() => MainActor.Run(() =>
+    {
+        var (session, _, _) = Sessions.Make(Profile.Local);
+        session.Answering();
+        session.Submit("Export diagram as PINGE.");
+        Assert.False(session.Current.Editing);
+        session.Stop();
+        session.Submit("Export the movie as Fixture");
+        Assert.True(session.Current.Editing);
+        session.Stop();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public void TheTaskListReusesOneAssistant() => MainActor.Run(() =>
     {
         var (session, _, _) = Sessions.Make();

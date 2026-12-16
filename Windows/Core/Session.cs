@@ -918,7 +918,7 @@ sealed class Session
             return;
         }
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
-            direct == null && (Desktop.MovieMode || Edit.Parse(prompt, Adjustment.Zoom) != null);
+            direct == null && (Desktop.MovieMode || IsMovieEdit(prompt, Current));
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
             direct != null || target != null || click != null || edit != null))
         {
@@ -1120,6 +1120,18 @@ sealed class Session
         string note = "Next: " + words + (worker.Waiting.Count > 1 ? $" · {worker.Waiting.Count} waiting" : "");
         if (Selected == worker) Status = note;
         Publish();
+    }
+
+    static readonly Regex namesMovie = new(@"(?i)\b(movie|video|clip|film|sequence)\b");
+
+    // A movie edit, but an export only goes to the movie when a clip is open or the words name one,
+    // so "export the diagram as PNG" is never taken for a movie export.
+    bool IsMovieEdit(string prompt, Worker worker)
+    {
+        var last = worker.HasEditor ? worker.Editor.Studio.State.Last : Adjustment.Zoom;
+        if (Edit.Parse(prompt, last) is not { } edit) return false;
+        if (edit.Name is not ("export" or "verifyExport" or "cancelExport")) return true;
+        return Desktop.MovieMode || worker.HasEditor && worker.Editor.Studio.IsOpen || namesMovie.IsMatch(prompt);
     }
 
     static Step Done(Result result) => new("done", result.Message, Style: result.Style);
@@ -1400,7 +1412,7 @@ sealed class Session
             string prompt = worker.Title;
             string message;
             var studio = worker.Editor.Studio;
-            if (Edit.Parse(prompt, studio.State.Last) != null || worker.Editing)
+            if (IsMovieEdit(prompt, worker) || worker.Editing)
             {
                 worker.Progress = "Editing movie";
                 message = await inputLane.Run(worker.Id, async () =>

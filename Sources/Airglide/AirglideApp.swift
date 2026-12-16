@@ -37,11 +37,9 @@ private final class CommandPanel: NSPanel {
             onMinimize: { [weak self] in self?.orderOut(nil) },
             onDenyReview: { [weak session] in session?.denyReview() }
         )
-        let controls = NSHostingView(rootView: Controls(session: session, worker: worker, actions: actions) { [weak self] size in
+        contentView = BorderlessHosting.view(Controls(session: session, worker: worker, actions: actions) { [weak self] size in
             self?.fit(size)
         })
-        controls.sizingOptions = []
-        contentView = controls
     }
 
     // SwiftUI reports the drag in window coordinates, and the window moves with the drag.
@@ -86,8 +84,7 @@ private final class CommandPanel: NSPanel {
                                              panelWidth: measured.width, panelHeight: measured.height).anchor
             owner?.cursorHome = PanelPlacement.cursorHome(for: anchor, in: screen.frame)
         }
-        let origin = CGPoint(x: (anchor.x - measured.width / 2).rounded(), y: anchor.y - measured.height)
-        let target = CGRect(origin: origin, size: measured)
+        let target = PanelPlacement.panelFrame(anchor: anchor, size: measured, scale: screen?.backingScaleFactor ?? 2)
         if frame != target { setFrame(target, display: false) }
     }
 }
@@ -151,6 +148,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private var preferences: NSWindow?
     private var rulesWindow: NSWindow?
     private var hotKey: EventHotKeyRef?
+    private var sideDeskPreview: SideDesk?
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         guard let screen = NSScreen.main else { return }
@@ -195,8 +193,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         session.updatePanels = { [weak self] in self?.layoutPanels() }
         // Keep the window full size even when SwiftUI has no annotation to draw.
         let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        let overlay = NSHostingView(rootView: Annotations(session: session))
-        overlay.sizingOptions = []
+        let overlay = BorderlessHosting.view(Annotations(session: session))
         overlay.frame = container.bounds
         overlay.autoresizingMask = [.width, .height]
         container.addSubview(overlay)
@@ -205,6 +202,13 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         shortcuts()
         NotificationCenter.default.addObserver(self, selector: #selector(updateScreen),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        if CommandLine.arguments.contains("--side-desk-preview") {
+            // Puts a side desk panel on the main screen so the pointer sweep can reach it.
+            let desk = SideDesk(session.desktop)
+            desk.showPreview(MacCommand(action: .document, title: "Notes",
+                                        text: "A side desk preview for the pointer sweep."), on: screen)
+            sideDeskPreview = desk
+        }
         let preview = CommandLine.arguments.contains("--demo")
         if !preview && session.launchSettings == nil && !UserDefaults.standard.bool(forKey: AccessSetup.completedKey) {
             permissions()

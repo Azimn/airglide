@@ -17,9 +17,13 @@ concurrency:
 
 jobs:
   app:
-    name: Test and build the Mac app
-    runs-on: macos-15
-    timeout-minutes: 30
+    name: Test and build the Mac app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,7 +41,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: Airglide-Mac
+          name: Airglide-Mac-${{ matrix.os }}
           path: dist/Airglide-Mac.zip
           if-no-files-found: error
       - name: Sweep the pointer over the running app
@@ -47,6 +51,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pointer-sweep
+          name: pointer-sweep-${{ matrix.os }}
           path: dist/pointer-sweep
           if-no-files-found: ignore

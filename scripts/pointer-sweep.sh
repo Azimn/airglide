@@ -47,6 +47,15 @@ run first-launch false idle
 # Work in progress while the pointer moves: previews, replies, two assistants,
 # an app opening, coaching, a pending review and listening without a microphone.
 run tasks true tasks
+# A borderless side desk panel on the main screen, under the pointer.
+run side-desk true idle --side-desk-preview
+# The same at 2x when the display offers a Retina mode, as on most Macs.
+if swift scripts/display-mode.swift; then
+    sleep 3
+    run tasks-2x true tasks
+    run side-desk-2x true idle --side-desk-preview
+    osascript -e 'tell application "Calculator" to quit' 2>/dev/null
+fi
 osascript -e 'tell application "Calculator" to quit' 2>/dev/null
 
 sleep 12

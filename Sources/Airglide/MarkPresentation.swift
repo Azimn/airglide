@@ -339,6 +339,15 @@ enum PanelPlacement {
         return CGSize(width: width.isFinite ? width : 0, height: height.isFinite ? height : 0)
     }
 
+    /// The panel frame hanging from its top-center anchor, whole on the pixel grid.
+    static func panelFrame(anchor: CGPoint, size: CGSize, scale: CGFloat) -> CGRect {
+        let pixel = scale.isFinite && scale >= 1 ? scale : 1
+        func align(_ value: CGFloat) -> CGFloat { value.isFinite ? (value * pixel).rounded() / pixel : 0 }
+        let width = align(max(1, size.width))
+        let height = align(max(1, size.height))
+        return CGRect(x: align(anchor.x - width / 2), y: align(anchor.y - height), width: width, height: height)
+    }
+
     static func cursorHome(for anchor: CGPoint, in screenFrame: CGRect) -> CGPoint {
         CGPoint(x: anchor.x - screenFrame.minX + 31, y: screenFrame.maxY - anchor.y + 49)
     }

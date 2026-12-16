@@ -331,6 +331,13 @@ final class SideDesk {
         isOpen = false
     }
 
+    /// Shows content on this desk's own screen without the topology checks, for the pointer sweep.
+    func showPreview(_ content: MacCommand, on screen: NSScreen) {
+        present(content, image: nil, visibleArea: screen.visibleFrame)
+        lastContent = content
+        isOpen = true
+    }
+
     /// The panel's frame on a display's visible area, in whole points so the window server
     /// never has to round it.
     static func panelFrame(in area: CGRect) -> CGRect {
@@ -359,9 +366,7 @@ final class SideDesk {
         // The frame above is the only thing that sizes this borderless panel. If SwiftUI sized the
         // window as well, each resize would change the safe area and ask for another layout pass,
         // which macOS 26 ends by throwing an exception and closing the app.
-        let host = NSHostingView(rootView: surface.frame(width: size.width, height: size.height).ignoresSafeArea())
-        host.sizingOptions = []
-        window.contentView = host
+        window.contentView = BorderlessHosting.view(surface.frame(width: size.width, height: size.height))
         window.orderFrontRegardless()
         panel = window
         destination = target

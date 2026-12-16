@@ -24,14 +24,13 @@ sealed class ScriptedMic : Dictation
 
     public void Partial(string words) => text?.Invoke(words, false);
 
-    /// Feeds the input level every 20 ms, as the audio tap does.
+    /// Feeds the input level every 20 ms of voice time, as the audio tap does.
     public async Task Sound(double value, TimeSpan duration)
     {
-        var end = VoiceClock.Now + duration;
-        while (VoiceClock.Now < end)
+        for (var played = TimeSpan.Zero; played < duration; played += TimeSpan.FromMilliseconds(20))
         {
             level?.Invoke(value);
-            await Task.Delay(20);
+            await VoiceTestThread.Advance(20);
         }
     }
 

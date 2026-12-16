@@ -37,7 +37,7 @@ public class VoiceEditing
         Assert.Equal("While you're doing that, can you hear me?", session.Partial);
         session.TypedInput("Can you hear me?");
         oldTurn("While you're doing that, can you hear me?", true);
-        await Task.Delay(200);
+        await VoiceTestThread.Advance(200);
         Assert.Empty(commands);
         Assert.Equal("", session.Partial);
         Assert.Equal(2, mic.Turns);
@@ -100,7 +100,7 @@ public class VoiceEditing
         Assert.NotNull(transcript);
         transcript("", true);
         session.ToggleMic();
-        await Task.Delay(200);
+        await VoiceTestThread.Advance(200);
         Assert.Equal(1, mic.Turns);
         Assert.False(session.Listening);
     });
@@ -124,7 +124,7 @@ public class VoiceEditing
         await VoiceTestThread.Until(() => commands.Count > 0);
         // The recognizer's own final for the same words arrives after the turn moved on.
         turn("Can you hear me?", true);
-        await Task.Delay(50);
+        await VoiceTestThread.Advance(50);
         Assert.Equal(new[] { "Can you hear me?" }, commands);
         Assert.Contains("Can you hear me?", statuses);
         Assert.Equal(2, mic.Turns);

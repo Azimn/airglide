@@ -257,7 +257,7 @@ sealed partial class Speech : Dictation
 
         async Task Wait()
         {
-            try { await Task.Delay(delay, source.Token); }
+            try { await VoiceClock.Sleep(delay, source.Token); }
             catch (OperationCanceledException) { return; }
             if (!source.IsCancellationRequested) step();
         }

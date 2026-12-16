@@ -15,6 +15,7 @@ static class VoiceTestThread
         }
     }
 
+    /// Runs the body on one thread with its own voice clock, which moves only when a test advances it.
     public static void Run(Func<Task> body)
     {
         var previous = SynchronizationContext.Current;
@@ -22,7 +23,7 @@ static class VoiceTestThread
         SynchronizationContext.SetSynchronizationContext(pump);
         try
         {
-            var task = body();
+            var task = Timed(body);
             task.ContinueWith(_ => pump.Queue.CompleteAdding(), TaskScheduler.Default);
             foreach (var (step, state) in pump.Queue.GetConsumingEnumerable()) step(state);
             task.GetAwaiter().GetResult();
@@ -30,10 +31,85 @@ static class VoiceTestThread
         finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
 
+    static async Task Timed(Func<Task> body)
+    {
+        VoiceClock.Override.Value = new VirtualVoiceTime();
+        await body();
+    }
+
+    /// Moves the voice clock on, waking each sleeper in order of its due time.
+    public static Task Advance(double milliseconds) =>
+        VoiceClock.Override.Value is VirtualVoiceTime clock
+            ? clock.Advance(TimeSpan.FromMilliseconds(milliseconds))
+            : Task.Delay(TimeSpan.FromMilliseconds(milliseconds));
+
+    /// Waits for the condition, moving the voice clock 5 ms a step, for up to the given seconds of voice time.
     public static async Task Until(Func<bool> condition, double seconds = 2)
     {
-        var deadline = VoiceClock.Now + TimeSpan.FromSeconds(seconds);
-        while (!condition() && VoiceClock.Now < deadline) await Task.Delay(5);
+        var limit = Stopwatch.StartNew();
+        for (double waited = 0; !condition() && waited < seconds * 1000 && limit.Elapsed < TimeSpan.FromSeconds(30); waited += 5)
+        {
+            await Advance(5);
+            // Work outside the voice clock, such as a thread pool task, gets real time to finish.
+            if (!condition()) await Task.Delay(1);
+        }
+    }
+}
+
+/// Voice time that stands still until a test moves it.
+sealed class VirtualVoiceTime : VoiceTime
+{
+    readonly object gate = new();
+    readonly List<(TimeSpan Due, long Order, TaskCompletionSource Wake)> sleepers = new();
+    long order;
+
+    public TimeSpan Now { get; private set; } = TimeSpan.FromHours(1);
+
+    public Task Sleep(TimeSpan duration, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return Task.FromCanceled(token);
+        if (duration <= TimeSpan.Zero) return Task.CompletedTask;
+        var wake = new TaskCompletionSource();
+        (TimeSpan, long, TaskCompletionSource) entry;
+        lock (gate)
+        {
+            entry = (Now + duration, order++, wake);
+            sleepers.Add(entry);
+        }
+        token.Register(() =>
+        {
+            lock (gate) sleepers.Remove(entry);
+            wake.TrySetCanceled(token);
+        });
+        return wake.Task;
+    }
+
+    public async Task Advance(TimeSpan span)
+    {
+        var target = Now + span;
+        while (true)
+        {
+            await Settle();
+            (TimeSpan Due, long Order, TaskCompletionSource Wake) next;
+            lock (gate)
+            {
+                var due = sleepers.Where(sleeper => sleeper.Due <= target)
+                                  .OrderBy(sleeper => sleeper.Due).ThenBy(sleeper => sleeper.Order).ToList();
+                if (due.Count == 0) break;
+                next = due[0];
+                sleepers.Remove(next);
+                if (next.Due > Now) Now = next.Due;
+            }
+            next.Wake.TrySetResult();
+        }
+        Now = target;
+        await Settle();
+    }
+
+    // Lets the work woken so far run on the test thread before time moves again.
+    static async Task Settle()
+    {
+        for (int turn = 0; turn < 4; turn++) await Task.Yield();
     }
 }
 
@@ -216,7 +292,7 @@ public class ContinuousVoiceTests
         Assert.Single(received);
 
         // After guard expires, spoken follow-up is accepted normally.
-        await Task.Delay(100);
+        await VoiceTestThread.Advance(100);
         backend.EmitResult("write that in red", true);
         Assert.Equal(2, received.Count);
         Assert.Equal(("write that in red", true), received.Last());
@@ -244,7 +320,7 @@ public class ContinuousVoiceTests
         backend.EmitResult("write that in", false);
         session.TypedInput("write that in red");
         backend.EmitResult("write that in blue", true);
-        await Task.Delay(50);
+        await VoiceTestThread.Advance(50);
         Assert.Equal(new[] { "Can you hear me?" }, commands);
         Assert.True(session.Listening);
         Assert.Equal(1, backend.EngineStarts);
@@ -293,7 +369,7 @@ public class ContinuousVoiceTests
         Assert.Empty(errors);
 
         // After dedup window elapses, an intentional repeated command is accepted.
-        await Task.Delay(150);
+        await VoiceTestThread.Advance(150);
         await Turn();
         backend.EmitResult("Can you hear me?", true);
         Assert.Equal(("Can you hear me?", true), received.Last());
@@ -562,9 +638,11 @@ public class ContinuousVoiceTests
             Assert.Equal(2, attempts);
 
             // Stop cancels in-flight transcription and suppresses late callbacks.
+            bool decoding = false;
             var slowSpeech = new LocalSpeech(
                 async (_, _, _, _, token) =>
                 {
+                    decoding = true;
                     await Task.Delay(TimeSpan.FromSeconds(2), token);
                     return "late result";
                 },
@@ -574,7 +652,7 @@ public class ContinuousVoiceTests
             var clock = Stopwatch.StartNew();
             var task = slowSpeech.Start("fixture.bin", wav, new SoundMonitor(),
                 lateText.Add, _ => { }, _ => { }, () => { }, cancel.Token);
-            await Task.Delay(30);
+            await VoiceTestThread.Until(() => decoding);
             slowSpeech.Stop();
             cancel.Cancel();
             try { await task; }
@@ -610,7 +688,7 @@ public class ContinuousVoiceTests
         // After playback ends, tail guard protects acoustic reverb, then resumes.
         gate.Update(HostPlaybackState.Inactive);
         Assert.True(gate.IsAudioGated());
-        await Task.Delay(80);
+        await VoiceTestThread.Advance(80);
         Assert.False(gate.IsAudioGated());
         Assert.Equal(PlaybackDecision.Allow, gate.Evaluate("write that in red"));
 

@@ -37,9 +37,22 @@ abstract record VoiceChannelState
 }
 
 /// The steady clock the voice channel measures guards, windows and backoff with.
+/// A clock that moves only when told, standing in for real time in one flow of work.
+interface VoiceTime
+{
+    TimeSpan Now { get; }
+    Task Sleep(TimeSpan duration, CancellationToken token);
+}
+
 static class VoiceClock
 {
-    public static TimeSpan Now => Stopwatch.GetElapsedTime(0);
+    /// Replaces real time for the current flow of work and what it starts.
+    public static readonly AsyncLocal<VoiceTime?> Override = new();
+
+    public static TimeSpan Now => Override.Value?.Now ?? Stopwatch.GetElapsedTime(0);
+
+    public static Task Sleep(TimeSpan duration, CancellationToken token = default) =>
+        Override.Value?.Sleep(duration, token) ?? Task.Delay(duration, token);
 }
 
 static class SpeechLocale

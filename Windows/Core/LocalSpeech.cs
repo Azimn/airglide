@@ -290,7 +290,7 @@ sealed partial class LocalSpeech
                 if (realtimeFilePlayback)
                 {
                     var wait = start + TimeSpan.FromSeconds(position / rate) - VoiceClock.Now;
-                    if (wait > TimeSpan.Zero) await Task.Delay(wait, cancel);
+                    if (wait > TimeSpan.Zero) await VoiceClock.Sleep(wait, cancel);
                 }
                 else await Task.Yield();
             }

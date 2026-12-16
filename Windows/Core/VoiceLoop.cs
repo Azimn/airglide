@@ -111,7 +111,7 @@ sealed class VoiceLoop
             var token = source.Token;
             try
             {
-                if (afterIdle) await Task.Delay(IdleDelay, token);
+                if (afterIdle) await VoiceClock.Sleep(IdleDelay, token);
                 else await Task.Yield();
                 token.ThrowIfCancellationRequested();
                 if (!Listening || Speaking) return;
@@ -121,9 +121,9 @@ sealed class VoiceLoop
                     message => { if (voiceTurn == turn) VoiceError(message); },
                     token);
                 // Renew an idle recognition task without disturbing a live utterance.
-                await Task.Delay(Renewal, token);
+                await VoiceClock.Sleep(Renewal, token);
                 while (endpoint.IsOpen || endpoint.HeardSound(TimeSpan.FromSeconds(1), VoiceClock.Now))
-                    await Task.Delay(TimeSpan.FromSeconds(1), token);
+                    await VoiceClock.Sleep(TimeSpan.FromSeconds(1), token);
                 if (Listening && !Speaking && !token.IsCancellationRequested) StartDictation();
             }
             catch (Exception error)
@@ -181,7 +181,7 @@ sealed class VoiceLoop
                     var wait = due - VoiceClock.Now;
                     if (wait > TimeSpan.Zero)
                     {
-                        await Task.Delay(wait, token);
+                        await VoiceClock.Sleep(wait, token);
                         continue;
                     }
                     if (token.IsCancellationRequested) return;

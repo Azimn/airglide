@@ -6,7 +6,9 @@ struct FocusedEdit {
     let text: String
 
     init?(_ prompt: String) {
-        let pattern = #"(?i)^(?:(?:please|can you|could you) )?type (?:the following: )?"#
+        // A speech recognizer writes a comma where a typed lead-in has the colon. Without either,
+        // "the following" stays part of the text, as in "type the following day works".
+        let pattern = #"(?i)^(?:(?:please|can you|could you) )?type (?:the following(?:: |\s*,\s*(?=\S)))?"#
         guard let prefix = prompt.range(of: pattern, options: .regularExpression) else { return nil }
         let value = String(prompt[prefix.upperBound...])
         guard !value.isEmpty else { return nil }

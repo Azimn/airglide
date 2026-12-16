@@ -191,7 +191,8 @@ enum PlaybackCommand: Equatable, Sendable {
         }
 
         // SD-63: Playback analysis with field markings
-        if let groups = capture(normalized, pattern: #"(?i)^annotate paused frame:\s*(.+)$"#),
+        // Speech recognizers rarely write the colon after the lead-in: a comma or nothing counts too.
+        if let groups = capture(normalized, pattern: #"(?i)^annotate paused frame(?:\s*[:,]\s*|\s+)(.+)$"#),
            let text = groups.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             return .addFieldMarking(kind: "text", detail: text)
         }
@@ -336,6 +337,9 @@ final class PlaybackTools {
         PlaybackCommand.parse(input) != nil
     }
 
+    /// Whether media this assistant opened is playing now. It stops when the assistant closes.
+    var playing: Bool { player.isPlaying }
+
     func cancelActiveOperation() {
         activeTask?.cancel()
         activeTask = nil
@@ -398,7 +402,8 @@ final class PlaybackTools {
             result = "Seeked '\(state.trackTitle)' to \(formatTime(state.positionSeconds)) [\(state.transport.rawValue)]."
 
         case .inspectVideoInterval(let start, let end):
-            let frames = try await inspectVideoInterval(start...end, sampleCount: 5, display: display)
+            guard start.isFinite, end.isFinite else { throw UserIssue("Give the interval in seconds or minutes.") }
+            let frames = try await inspectVideoInterval(min(start, end)...max(start, end), sampleCount: 5, display: display)
             result = "Inspected \(frames.count) sampled frames between \(formatTime(start)) and \(formatTime(end))."
 
         case .searchVideoFrames(let query, let refinement):

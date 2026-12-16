@@ -354,9 +354,8 @@ struct LiveHumanInputProbe: HumanInputProbe {
         var minimum: Double?
         for eventType in types {
             let seconds = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: eventType)
-            if seconds.isFinite && seconds >= 0 {
-                minimum = minimum.map { min($0, seconds) } ?? seconds
-            }
+            guard let age = HumanTakeoverMonitor.inputAge(seconds) else { continue }
+            minimum = minimum.map { min($0, age) } ?? age
         }
         return minimum
     }
@@ -406,11 +405,11 @@ final class HumanTakeoverMonitor {
         explicitHumanControl = false
         yieldUntil = nil
         lastTakeover = nil
-        expectedPointer = probe.currentPointerLocation()
+        expectedPointer = probe.currentPointerLocation().flatMap { $0.x.isFinite && $0.y.isFinite ? $0 : nil }
     }
 
     func recordSyntheticPointer(at point: CGPoint) {
-        expectedPointer = point
+        expectedPointer = point.x.isFinite && point.y.isFinite ? point : nil
         lastSyntheticInputAt = now()
     }
 
@@ -442,28 +441,27 @@ final class HumanTakeoverMonitor {
             yieldUntil = current + yieldCooldown
             return event
         }
-        if let expectedPointer, let actual = probe.currentPointerLocation() {
-            let distance = hypot(actual.x - expectedPointer.x, actual.y - expectedPointer.y)
+        if let expectedPointer, let actual = probe.currentPointerLocation(),
+           let distance = Self.pointerDistance(from: expectedPointer, to: actual) {
             if distance > pointerTolerance {
                 let event = HumanTakeoverEvent(
                     kind: .pointerMoved,
                     detectedAt: current,
-                    detail: "Pointer moved \(Int(distance.rounded())) pt away from assistant target."
+                    detail: "Pointer moved \(Self.points(distance)) pt away from assistant target."
                 )
                 lastTakeover = event
                 yieldUntil = current + yieldCooldown
                 return event
             }
         }
-        if let idleSeconds = probe.secondsSinceLastHardwareInput() {
-            let eventAge = Duration.seconds(idleSeconds)
+        if let idleSeconds = probe.secondsSinceLastHardwareInput().flatMap(Self.inputAge) {
             let withinSyntheticGrace: Bool
             if let lastSyntheticInputAt {
                 withinSyntheticGrace = (current - lastSyntheticInputAt) <= syntheticGraceWindow
             } else {
                 withinSyntheticGrace = false
             }
-            if !withinSyntheticGrace && eventAge <= .milliseconds(120) {
+            if !withinSyntheticGrace && idleSeconds <= Self.hardwareInputWindow {
                 let event = HumanTakeoverEvent(
                     kind: .hardwareInput,
                     detectedAt: current,
@@ -475,6 +473,28 @@ final class HumanTakeoverMonitor {
             }
         }
         return nil
+    }
+
+    /// Physical input younger than this, outside the synthetic grace window, means a person is acting.
+    static let hardwareInputWindow = 0.12
+
+    /// A usable age in seconds, or nil for a reading that cannot be an age. macOS reports
+    /// event types it has never seen with very large values; scripted probes can say anything.
+    nonisolated static func inputAge(_ seconds: Double) -> Double? {
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        return seconds
+    }
+
+    /// The distance between two pointer readings, or nil when either is not a real position.
+    nonisolated static func pointerDistance(from expected: CGPoint, to actual: CGPoint) -> CGFloat? {
+        guard expected.x.isFinite, expected.y.isFinite, actual.x.isFinite, actual.y.isFinite else { return nil }
+        let distance = hypot(actual.x - expected.x, actual.y - expected.y)
+        return distance.isFinite ? distance : nil
+    }
+
+    nonisolated static func points(_ distance: CGFloat) -> Int {
+        guard distance.isFinite else { return 0 }
+        return Int(min(distance, 1_000_000).rounded())
     }
 
     func ensureAssistantControl(expectedFrontPID: pid_t? = nil, currentFrontPID: pid_t? = nil) throws {

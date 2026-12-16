@@ -10,7 +10,8 @@ extension CommandLine {
 // The mic and file reader feed the same detector, measured in samples, not UI ticks.
 struct Utterance {
     var voiceThreshold: Double = 0.065
-    var silenceSeconds: Double = 0.38
+    // The same pause ends a sentence in both speech engines.
+    var silenceSeconds: Double = VoiceEndpoint.Timing().pause.inSeconds
     var maxSeconds: Double = 18
     var minVoicedSeconds: Double = 0.12
     var leadInSeconds: Double = 0.18
@@ -47,6 +48,132 @@ struct Utterance {
         guard Double(quiet) >= rate * silenceSeconds || Double(samples.count) >= rate * maxSeconds else { return nil }
         defer { reset() }
         return Double(voiced) > rate * minVoicedSeconds ? samples : nil
+    }
+}
+
+/// What Whisper writes for audio that holds no request. Near silence or a short noise often comes back as
+/// a stock phrase such as "you" or "Thank you.", and Whisper sometimes writes a sentence twice.
+enum WhisperArtefact {
+    /// Whisper's stock phrases. Heard alone in short or faint audio, they are no request.
+    static let stockPhrases: Set<String> = [
+        "you", "thank you", "thanks for watching", "thank you for watching", "bye", "bye bye"
+    ]
+    /// Audio shorter than this, counting the pause that ended it, is short.
+    static let shortSeconds = 1.5
+
+    /// The words to pass on, or nil when the transcript holds nothing that was said.
+    /// A loud, deliberate "thank you" is kept.
+    /// - Parameter threshold: the input level that starts an utterance.
+    static func clean(_ transcript: String, samples: [Float], rate: Double, threshold: Double) -> String? {
+        let text = collapsingRepeats(removingLabels(transcript.trimmingCharacters(in: .whitespacesAndNewlines)))
+        // Lone punctuation, or nothing but labels such as [BLANK_AUDIO] or (music), is no speech.
+        guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+        guard isStockPhrase(text) else { return text }
+        let seconds = rate > 0 ? Double(samples.count) / rate : 0
+        return seconds < shortSeconds || isFaint(samples, rate: rate, threshold: threshold) ? nil : text
+    }
+
+    /// True when every sentence is a stock phrase: "Thank you.", or "Thank you. Thank you." said twice.
+    private static func isStockPhrase(_ text: String) -> Bool {
+        let said = Set(sentences(in: text).map { SpeechLocale.normalizeTranscript(String($0)) }.filter { !$0.isEmpty })
+        return !said.isEmpty && said.isSubset(of: stockPhrases)
+    }
+
+    /// The transcript without the labels Whisper writes for sounds that are not speech: a tag in square brackets,
+    /// such as [BLANK_AUDIO] or [Music], that stands as a word of its own, and a line that holds only a tag in
+    /// parentheses, such as (upbeat music). The words around a label stay, so "[Music] Open Safari [Music]" is
+    /// "Open Safari", while "f(x) = 2" and "Call me (maybe) later" come back unchanged.
+    static func removingLabels(_ text: String) -> String {
+        let tag = #"(?<!\S)\[[^\[\]\n]*\](?!\w)"#
+        let lines = text.components(separatedBy: "\n")
+        let labelled = lines.contains { line in
+            line.range(of: tag, options: .regularExpression) != nil || isParenthesizedLabel(line)
+        }
+        guard labelled else { return text }
+        return lines
+            .filter { !isParenthesizedLabel($0) }
+            .map { line in
+                line.replacingOccurrences(of: tag, with: " ", options: .regularExpression)
+                    .split(whereSeparator: { $0 == " " || $0 == "\t" })
+                    .joined(separator: " ")
+            }
+            .filter { $0.contains(where: { $0.isLetter || $0.isNumber }) }
+            .joined(separator: "\n")
+    }
+
+    /// Keeps one of each run of identical sentences: "Speech under voice control. Speech under voice control."
+    /// is said once. A short sentence such as "No." may be said again on purpose, so its repeats stay.
+    /// Text without a repeated sentence comes back unchanged.
+    static func collapsingRepeats(_ text: String) -> String {
+        let pieces = sentences(in: text)
+        var kept: [Substring] = []
+        var previous = ""
+        for piece in pieces {
+            let words = SpeechLocale.normalizeTranscript(String(piece))
+            if words == previous && isLong(words) { continue }
+            kept.append(piece)
+            if !words.isEmpty { previous = words }
+        }
+        guard kept.count < pieces.count else { return text }
+        return kept.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Three words or more, or three characters or more of writing without spaces, such as Chinese.
+    private static func isLong(_ words: String) -> Bool {
+        let count = words.split(separator: " ").count
+        return count >= 3 || (count == 1 && words.count >= 3 && words.unicodeScalars.contains { $0.properties.isIdeographic })
+    }
+
+    /// True when the loudest moment stays near the room's noise: under twice the quietest moment of the
+    /// same audio, or twice the level that starts an utterance when the room is quieter than that.
+    static func isFaint(_ samples: [Float], rate: Double, threshold: Double) -> Bool {
+        let window = max(1, Int(rate * 0.03))
+        var loudest = 0.0
+        var quietest = Double.infinity
+        var start = 0
+        while start + window <= samples.count {
+            var sum = 0.0
+            for index in start..<(start + window) {
+                sum += Double(samples[index]) * Double(samples[index])
+            }
+            // The same 0...1 scale the utterance detector reads.
+            let level = min(1, (sum / Double(window)).squareRoot() * 10)
+            loudest = max(loudest, level)
+            quietest = min(quietest, level)
+            start += window
+        }
+        guard loudest > 0 else { return true }
+        return loudest < max(quietest, threshold) * 2
+    }
+
+    private static func isParenthesizedLabel(_ line: String) -> Bool {
+        line.range(of: #"^\s*\([^()]*\)\s*$"#, options: .regularExpression) != nil
+    }
+
+    /// The text cut after each sentence's end mark, each piece keeping the spaces after it.
+    /// A mark ends a sentence only before a space or at the end, so "10.30" and "p.m." stay whole.
+    private static func sentences(in text: String) -> [Substring] {
+        let marks: Set<Character> = [".", "!", "?", "…", "。", "！", "？"]
+        let wideMarks: Set<Character> = ["。", "！", "？"]
+        var pieces: [Substring] = []
+        var start = text.startIndex
+        var index = text.startIndex
+        while index < text.endIndex {
+            guard marks.contains(text[index]) else {
+                index = text.index(after: index)
+                continue
+            }
+            var end = text.index(after: index)
+            while end < text.endIndex, marks.contains(text[end]) { end = text.index(after: end) }
+            if end == text.endIndex || text[end].isWhitespace || wideMarks.contains(text[index]) {
+                while end < text.endIndex, text[end].isWhitespace { end = text.index(after: end) }
+                pieces.append(text[start..<end])
+                start = end
+            }
+            index = end
+        }
+        if start < text.endIndex { pieces.append(text[start...]) }
+        return pieces
     }
 }
 
@@ -217,7 +344,7 @@ final class LocalSpeech {
                     await Task.yield()
                 }
             }
-            consume(Array(repeating: 0, count: Int(format.sampleRate * 0.4)), format.sampleRate)
+            consume(Array(repeating: 0, count: Int(format.sampleRate * (detector.silenceSeconds + 0.05))), format.sampleRate)
             await decode?.value
             if generation == token {
                 active = false
@@ -273,13 +400,15 @@ final class LocalSpeech {
                 guard token == generation, !Task.isCancelled else { return }
                 errorPolicy.recordSuccess()
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { return }
+                guard !trimmed.isEmpty,
+                      let heard = WhisperArtefact.clean(trimmed, samples: samples, rate: rate,
+                                                        threshold: detector.voiceThreshold) else { return }
 
                 let now = ContinuousClock.now
                 if let guardUntil = typedGuardUntil, now < guardUntil {
                     return
                 }
-                switch playbackGate.evaluate(transcript: trimmed, now: now) {
+                switch playbackGate.evaluate(transcript: heard, now: now) {
                 case .suppressEcho, .suppressHostPlayback:
                     return
                 case .allow, .allowBargeIn:
@@ -287,7 +416,7 @@ final class LocalSpeech {
                 }
 
                 deduplicator.beginTurn()
-                if case .emit(let text, _) = deduplicator.accept(trimmed, final: true, now: now),
+                if case .emit(let text, _) = deduplicator.accept(heard, final: true, now: now),
                    !text.isEmpty {
                     if !muted && !playbackGate.isAudioGated(now: now) {
                         state = .listening

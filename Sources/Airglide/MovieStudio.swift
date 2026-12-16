@@ -61,6 +61,11 @@ final class MovieStudio: ObservableObject {
 
     var title: String { source?.deletingPathExtension().lastPathComponent ?? "" }
     var isOpen: Bool { source != nil && (headless || (window?.isVisible ?? false)) }
+    /// The editor is open, even in the Dock, a clip it exported is still playing, or an export is running.
+    /// Closing the editor ends each of these.
+    var isLive: Bool {
+        isOpen || window?.isMiniaturized == true || (player?.rate ?? 0) > 0 || activeExportTask != nil
+    }
     var canUndo: Bool { !history.isEmpty }
     var historyCount: Int { history.count }
     var currentSource: URL? { source }
@@ -98,6 +103,17 @@ final class MovieStudio: ObservableObject {
         let first = try await frame(url, MovieState())
         let thumbnails = try await timeline
         try Task.checkCancellation()
+        load(url, duration: length, preview: first, strip: NSImage(data: thumbnails), headless: headless)
+        if !headless {
+            presentWindow(on: display)
+        }
+        return "Opened \(title)"
+    }
+
+    /// Makes a clip that has been read the editor's source. A headless editor counts as open without a window,
+    /// so tests load one this way where ffmpeg is not there to read frames.
+    func load(_ url: URL, duration length: Double, preview first: NSImage? = nil, strip: NSImage? = nil,
+              headless: Bool) {
         cancelExport()
         player?.pause()
         player = nil
@@ -111,11 +127,7 @@ final class MovieStudio: ObservableObject {
         lastCanceledExportTitle = nil
         history.removeAll()
         preview = first
-        strip = NSImage(data: thumbnails)
-        if !headless {
-            presentWindow(on: display)
-        }
-        return "Opened \(title)"
+        self.strip = strip
     }
 
     func perform(_ edit: MovieEdit, display: Desktop, point: (Action) -> Void) async throws -> String {

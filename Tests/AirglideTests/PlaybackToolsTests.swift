@@ -5,6 +5,7 @@ import XCTest
 @MainActor
 private final class MockMediaPlayer: MediaPlayerBridge {
     var currentTargetID: String = "mock-player"
+    var isPlaying: Bool { state.transport == .playing }
     var state: PlaybackTrackState
     var playlists: [String: PlaybackTrackState] = [:]
     var transientFailuresRemaining: Int = 0
@@ -218,6 +219,7 @@ final class PlaybackToolsTests: XCTestCase {
                 output.path
             ]
         }
+        try XCTSkipUnless(LocalProcess.ffmpeg.isInstalled, "ffmpeg is not installed on this Mac.")
         _ = try await LocalProcess.ffmpeg.run(args)
         return output
     }
@@ -571,6 +573,26 @@ final class PlaybackToolsTests: XCTestCase {
         XCTAssertTrue(player.state.isMuted)
     }
 
+    @MainActor
+    func testPausedFrameAnnotationsAreHeardWithOrWithoutTheColon() async throws {
+        let display = try makeDisplay()
+        let player = MockMediaPlayer(playerName: "Sports Player", trackTitle: "FootballClip.mp4", transport: .playing, positionSeconds: 14.0, durationSeconds: 60.0)
+        let tools = PlaybackTools(player: player)
+        _ = try await tools.perform("Pause the clip", display: display)
+
+        let spoken = ["Annotate paused frame: Offside line", "Annotate paused frame, Offside line", "annotate paused frame Offside line"]
+        for request in spoken {
+            XCTAssertTrue(PlaybackTools.accepts(request), request)
+            _ = try await tools.perform(request, display: display)
+        }
+        XCTAssertEqual(tools.fieldMarkings.count, spoken.count)
+        for marking in tools.fieldMarkings {
+            guard case .text(let content, _, _, _) = marking.kind else { return XCTFail("Expected a text marking") }
+            XCTAssertEqual(content, "Offside line")
+        }
+        XCTAssertFalse(PlaybackTools.accepts("annotate paused frame"))
+    }
+
     // MARK: - Resilience: retries, cancellation, and changed target
 
     @MainActor
@@ -612,6 +634,20 @@ final class PlaybackToolsTests: XCTestCase {
             XCTFail("Expected target changed UserIssue")
         } catch let issue as UserIssue {
             XCTAssertTrue(issue.localizedDescription.contains("Target changed"))
+        }
+    }
+}
+
+final class PlaybackIntervalOrderTests: XCTestCase {
+    @MainActor
+    func testReversedIntervalIsAnErrorNotACrash() async {
+        let tools = PlaybackTools()
+        let display = Desktop(id: 1, bounds: CGRect(x: 0, y: 0, width: 1280, height: 800))
+        do {
+            _ = try await tools.perform("inspect video interval 20 to 10", display: display)
+            XCTFail("Expected an error without open media")
+        } catch {
+            XCTAssertTrue(error is UserIssue, "\(error)")
         }
     }
 }

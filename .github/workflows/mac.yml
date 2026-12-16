@@ -1,0 +1,56 @@
+name: Mac
+
+on:
+  push:
+    branches: [main, 'claude/mac-**']
+    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', 'scripts/**', '.github/workflows/mac.yml']
+  pull_request:
+    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', 'scripts/**', '.github/workflows/mac.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Test and build the Mac app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          swift --version
+      - name: Run the tests
+        run: swift test
+      - name: Build the app
+        if: ${{ !cancelled() }}
+        run: ./build.sh
+      - name: Keep the app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Airglide-Mac-${{ matrix.os }}
+          path: dist/Airglide-Mac.zip
+          if-no-files-found: error
+      - name: Sweep the pointer over the running app
+        if: ${{ !cancelled() }}
+        run: ./scripts/pointer-sweep.sh dist/pointer-sweep
+      - name: Keep the pointer sweep record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pointer-sweep-${{ matrix.os }}
+          path: dist/pointer-sweep
+          if-no-files-found: ignore

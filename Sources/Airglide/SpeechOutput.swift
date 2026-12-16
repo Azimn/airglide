@@ -16,16 +16,19 @@ struct SpeechItem: Identifiable, Equatable, Sendable {
     let source: SpeechSource
     let explicitSelection: Bool
     let voiceID: String?
+    /// The assistant whose reply this is, if any.
+    let owner: UUID?
     /// Spoken or read-aloud content is strictly data and is never dispatched as commands.
     let treatAsCommand: Bool = false
 
     init(id: UUID = UUID(), text: String, source: SpeechSource,
-         explicitSelection: Bool = false, voiceID: String? = nil) {
+         explicitSelection: Bool = false, voiceID: String? = nil, owner: UUID? = nil) {
         self.id = id
         self.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         self.source = source
         self.explicitSelection = explicitSelection
         self.voiceID = voiceID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.owner = owner
     }
 }
 
@@ -158,13 +161,19 @@ final class SpeechOutput: ObservableObject {
     }
 
     @discardableResult
-    func speakReply(_ text: String) -> Bool {
-        enqueue(SpeechItem(text: text, source: .reply, explicitSelection: false))
+    func speakReply(_ text: String, owner: UUID? = nil) -> Bool {
+        enqueue(SpeechItem(text: text, source: .reply, explicitSelection: false, owner: owner))
     }
 
     @discardableResult
-    func speakSelected(_ text: String, source: SpeechSource = .selection, voiceID: String? = nil) -> Bool {
-        enqueue(SpeechItem(text: text, source: source, explicitSelection: true, voiceID: voiceID))
+    func speakSelected(_ text: String, source: SpeechSource = .selection, voiceID: String? = nil,
+                       owner: UUID? = nil) -> Bool {
+        enqueue(SpeechItem(text: text, source: source, explicitSelection: true, voiceID: voiceID, owner: owner))
+    }
+
+    /// Whether something of this owner is being read aloud, or waits its turn to be.
+    func reads(for owner: UUID) -> Bool {
+        currentItem?.owner == owner || queuedItems.contains { $0.owner == owner }
     }
 
     @discardableResult

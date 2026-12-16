@@ -400,14 +400,27 @@ struct AppCatalog {
             cachedInstalled = scanInstalledApps()
             cacheTime = now
         }
-        let running: [AppEntry] = NSWorkspace.shared.runningApplications.compactMap { app in
+        return AppCatalog.merged(installed: cachedInstalled, running: runningApps(), known: builtInKnown)
+    }
+
+    /// The known apps and the regular apps running now. Apps that are only installed are left out, and so is
+    /// any app from CoreServices but Finder, which is a known app: CoreServices holds the system's own agents,
+    /// such as Dock and Siri, whose names end System Settings panes like "Desktop & Dock".
+    @MainActor
+    static var knownOrRunning: AppCatalog {
+        let running = runningApps().filter { !($0.url?.path.hasPrefix("/System/Library/CoreServices/") ?? false) }
+        return AppCatalog.merged(installed: [], running: running, known: builtInKnown)
+    }
+
+    @MainActor
+    private static func runningApps() -> [AppEntry] {
+        NSWorkspace.shared.runningApplications.compactMap { app in
             guard app.activationPolicy == .regular,
                   let bundle = app.bundleIdentifier,
                   let name = app.localizedName else { return nil }
             return AppEntry(name: name, bundle: bundle, url: app.bundleURL,
                             isInstalled: true, isRunning: true, pid: app.processIdentifier)
         }
-        return AppCatalog.merged(installed: cachedInstalled, running: running, known: builtInKnown)
     }
 
     static func merged(installed: [AppEntry], running: [AppEntry], known: [AppEntry] = builtInKnown) -> AppCatalog {

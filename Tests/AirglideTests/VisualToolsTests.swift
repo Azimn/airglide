@@ -153,6 +153,93 @@ final class VisualToolsTests: XCTestCase {
         }
     }
 
+    func testDiagramTopicsAreHeardWithOrWithoutTheColon() {
+        for spoken in ["add to diagram: Model under Speed", "Add to Diagram, Model under Speed", "add to diagram Model under Speed"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Model", parent: "Speed", isSummary: false), spoken)
+        }
+        XCTAssertEqual(VisualIntent.parse("Diagram topic, Model"), .addDiagramTopic(label: "Model", parent: nil, isSummary: false))
+        for spoken in ["Add summary to diagram: Ship it", "Add summary to diagram, Ship it", "add summary to diagram Ship it",
+                       "Add red summary to diagram, Ship it"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Ship it", parent: nil, isSummary: true), spoken)
+        }
+        for spoken in ["add canvas note: Keep it", "Add canvas note, Keep it", "add canvas note Keep it"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addAnnotation(text: "Keep it", kind: .note), spoken)
+        }
+        for spoken in ["add canvas task: Check export", "Add canvas task, Check export", "add canvas task Check export"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addAnnotation(text: "Check export", kind: .task), spoken)
+        }
+        for spoken in ["Transcribe to canvas: Pose approved", "Transcribe to canvas, Pose approved", "transcribe to canvas Pose approved"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addAnnotation(text: "Pose approved", kind: .transcript), spoken)
+        }
+        for spoken in ["Start live diagram: Roadmap", "Start live diagram, Roadmap", "Open live diagram, Roadmap"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .startLiveDiagram(title: "Roadmap"), spoken)
+        }
+        // Only the comma right after the lead-in names the diagram.
+        XCTAssertEqual(VisualIntent.parse("draw what we talk about in a graphical way, live"), .startLiveDiagram(title: nil))
+        XCTAssertEqual(VisualIntent.parse("Start live diagram"), .startLiveDiagram(title: nil))
+        for spoken in ["Annotate paused frame: Speaker", "Annotate paused frame, Speaker", "annotate paused frame Speaker"] {
+            XCTAssertEqual(PlaybackCommand.parse(spoken), .addFieldMarking(kind: "text", detail: "Speaker"), spoken)
+        }
+
+        // A lead-in with nothing after it, or inside a longer word, adds nothing.
+        for spoken in ["add to diagram", "add to diagram,", "add to diagrams Model", "add canvas notes Keep it", "transcribe to canvas,"] {
+            XCTAssertNil(VisualIntent.parse(spoken), spoken)
+        }
+        XCTAssertNil(PlaybackCommand.parse("annotate paused frame"))
+        XCTAssertNil(PlaybackCommand.parse("annotate paused frames Speaker"))
+    }
+
+    func testDiagramTopicsAndExportsAreHeardTheWayWhisperWritesThem() {
+        XCTAssertEqual(VisualIntent.parse("Add to the diagram, speech under voice control."),
+                       .addDiagramTopic(label: "speech", parent: "voice control", isSummary: false))
+        XCTAssertEqual(VisualIntent.parse("Add to the diagram, Model, under Speed."),
+                       .addDiagramTopic(label: "Model", parent: "Speed", isSummary: false))
+        for spoken in ["Add to the diagram, Model.", "add to the diagram Model", "Diagram topics, Model.", "diagram topics Model",
+                       "Add to diagram. Model!", "Add to diagram, Model.", "Add  to  the  diagram,  Model"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Model", parent: nil, isSummary: false), spoken)
+        }
+        for spoken in ["Add summary to the diagram, Ship it.", "Add red summary to the diagram: Ship it",
+                       "add summary to the diagram Ship it"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Ship it", parent: nil, isSummary: true), spoken)
+        }
+        XCTAssertEqual(VisualIntent.parse("Add to diagram, To-do list"), .addDiagramTopic(label: "To-do list", parent: nil, isSummary: false))
+        XCTAssertEqual(VisualIntent.parse("add to diagram: For each user"),
+                       .addDiagramTopic(label: "For each user", parent: nil, isSummary: false))
+        // A lead-in with no topic after it, or inside a longer word, still adds nothing.
+        for spoken in ["add to diagram", "Add to the diagram.", "add to the diagram, .", "add to diagrams Model", "diagram topics,",
+                       "Add a diagramming tool"] {
+            XCTAssertNil(VisualIntent.parse(spoken), spoken)
+        }
+        // Only "to diagram" and "diagram topic" lead to a topic. "Add a diagram", "add the diagram" and "add a summary
+        // to the diagram" begin ordinary requests, whatever follows them, and words that carry on a request name no
+        // topic. These stay requests for the model.
+        for request in ["add diagram Model", "Add a diagram of the login flow", "Add the diagram to the email.",
+                        "Add a diagram to this slide", "Add a diagram. Show the login flow.", "Add a diagram, showing the login flow",
+                        "Add a diagram, please.", "Add a summary to the diagram of the meeting", "Add a summary to the diagram",
+                        "add summary to diagram of the meeting", "Add to the diagram for the login flow", "Add to the diagram, please",
+                        "Add a diagram of the release flow", "Add the diagram, then export it", "Add a diagram, in Keynote",
+                        "Add a diagram, then email it to the team", "Add a diagram, below the title",
+                        "Add a diagram, like a flowchart", "Add the diagram, and send it", "Add a diagram, uh, of the login flow",
+                        "Add a summary to the diagram, then export it", "Add a diagram, Model", "Add the diagram: Model",
+                        "add diagram, Model"] {
+            XCTAssertNil(VisualIntent.parse(request), request)
+        }
+
+        for spoken in ["Export Diagram as PINGE.", "export the diagram as png", "Export diagram as ping!", "Export the diagram to P.N.G.",
+                       "export diagram as p n g", "Export the diagram as an image.", "Export the diagram as a picture",
+                       "Can you export the diagram as PNG?", "Save the diagram as PNG.", "Export diagram as PNG", "save diagram as png",
+                       "Export diagram as  png", "Export  the  diagram  as  PINGE."] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .exportDiagram(format: .png), spoken)
+        }
+        for spoken in ["Export the diagram.", "export diagram", "Export diagram!"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .exportDiagram(format: .excalidraw), spoken)
+        }
+        // A format no diagram exports is not taken for a picture.
+        for spoken in ["Export the diagram as JPEG", "export diagram as pings", "Export as PNG"] {
+            XCTAssertNil(VisualIntent.parse(spoken), spoken)
+        }
+    }
+
     // MARK: - SD-29 · Route, Terrain & Derived Chart Overlay
 
     func testSD29RouteOverlayValidationRecordsMismatchesAndRendersWithoutAccumulation() throws {
@@ -397,6 +484,117 @@ final class VisualToolsTests: XCTestCase {
             XCTAssertTrue(issue.localizedDescription.contains("stopped"))
             XCTAssertEqual(tools.diagram.nodes.count, 5)
         }
+    }
+
+    func testSpokenDiagramAndCanvasRequestsRunWithoutTheColon() async throws {
+        let display = try testDesktop()
+        let tools = makeTools()
+
+        _ = try await tools.perform("Start live diagram, Roadmap", display: display)
+        XCTAssertTrue(tools.diagram.isDrawing)
+        XCTAssertEqual(tools.diagram.title, "Roadmap")
+        _ = try await tools.perform("Add to Diagram, Model under Speed", display: display)
+        _ = try await tools.perform("add to diagram Network under Speed", display: display)
+        _ = try await tools.perform("Add summary to diagram, Latency budget", display: display)
+        XCTAssertEqual(tools.diagram.topicOrder, ["Speed", "Model", "Network", "Latency budget"])
+        XCTAssertEqual(tools.diagram.edges.count, 2)
+        XCTAssertEqual(tools.diagram.nodes.first(where: { $0.label == "Latency budget" })?.isSummary, true)
+
+        _ = try await tools.perform("Add canvas task, Keep task list visible", display: display)
+        _ = try await tools.perform("add canvas note Answers stay on right panel", display: display)
+        _ = try await tools.perform("Transcribe to canvas, Initial pose approved", display: display)
+        XCTAssertEqual(tools.portrait.annotations.map(\.kind), [.task, .note, .transcript])
+        XCTAssertEqual(tools.portrait.annotations.map(\.text),
+                       ["Keep task list visible", "Answers stay on right panel", "Initial pose approved"])
+
+        // A comma later in the request is no title.
+        let other = makeTools()
+        _ = try await other.perform("draw what we talk about in a graphical way, live", display: display)
+        XCTAssertEqual(other.diagram.title, "Live Discussion")
+    }
+
+    func testWhisperDiagramRequestsAddTopicsAndExportAPicture() async throws {
+        let display = try testDesktop()
+        let tools = makeTools()
+
+        _ = try await tools.perform("Start live diagram, Voice", display: display)
+        _ = try await tools.perform("Add to the diagram, speech under voice control.", display: display)
+        _ = try await tools.perform("Diagram topics, Latency.", display: display)
+        XCTAssertEqual(tools.diagram.topicOrder, ["voice control", "speech", "Latency"])
+        XCTAssertEqual(tools.diagram.edges.count, 1)
+
+        let reply = try await tools.perform("Export Diagram as PINGE.", display: display)
+        let picture = try XCTUnwrap(tools.lastArtifactURL)
+        XCTAssertEqual(picture.pathExtension, "png")
+        XCTAssertTrue(reply.contains(picture.lastPathComponent))
+        XCTAssertGreaterThan(try Data(contentsOf: picture).count, 1000)
+    }
+
+    func testShowMyFilesOpensTheFolderOfTheNewestDiagramOrClock() async throws {
+        let display = try testDesktop()
+        let worker = Worker()
+        worker.visual = makeTools()
+        let clocks = tempDir.appendingPathComponent("Clocks", isDirectory: true)
+        worker.editor.outputDirectory = clocks
+
+        // Before anything is saved there are no files to show.
+        do {
+            _ = try await worker.tools.perform(MacCommand(action: .reveal), display: display, point: { _ in })
+            XCTFail("Expected no files to show")
+        } catch let issue as UserIssue {
+            XCTAssertTrue(issue.localizedDescription.contains("diagram or clock"))
+        }
+
+        func run(_ request: String) async throws {
+            let tool = try XCTUnwrap(ConversationTool(request, current: worker, spoken: true), request)
+            _ = try await tool.perform(request, worker: worker, display: display, config: Settings())
+        }
+        for request in ["Start live diagram, Voice", "Add to the diagram, speech under voice control.", "Export Diagram as PINGE."] {
+            try await run(request)
+        }
+        let picture = try XCTUnwrap(worker.tools.lastSavedFile)
+        XCTAssertEqual(picture, worker.visual.lastArtifactURL)
+        XCTAssertEqual(picture.pathExtension, "png")
+
+        for request in ["Make a new square document 600", "Draw clock", "Save the clock"] {
+            try await run(request)
+        }
+        let clock = try XCTUnwrap(worker.tools.lastSavedFile)
+        XCTAssertEqual(clock.pathExtension, "svg")
+        XCTAssertEqual(clock.deletingLastPathComponent().standardizedFileURL, clocks.standardizedFileURL)
+
+        // A step that saves nothing leaves the newest file in place.
+        try await run("Add fine ticks")
+        XCTAssertEqual(worker.tools.lastSavedFile, clock)
+    }
+
+    func testDiagramRequestsWithoutToStayRequestsForTheModel() async throws {
+        let display = try testDesktop()
+        let worker = Worker()
+        worker.visual = makeTools()
+        let requests = ["Add a diagram, in Keynote", "Add a diagram, then email it to the team", "Add the diagram, then export it",
+                        "Add a diagram of the release flow", "Add a summary to the diagram, then export it", "Add a diagram, Model"]
+        // Typed or spoken, these are no diagram topics, so no local tool takes them.
+        for request in requests {
+            XCTAssertNil(ConversationTool(request, current: worker, spoken: true), request)
+            XCTAssertNil(ConversationTool(request, current: worker, spoken: false), request)
+        }
+
+        func run(_ request: String) async throws {
+            let tool = try XCTUnwrap(ConversationTool(request, current: worker, spoken: true), request)
+            _ = try await tool.perform(request, worker: worker, display: display, config: Settings())
+        }
+        try await run("Start live diagram")
+        XCTAssertTrue(worker.visual.diagram.isDrawing)
+        // A live diagram changes nothing: only "to diagram" and "diagram topic" add to it.
+        for request in requests {
+            XCTAssertNil(ConversationTool(request, current: worker, spoken: true), request)
+        }
+        for request in ["Add to the diagram, Model.", "Diagram topics, Latency.", "Add summary to the diagram, Ship it."] {
+            try await run(request)
+        }
+        XCTAssertEqual(worker.visual.diagram.topicOrder, ["Model", "Latency", "Ship it"])
+        XCTAssertEqual(worker.visual.diagram.nodes.first(where: { $0.label == "Ship it" })?.isSummary, true)
     }
 
     // MARK: - SD-58 · Countdown Reference, Portrait & Persistent Annotations

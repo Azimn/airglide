@@ -414,7 +414,10 @@ final class ContinuousVoiceTests: XCTestCase {
 
         // First transient error retries automatically and recovers.
         backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 203))
-        try await Task.sleep(for: .milliseconds(60))
+        let recovery = ContinuousClock.now + .seconds(2)
+        while backend.recognitionStarts < 2 && ContinuousClock.now < recovery {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertEqual(backend.recognitionStarts, 2)
         XCTAssertTrue(states.contains(.recovering(attempt: 1)))
         XCTAssertEqual(errors, [])
@@ -430,11 +433,16 @@ final class ContinuousVoiceTests: XCTestCase {
             onError: { errors.append($0) }
         )
         for _ in 0..<3 {
+            // Wait for each retry to start, however busy the machine is.
+            let starts = backend.recognitionStarts
             backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 1101))
-            try await Task.sleep(for: .milliseconds(45))
+            let deadline = ContinuousClock.now + .seconds(2)
+            while backend.recognitionStarts == starts && errors.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
         }
         XCTAssertEqual(errors.count, 1)
-        XCTAssertTrue(errors[0].contains("repeated errors"))
+        XCTAssertTrue(errors.first?.contains("repeated errors") == true)
     }
 
     @MainActor
@@ -515,9 +523,9 @@ final class ContinuousVoiceTests: XCTestCase {
         let wavURL = try AudioFixture.writeWav(segments: [
             .init(durationSeconds: 0.15, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 1 (Mandarin)
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 2 (Duplicate Mandarin -> deduped)
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 3 (Revised Mandarin)
             .init(durationSeconds: 0.45, amplitude: 0)
         ])
@@ -691,7 +699,10 @@ final class ContinuousVoiceTests: XCTestCase {
         XCTAssertTrue(backend.audioMuted)
         XCTAssertEqual(speech.state, .pausedForPlayback(.assistantSpeech))
         speech.setHostPlayback(.inactive)
-        try await Task.sleep(for: .milliseconds(80))
+        let resumed = ContinuousClock.now + .seconds(2)
+        while speech.state != .listening && ContinuousClock.now < resumed {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertFalse(backend.audioMuted)
         XCTAssertEqual(speech.state, .listening)
 
@@ -699,7 +710,7 @@ final class ContinuousVoiceTests: XCTestCase {
         let wavURL = try AudioFixture.writeWav(segments: [
             .init(durationSeconds: 0.1, amplitude: 0),
             .init(durationSeconds: 0.3, amplitude: 0.35), // Echo of host read-aloud -> suppressed
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.3, amplitude: 0.35), // Distinct new Mandarin command -> allowed
             .init(durationSeconds: 0.45, amplitude: 0)
         ])
@@ -733,5 +744,119 @@ final class ContinuousVoiceTests: XCTestCase {
             onEnd: {}
         )
         XCTAssertEqual(localReceived, ["回车就可以了"])
+    }
+
+    // MARK: - What Whisper writes for audio that holds no request
+
+    func testWhisperArtefactsAreDroppedAndRepeatedSentencesSaidOnce() {
+        let rate = 16000.0
+        func audio(_ parts: (seconds: Double, amplitude: Float)...) -> [Float] {
+            var samples: [Float] = []
+            for part in parts {
+                for index in 0..<Int(rate * part.seconds) {
+                    let phase = 2.0 * Double.pi * 440.0 * Double(index) / rate
+                    samples.append(Float(sin(phase)) * part.amplitude)
+                }
+            }
+            return samples
+        }
+        let threshold = Utterance().voiceThreshold
+        let shortLoud = audio((0.18, 0), (0.2, 0.35), (0.8, 0))
+        let longFaint = audio((0.18, 0), (1.0, 0.012), (0.8, 0))
+        let longLoud = audio((0.18, 0), (0.8, 0.35), (0.8, 0))
+
+        // A stock phrase in short or faint audio is Whisper's, not the speaker's, and so is the phrase written twice.
+        for phrase in ["you", "You.", "Thank you.", "Thanks for watching!", "Bye.", "Thank you. Thank you.", "You. Thank you."] {
+            XCTAssertNil(WhisperArtefact.clean(phrase, samples: shortLoud, rate: rate, threshold: threshold), phrase)
+            XCTAssertNil(WhisperArtefact.clean(phrase, samples: longFaint, rate: rate, threshold: threshold), phrase)
+        }
+        // A loud, deliberate "thank you" stays.
+        XCTAssertEqual(WhisperArtefact.clean("Thank you.", samples: longLoud, rate: rate, threshold: threshold), "Thank you.")
+        XCTAssertEqual(WhisperArtefact.clean("Thank you. Thank you.", samples: longLoud, rate: rate, threshold: threshold),
+                       "Thank you. Thank you.")
+        XCTAssertTrue(WhisperArtefact.isFaint(longFaint, rate: rate, threshold: threshold))
+        XCTAssertFalse(WhisperArtefact.isFaint(longLoud, rate: rate, threshold: threshold))
+        // Punctuation alone and labels for sounds that are not speech are no words at all.
+        for label in ["...", "?", "♪♪", "[BLANK_AUDIO]", "(music)", "[Music] [Music]", "[BLANK_AUDIO]\n (upbeat music)\n [BLANK_AUDIO]"] {
+            XCTAssertNil(WhisperArtefact.clean(label, samples: longLoud, rate: rate, threshold: threshold), label)
+        }
+        // Words heard around a label are kept without it.
+        for (heard, words) in [("[Music] Open Safari [Music]", "Open Safari"),
+                               ("[BLANK_AUDIO]\n Stop listening.\n [BLANK_AUDIO]", "Stop listening."),
+                               ("(upbeat music)\n Draw a clock.", "Draw a clock."),
+                               ("Open [MUSIC PLAYING] Safari.", "Open Safari.")] {
+            XCTAssertEqual(WhisperArtefact.clean(heard, samples: shortLoud, rate: rate, threshold: threshold), words, heard)
+        }
+        // Brackets and parentheses that belong to the words stay.
+        for text in ["Type f(x) = 2", "Call me (maybe) later", "Set item[0] to 5", "(Maybe) later"] {
+            XCTAssertEqual(WhisperArtefact.removingLabels(text), text)
+            XCTAssertEqual(WhisperArtefact.clean(text, samples: shortLoud, rate: rate, threshold: threshold), text)
+        }
+        // Real words stay however short or faint the audio.
+        XCTAssertEqual(WhisperArtefact.clean("Draw a clock.", samples: shortLoud, rate: rate, threshold: threshold), "Draw a clock.")
+        XCTAssertEqual(WhisperArtefact.clean("Thank you for the chart", samples: longFaint, rate: rate, threshold: threshold),
+                       "Thank you for the chart")
+
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Speech under voice control. Speech under voice control."),
+                       "Speech under voice control.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Speech under voice control.\n speech under voice control!"),
+                       "Speech under voice control.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Set the clock to 10.10. Set the clock to 10.10."), "Set the clock to 10.10.")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("回车就可以了。回车就可以了。"), "回车就可以了。")
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Open the chart. Open the chart. Done."), "Open the chart. Done.")
+        // Text without a repeated sentence comes back exactly as written, and so do short sentences said again,
+        // which may be meant.
+        for text in ["Set the clock to 10.10 p.m.", "Stop. Stop listening.", "Add to the diagram, speech under voice control.",
+                     "Speech under voice control, speech under voice control.", "Yes. Yes. Yes.", "No. No. No.",
+                     "Next. Next. Done.", "Thank you. Thank you."] {
+            XCTAssertEqual(WhisperArtefact.collapsingRepeats(text), text)
+        }
+    }
+
+    @MainActor
+    func testLocalSpeechDropsWhisperArtefactsBeforeTheyBecomeRequests() async throws {
+        let wavURL = try AudioFixture.writeWav(segments: [
+            .init(durationSeconds: 0.15, amplitude: 0),
+            .init(durationSeconds: 0.2, amplitude: 0.35),   // A click as listening starts, written "you"
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 1.0, amplitude: 0.012),  // Long but barely above the room, written "You."
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 0.8, amplitude: 0.35),   // A loud, deliberate "Thank you."
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 0.5, amplitude: 0.35),   // A sound that is no speech
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 1.2, amplitude: 0.35),   // A sentence written twice
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0.35),   // A request heard over music
+            .init(durationSeconds: 1.0, amplitude: 0)
+        ])
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        actor Script {
+            var index = 0
+            let lines = ["you", "You.", "Thank you.", "[BLANK_AUDIO]",
+                         "Speech under voice control. Speech under voice control.", "[Music]\n Open Safari.\n [Music]"]
+            func next() -> String {
+                let line = lines[min(index, lines.count - 1)]
+                index += 1
+                return line
+            }
+        }
+        let script = Script()
+        let localSpeech = LocalSpeech(transcriber: { _, _, _, _ in await script.next() }, realtimeFilePlayback: false)
+
+        var heard: [String] = []
+        try await localSpeech.start(
+            model: "fixture.bin",
+            file: wavURL.path,
+            sounds: SoundMonitor(),
+            onText: { heard.append($0) },
+            onLevel: { _ in },
+            onError: { XCTFail("Unexpected error: \($0)") },
+            onEnd: {}
+        )
+        let decoded = await script.index
+        XCTAssertEqual(decoded, 6)
+        XCTAssertEqual(heard, ["Thank you.", "Speech under voice control.", "Open Safari."])
     }
 }

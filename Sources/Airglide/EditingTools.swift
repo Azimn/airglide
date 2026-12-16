@@ -14,6 +14,8 @@ final class EditingTools {
     private(set) var shortcut: ShortcutWorkflow?
     private(set) var activeDomain: EditingDomain?
     private(set) var lastShortcutOutcome: ShortcutRunOutcome?
+    /// The file the latest request saved, if it saved one.
+    private(set) var savedFile: URL?
 
     var outputDirectory: URL? {
         didSet { studio.outputDirectory = outputDirectory }
@@ -51,8 +53,38 @@ final class EditingTools {
         Self.parseIntent(input, activeDomain: activeDomain, lastMovieAdjustment: studio.state.last) != nil
     }
 
+    /// True when the words read as a movie export with no movie to export: none is open and the words
+    /// name no movie, video or clip. Such words are no movie edit, so a misheard "export the diagram
+    /// as PNG" never reaches the movie export review.
+    func exportsWithoutMovie(_ input: String) -> Bool {
+        guard !studio.isOpen, !Self.namesMovie(input) else { return false }
+        return Self.exports(MovieEdit.parseSequence(input, last: studio.state.last))
+    }
+
+    /// True when this editor would run the words as a movie export with no movie to export. The editor's
+    /// own saves are no movie export, even when their words read as one: "export photo as Dog" saves the
+    /// photo and "save the clock and title it Morning" saves the clock.
+    func runsExportWithoutMovie(_ input: String) -> Bool {
+        guard !studio.isOpen, !Self.namesMovie(input),
+              case .movieEdits(let edits)? = Self.parseIntent(input, activeDomain: activeDomain,
+                                                              lastMovieAdjustment: studio.state.last) else { return false }
+        return Self.exports(edits)
+    }
+
+    private static func exports(_ edits: [MovieEdit]) -> Bool {
+        edits.contains { edit in
+            if case .export = edit { return true }
+            return false
+        }
+    }
+
+    private static func namesMovie(_ input: String) -> Bool {
+        input.range(of: #"(?i)\b(?:movie|video|clip)s?\b"#, options: .regularExpression) != nil
+    }
+
     func perform(_ input: String, display: Desktop) async throws -> String {
         try Task.checkCancellation()
+        savedFile = nil
         guard let intent = Self.parseIntent(input, activeDomain: activeDomain, lastMovieAdjustment: studio.state.last) else {
             throw UserIssue("Unrecognized editing command.")
         }
@@ -68,6 +100,7 @@ final class EditingTools {
             for edit in edits {
                 try Task.checkCancellation()
                 let reply = try await studio.perform(edit, display: display, point: { _ in })
+                if case .export = edit { savedFile = studio.exported }
                 outputs.append(reply)
             }
             return outputs.joined(separator: " · ")
@@ -99,6 +132,7 @@ final class EditingTools {
             activeDomain = .shader
             let dir = try resolveOutputDirectory()
             let (shaderURL, previewURL) = try shader.save(to: dir, name: name)
+            savedFile = shaderURL
             let verified = try shader.verify()
             return "Saved \(shaderURL.lastPathComponent) and \(previewURL.lastPathComponent) · \(verified.summary)"
 
@@ -150,6 +184,7 @@ final class EditingTools {
             activeDomain = .vector
             let dir = try resolveOutputDirectory()
             let url = try vector.save(to: dir, name: name)
+            savedFile = url
             let reopened = try VectorDocument.reopenAndVerify(from: url)
             return "Saved \(url.lastPathComponent) (\(Int(reopened.width))x\(Int(reopened.height)) pt, \(reopened.objectIDs.count) objects, \(reopened.numeralCount) numerals)"
 
@@ -168,6 +203,7 @@ final class EditingTools {
             var workflow = try ShortcutWorkflow.rssReader(name: name, feedURL: url, limit: limit)
             let dir = try resolveOutputDirectory()
             let saved = try workflow.exportPlist(to: dir)
+            savedFile = saved
             let verified = try ShortcutWorkflow.verifyExportedPlist(at: saved)
             workflow.savedURL = saved
             shortcut = workflow
@@ -235,6 +271,7 @@ final class EditingTools {
             guard let doc = photo else { throw UserIssue("Open a photo to edit first.") }
             let dir = try resolveOutputDirectory()
             let url = try doc.save(to: dir, name: name)
+            savedFile = url
             let reopened = try PhotoDocument.reopenAndVerify(from: url)
             return "Saved \(url.lastPathComponent) · \(reopened.summary)"
 
@@ -423,7 +460,11 @@ final class EditingTools {
             if lower.contains("square") && (lower.contains("document") || lower.contains("make a square") || lower.contains("new square")) {
                 return .vectorNewSquare(extractFirstPositiveNumber(from: lower))
             }
-            if lower.contains("draw a clock") || lower.contains("draw an analog clock") || lower.contains("draw the clock") {
+            // Whisper often drops the article: "Draw clock", "draw analogue clock". Those forms count only when the
+            // clock ends the request, so "draw clock hands bigger" asks for no new clock. Any run of spaces counts as one.
+            let spaced = lower.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if spaced.contains("draw a clock") || spaced.contains("draw an analog clock") || spaced.contains("draw the clock") ||
+               spaced.range(of: #"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock[\s.,!?;:]*$"#, options: .regularExpression) != nil {
                 return .vectorDrawClock
             }
             if lower.contains("fine ticks") || lower.contains("add ticks") {
@@ -531,13 +572,17 @@ final class EditingTools {
         return Int(lower[r])
     }
 
+    // A typed "10:10" reads exactly as it always has. Speech recognizers rarely write that colon,
+    // so a time without one is read the way they write it: "10.10", "10 10", "1010" or "ten ten".
     private static func extractClockTime(from lower: String) -> (Int, Int, Int?)? {
         guard let regex = try? NSRegularExpression(pattern: #"\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b"#) else { return nil }
         let range = NSRange(lower.startIndex..., in: lower)
         guard let match = regex.firstMatch(in: lower, range: range),
               let r1 = Range(match.range(at: 1), in: lower),
               let r2 = Range(match.range(at: 2), in: lower),
-              let h = Int(lower[r1]), let m = Int(lower[r2]) else { return nil }
+              let h = Int(lower[r1]), let m = Int(lower[r2]) else {
+            return SpokenTime.first(in: lower).map { ($0.hour, $0.minute, $0.second) }
+        }
         let s: Int?
         if match.numberOfRanges > 3, let r3 = Range(match.range(at: 3), in: lower) {
             s = Int(lower[r3])
@@ -545,5 +590,82 @@ final class EditingTools {
             s = nil
         }
         return (h, m, s)
+    }
+}
+
+/// A clock time the way speech recognizers write one. Neither Whisper nor Apple's speech recognition
+/// reliably writes the colon: "10:10", "10.10", "10 10", "10/10", "1010", "10.10 p.m." and "ten ten" all count.
+/// Digits without a separator, such as "905", count only when they make a valid time.
+struct SpokenTime: Equatable {
+    let hour: Int
+    let minute: Int
+    let second: Int?
+
+    private static let half = #"(?:\s*([ap])\.?\s?m\.?)?"#
+    private static let separated = #"([0-9]{1,2})[:./\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])"# + half
+    private static let joined = #"([0-9]{1,2})([0-9]{2})(?![0-9])"# + half
+
+    /// The first time in the text: digits with or without a separator, then number words.
+    static func first(in text: String) -> SpokenTime? {
+        let lower = text.lowercased()
+        if let groups = capture(#"\b"# + separated, in: lower),
+           let time = valid(groups, secondsAt: 2, halfAt: 3) { return time }
+        if let groups = capture(#"\b"# + joined, in: lower),
+           let time = valid(groups, secondsAt: nil, halfAt: 2) { return time }
+        return spoken(lower)
+    }
+
+    /// Text that holds one time written in digits and nothing else, such as "10.30", "1030" or "10:30 p.m.".
+    static func digits(_ text: String) -> SpokenTime? {
+        let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let groups = capture("^" + separated + "$", in: lower) { return valid(groups, secondsAt: 2, halfAt: 3) }
+        if let groups = capture("^" + joined + "$", in: lower) { return valid(groups, secondsAt: nil, halfAt: 2) }
+        return nil
+    }
+
+    private static func capture(_ pattern: String, in text: String) -> [String?]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return (1..<match.numberOfRanges).map { index in
+            Range(match.range(at: index), in: text).map { String(text[$0]) }
+        }
+    }
+
+    private static func valid(_ groups: [String?], secondsAt: Int?, halfAt: Int) -> SpokenTime? {
+        guard let hourText = groups[0], let minuteText = groups[1],
+              var hour = Int(hourText), let minute = Int(minuteText) else { return nil }
+        let second = secondsAt.flatMap { groups[$0] }.flatMap { Int($0) }
+        if let half = groups[halfAt], !half.isEmpty {
+            guard (1...12).contains(hour) else { return nil }
+            hour = half == "p" ? hour % 12 + 12 : hour % 12
+        }
+        guard (0...23).contains(hour), (0...59).contains(minute), (0...59).contains(second ?? 0) else { return nil }
+        return SpokenTime(hour: hour, minute: minute, second: second)
+    }
+
+    private static let hourWords = ["twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven"]
+    private static let minuteWords: [String: Int] = [
+        "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+        "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+        "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50
+    ]
+
+    // "ten ten", "ten oh five", "eleven forty-five", "seven o'clock".
+    private static func spoken(_ lower: String) -> SpokenTime? {
+        let words = lower.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "’", with: "'")
+            .split(whereSeparator: { !($0.isASCII && $0.isLetter) && $0 != "'" }).map(String.init)
+        for i in words.indices.dropLast() {
+            guard let index = hourWords.firstIndex(of: words[i]) else { continue }
+            let hour = index == 0 ? 12 : index
+            let next = words[i + 1]
+            if next == "o'clock" || next == "oclock" { return SpokenTime(hour: hour, minute: 0, second: nil) }
+            if next == "oh" || next == "o", i + 2 < words.count, let single = minuteWords[words[i + 2]], single < 10 {
+                return SpokenTime(hour: hour, minute: single, second: nil)
+            }
+            guard var minute = minuteWords[next], minute >= 10 else { continue }
+            if minute >= 20, i + 2 < words.count, let unit = minuteWords[words[i + 2]], unit < 10 { minute += unit }
+            return SpokenTime(hour: hour, minute: minute, second: nil)
+        }
+        return nil
     }
 }

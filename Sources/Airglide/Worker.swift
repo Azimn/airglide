@@ -38,6 +38,41 @@ struct Assignment {
     }
 }
 
+enum HearingCheck {
+    /// "Can you hear me?" in the words of a request, after any parallel cue.
+    static func matches(_ prompt: String, parallel: Bool) -> Bool {
+        let check = CommandPhrase.normalized(prompt)
+        return ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
+            || (parallel && check == "hear me")
+    }
+}
+
+/// A request that waits on a busy assistant until its current task ends.
+struct QueuedRequest {
+    let input: String
+    let spoken: Bool
+    var sourceRule: Rule?
+    var queuedAt = Date()
+
+    init(input: String, spoken: Bool, sourceRule: Rule? = nil) {
+        self.input = input
+        self.spoken = spoken
+        self.sourceRule = sourceRule
+    }
+
+    /// The first words of the request, short enough that the line under the task fits one line.
+    var preview: String {
+        let words = input.split(whereSeparator: \.isWhitespace)
+        var text = words.prefix(6).joined(separator: " ")
+        if text.count > 32 {
+            text = String(text.prefix(31)).trimmingCharacters(in: .whitespaces) + "…"
+        } else if words.count > 6 {
+            text += "…"
+        }
+        return text
+    }
+}
+
 @MainActor
 final class Worker: Identifiable, ObservableObject {
     let id = UUID()
@@ -57,10 +92,15 @@ final class Worker: Identifiable, ObservableObject {
     var previous: [String] = []
     var editing = false
     var followUps: [String] = []
+    /// Requests that wait for the current task to end, oldest first.
+    @Published private(set) var queue: [QueuedRequest] = []
+    /// The pointer is over this assistant's panel.
+    var hovered = false
     var tools = MacTools()
     var productivity = ProductivityTools()
     var visual = VisualTools()
-    let media = PlaybackTools()
+    /// The media this assistant opens and plays. Tests may give it a player of their own.
+    var media = PlaybackTools()
     let editor = EditingTools()
     var plan = PlanContext()
     var translation = LiveTranslationState()
@@ -202,6 +242,74 @@ final class Worker: Identifiable, ObservableObject {
     func consumeNextCorrection() -> WorkerCorrection? {
         guard !pendingCorrections.isEmpty else { return nil }
         return pendingCorrections.removeFirst()
+    }
+
+    /// At most this many requests wait on one assistant.
+    static let queueLimit = 3
+
+    /// Puts a request behind the current task. False when the queue is already full.
+    func enqueue(_ request: QueuedRequest) -> Bool {
+        guard queue.count < Self.queueLimit else { return false }
+        queue.append(request)
+        return true
+    }
+
+    func dequeue() -> QueuedRequest? {
+        guard !queue.isEmpty else { return nil }
+        return queue.removeFirst()
+    }
+
+    func clearQueue() {
+        if !queue.isEmpty { queue.removeAll() }
+    }
+
+    func dropQueued(where shouldDrop: (QueuedRequest) -> Bool) {
+        if queue.contains(where: shouldDrop) { queue.removeAll(where: shouldDrop) }
+    }
+
+    /// "Next: open Safari", with how many wait when there is more than one.
+    var queueCaption: String? {
+        guard let next = queue.first else { return nil }
+        return queue.count > 1 ? "Next: \(next.preview) · \(queue.count) waiting" : "Next: \(next.preview)"
+    }
+
+    /// True while something this assistant opened or started still shows or plays outside its panel:
+    /// a panel on the other screen, the movie editor, a clip playing in it or an export it runs, media it plays,
+    /// or live translation of what the person says. Closing the assistant would take these away, so it never
+    /// closes by itself while one lasts, and it is never reused for another request.
+    var hasLiveOutput: Bool {
+        side?.isOpen == true || editor.studio.isLive || media.playing || translation.active
+    }
+
+    /// Readies a finished assistant for an unrelated request, as a new one forked from `source` would start:
+    /// it closes what it had open and takes copies of the source's conversation and tools, or fresh ones
+    /// without a source. Its history stays, so the task list still shows what it did. The next task sets
+    /// its title and status. Only an assistant without live output is reused, so nothing it shows is cut off.
+    func startOver(forking source: Worker?, focusMode: FocusMode) {
+        clearCursor()
+        editor.close()
+        side?.close()
+        side = nil
+        self.focusMode = focusMode
+        tools = source?.tools.fork() ?? MacTools()
+        visual = source?.visual.fork() ?? VisualTools()
+        media = PlaybackTools()
+        productivity = source?.productivity.fork() ?? ProductivityTools()
+        translation = source?.translation ?? LiveTranslationState()
+        plan = source?.plan.forked() ?? PlanContext()
+        previous = source?.previous ?? []
+        recap = RecapDeck()
+        draft = ""
+        result = nil
+        localOnlyReply = false
+        correctionTarget = nil
+        sourceRule = nil
+        editing = false
+        followUps.removeAll()
+        pendingCorrections.removeAll()
+        lastConfirmedChange = nil
+        lastConfirmedAt = nil
+        focusObservations.removeAll()
     }
 
     @discardableResult

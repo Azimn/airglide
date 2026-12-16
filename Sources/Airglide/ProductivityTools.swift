@@ -296,13 +296,15 @@ enum ProductivityIntent: Equatable, Sendable {
         return value.isEmpty ? nil : value
     }
 
+    private static let rescheduleLead = #"(?i)^(?:please |can you |could you )?(?:move|reschedule)\s+(?:the\s+)?["']?(.+?)["']?\s+to\s+(tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"#
+
     private static func parseReschedule(_ text: String) -> ProductivityIntent? {
-        let pattern = #"(?i)^(?:please |can you |could you )?(?:move|reschedule)\s+(?:the\s+)?["']?(.+?)["']?\s+to\s+(tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+at\s+(\d{1,2})(?::(\d{2}))?)?[.!?]?$"#
+        let pattern = rescheduleLead + #"(?:\s+at\s+(\d{1,2})(?::(\d{2}))?)?[.!?]?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               match.numberOfRanges >= 3,
               let titleRange = Range(match.range(at: 1), in: text),
-              let dayRange = Range(match.range(at: 2), in: text) else { return nil }
+              let dayRange = Range(match.range(at: 2), in: text) else { return parseSpokenReschedule(text) }
         let title = text[titleRange].trimmingCharacters(in: .whitespacesAndNewlines)
         let day = text[dayRange].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var targetMinute: Int?
@@ -317,6 +319,21 @@ enum ProductivityIntent: Equatable, Sendable {
         }
         guard !title.isEmpty else { return nil }
         return .rescheduleCalendarEvent(title: title, targetDay: day, targetTimeMinute: targetMinute)
+    }
+
+    // Speech recognizers rarely write the colon in a time, so "at 10.30", "at 10 30", "at 1030" and
+    // "at 10.30 p.m." move the event too, when the digits make a valid time.
+    private static func parseSpokenReschedule(_ text: String) -> ProductivityIntent? {
+        guard let regex = try? NSRegularExpression(pattern: rescheduleLead + #"\s+at\s+(.+?)[.!?]?$"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let titleRange = Range(match.range(at: 1), in: text),
+              let dayRange = Range(match.range(at: 2), in: text),
+              let timeRange = Range(match.range(at: 3), in: text),
+              let time = SpokenTime.digits(String(text[timeRange])) else { return nil }
+        let title = text[titleRange].trimmingCharacters(in: .whitespacesAndNewlines)
+        let day = text[dayRange].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !title.isEmpty else { return nil }
+        return .rescheduleCalendarEvent(title: title, targetDay: day, targetTimeMinute: time.hour * 60 + time.minute)
     }
 
     private static func parseDateRange(_ text: String) -> (String, String)? {

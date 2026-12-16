@@ -379,7 +379,7 @@ enum VisualIntent: Equatable, Sendable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
-        let cleaned = lower.trimmingCharacters(in: CharacterSet(charactersIn: ".!? "))
+        let cleaned = CommandPhrase.normalized(trimmed)
 
         // SD-32: Stop drawing must be checked first and strictly scoped.
         if cleaned == "stop drawing" ||
@@ -433,22 +433,11 @@ enum VisualIntent: Equatable, Sendable {
            lower.hasPrefix("start live diagram") ||
            lower.hasPrefix("start diagram in excalidraw") ||
            lower.hasPrefix("open live diagram") {
-            let title = extractAfterColon(trimmed)
+            let title = extractLiveDiagramTitle(trimmed)
             return .startLiveDiagram(title: title)
         }
-        if let prefix = trimmed.range(of: #"(?i)^(?:add red summary to diagram|add summary to diagram)\s*:\s*"#, options: .regularExpression) {
-            let label = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: true) }
-        }
-        if let prefix = trimmed.range(of: #"(?i)^(?:add to diagram|diagram topic)\s*:\s*"#, options: .regularExpression) {
-            let rest = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let under = rest.range(of: #"(?i)\s+under\s+"#, options: .regularExpression) {
-                let label = String(rest[..<under.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let parent = String(rest[under.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !label.isEmpty { return .addDiagramTopic(label: label, parent: parent.isEmpty ? nil : parent, isSummary: false) }
-            } else if !rest.isEmpty {
-                return .addDiagramTopic(label: rest, parent: nil, isSummary: false)
-            }
+        if let topic = diagramTopic(trimmed) {
+            return topic
         }
         if let regex = try? NSRegularExpression(pattern: #"(?i)^(?:revise|update) diagram(?: node)?\s+(.+?)\s+to\s+(.+)$"#),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
@@ -460,10 +449,14 @@ enum VisualIntent: Equatable, Sendable {
                 return .reviseDiagramTopic(from: from, to: to)
             }
         }
-        if cleaned == "export diagram" || cleaned == "export excalidraw" || cleaned == "save excalidraw" {
+        if cleaned == "export diagram" || cleaned == "export the diagram" || cleaned == "export excalidraw" || cleaned == "save excalidraw" {
             return .exportDiagram(format: .excalidraw)
         }
-        if cleaned == "export diagram as png" || cleaned == "save diagram as png" {
+        // Whisper writes "PNG" as "ping", "pinge" or "p.n.g.", and people say "image" or "picture" too. Any run of
+        // spaces counts as one, as in the exact phrases.
+        let spaced = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if spaced.range(of: #"(?i)^(?:(?:please|can you|could you) )?(?:export|save) (?:the )?diagram (?:as|to) (?:an? )?(?:p\s*\.?\s*n\s*\.?\s*g|pinge?|image|picture)(?: file)?[\s.,!?;:]*$"#,
+                        options: .regularExpression) != nil {
             return .exportDiagram(format: .png)
         }
 
@@ -505,14 +498,14 @@ enum VisualIntent: Equatable, Sendable {
             }
         }
 
-        if let prefix = trimmed.range(of: #"(?i)^add canvas (note|task)\s*:\s*"#, options: .regularExpression) {
+        if let prefix = trimmed.range(of: #"(?i)^add canvas (note|task)(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
             let header = String(trimmed[prefix]).lowercased()
             let text = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
                 return .addAnnotation(text: text, kind: header.contains("task") ? .task : .note)
             }
         }
-        if let prefix = trimmed.range(of: #"(?i)^transcribe to canvas\s*:\s*"#, options: .regularExpression) {
+        if let prefix = trimmed.range(of: #"(?i)^transcribe to canvas(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
             let text = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
                 return .addAnnotation(text: text, kind: .transcript)
@@ -576,9 +569,70 @@ enum VisualIntent: Equatable, Sendable {
         return body.isEmpty ? nil : body
     }
 
+    /// A lead-in before a diagram topic. Speech recognizers rarely write the colon after it, so a comma, a period or
+    /// a space counts too, and Whisper writes "add to diagram" as "add to the diagram" or "diagram topics". Every
+    /// lead-in says "to diagram" or "diagram topic": "add a diagram" and "add the diagram" begin ordinary requests,
+    /// such as "Add a diagram of the release flow" or "Add the diagram, then export it", so they lead to no topic.
+    private struct DiagramLead: Sendable {
+        let pattern: String
+        let summary: Bool
+    }
+
+    private static let diagramLeads = [
+        DiagramLead(pattern: #"add\s+(?:red\s+)?summary\s+to\s+(?:the\s+)?diagram"#, summary: true),
+        DiagramLead(pattern: #"(?:add\s+to\s+(?:the\s+)?diagram|diagram\s+topics?)"#, summary: false)
+    ]
+
+    /// The topic spoken after a diagram lead-in, or nil when the words add no topic.
+    private static func diagramTopic(_ text: String) -> VisualIntent? {
+        for lead in diagramLeads {
+            guard let regex = try? NSRegularExpression(pattern: "(?i)^" + lead.pattern + #"(\s*[:,.]\s*|\s+)"#),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let whole = Range(match.range, in: text),
+                  let mark = Range(match.range(at: 1), in: text) else { continue }
+            let rest = String(text[whole.upperBound...])
+            // A colon is typed on purpose. After anything else, words that carry on a request are no topic.
+            if !text[mark].contains(":") && continuesRequest(rest) { continue }
+            if !lead.summary, let under = rest.range(of: #"(?i)\s+under\s+"#, options: .regularExpression) {
+                let label = topicLabel(String(rest[..<under.lowerBound]))
+                let parent = topicLabel(String(rest[under.upperBound...]))
+                if !label.isEmpty { return .addDiagramTopic(label: label, parent: parent.isEmpty ? nil : parent, isSummary: false) }
+            } else {
+                let label = topicLabel(rest)
+                if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: lead.summary) }
+            }
+        }
+        return nil
+    }
+
+    /// True when the words after a lead-in carry on a request instead of naming a topic: "of the login flow",
+    /// "to the email", "showing the steps", or only "please".
+    private static func continuesRequest(_ text: String) -> Bool {
+        let words = CommandPhrase.normalized(text)
+        if ["please", "thanks", "thank you", "now", "too", "also", "as well"].contains(words) { return true }
+        return words.range(of: #"^(?:to|into|onto|of|for|from|about|with|showing|that|which)(?![\w'-])"#,
+                           options: .regularExpression) != nil
+    }
+
+    /// A diagram topic as spoken, without the sentence punctuation a speech recognizer ends it with.
+    private static func topicLabel(_ text: String) -> String {
+        text.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:").union(.whitespacesAndNewlines))
+    }
+
     private static func extractAfterColon(_ text: String) -> String? {
         guard let idx = text.firstIndex(of: ":") else { return nil }
         let tail = String(text[text.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return tail.isEmpty ? nil : tail
+    }
+
+    // A title follows the colon, or the comma a speech recognizer writes in its place right after
+    // the lead-in: "Start live diagram, Roadmap". Other commas stay part of the request, so
+    // "draw what we talk about in a graphical way, live" keeps the default title.
+    private static func extractLiveDiagramTitle(_ text: String) -> String? {
+        if text.contains(":") { return extractAfterColon(text) }
+        guard let lead = text.range(of: #"(?i)^(?:start live diagram|start diagram in excalidraw|open live diagram)\s*,"#,
+                                    options: .regularExpression) else { return nil }
+        let tail = String(text[lead.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         return tail.isEmpty ? nil : tail
     }
 

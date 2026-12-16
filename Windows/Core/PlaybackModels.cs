@@ -243,6 +243,9 @@ readonly record struct PlaybackTargetContext(string TargetID, uint DisplayID);
 interface MediaPlayerBridge
 {
     string CurrentTargetID { get; }
+    /// Whether media this player opened is playing right now, read without waiting. Another
+    /// app's player keeps playing whatever happens here, so it counts as not playing.
+    bool IsPlaying => false;
     Task<PlaybackTrackState> CurrentState(CancellationToken token = default);
     Task<PlaybackTrackState> StartPlaylist(string name, CancellationToken token = default);
     Task<PlaybackTrackState> OpenMedia(Uri url, CancellationToken token = default);

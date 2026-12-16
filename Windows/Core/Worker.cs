@@ -134,7 +134,8 @@ sealed partial class Worker
     EditingTools? editor;
     public ProductivityTools Productivity { get => productivity ??= new(); set => productivity = value; }
     public VisualTools Visual { get => visual ??= new(); set => visual = value; }
-    public PlaybackTools Media => media ??= new();
+    /// The media this assistant opens and plays. Tests may give it a player of their own.
+    public PlaybackTools Media { get => media ??= new(); set => media = value; }
     public EditingTools Editor => editor ??= new();
     /// True once the editor exists, so a worker that never edited is never asked about it.
     public bool HasEditor => editor != null;
@@ -143,6 +144,8 @@ sealed partial class Worker
     public List<WaitingRequest> Waiting = new();
     /// True for the assistant that shows the task list, which the next task list reuses.
     public bool IsTaskList { get; set; }
+    /// The pointer is over this assistant's bar.
+    public bool Hovered { get; set; }
     public RecapDeck Recap = new();
 
     public WorkerStatus Status { get; private set; } = WorkerStatus.Idle;
@@ -164,6 +167,54 @@ sealed partial class Worker
     partial void ForkPackages(Worker source);
     partial void StopPackages();
     partial void CloseSide();
+    partial void SideOpen(ref bool open);
+
+    /// True while something this assistant opened or started still shows or plays outside its bar:
+    /// a panel on the other screen, the movie editor or an export it runs, media it plays, or live
+    /// translation. Closing the assistant would take these away, so it never closes by itself while
+    /// one lasts, and it is never reused for another request.
+    public bool HasLiveOutput
+    {
+        get
+        {
+            bool side = false;
+            SideOpen(ref side);
+            return side || editor?.Studio.IsLive == true || media?.Playing == true || Translation.Active;
+        }
+    }
+
+    /// Readies a finished assistant for an unrelated request, as a new one starts: it closes what it had
+    /// open and takes fresh tools, conversation and plan. Its history stays, so the task list still shows
+    /// what it did. Only an assistant without live output is reused, so nothing it shows is cut off.
+    public void StartOver(FocusMode focusMode)
+    {
+        ClearCursor();
+        editor?.Close();
+        editor = null;
+        CloseSide();
+        FocusMode = focusMode;
+        Tools = new();
+        visual = null;
+        media = null;
+        productivity = null;
+        Translation = new();
+        Plan = new();
+        Previous = new();
+        Recap = new();
+        draft = "";
+        result = null;
+        LocalOnlyReply = false;
+        correctionTarget = null;
+        SourceRule = null;
+        Editing = false;
+        IsTaskList = false;
+        FollowUps.Clear();
+        pendingCorrections.Clear();
+        LastConfirmedChange = null;
+        LastConfirmedAt = null;
+        focusObservations.Clear();
+        Publish();
+    }
 
     void Publish() => Changed?.Invoke();
 

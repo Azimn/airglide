@@ -204,6 +204,8 @@ sealed class Studio : IDisposable
 
     public string Title => source == null ? "" : Path.GetFileNameWithoutExtension(source);
     public bool IsOpen => source != null && (headless || desk?.IsVisible == true);
+    /// The editor is open or an export is running. Closing the editor ends both.
+    public bool IsLive => IsOpen || activeExportTask != null;
     public bool CanUndo => history.Count > 0;
     public int HistoryCount => history.Count;
     public string? CurrentSource => source;

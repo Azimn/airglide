@@ -93,20 +93,21 @@ abstract record PlaybackCommand
             string path = listed[0].Trim(pathEdge);
             return new DiscoverLocalMedia(null, path.Length == 0 ? null : path);
         }
-        if (Capture(normalized, @"(?i)^(?:select|inspect|open) local (?:media|video) (.+)$") is { } selected &&
-            selected[0].Trim(pathEdge) is { Length: > 0 } selectedPath)
-            return new SelectLocalMedia(selectedPath);
-        if (Capture(normalized, @"(?i)^(?:select media|inspect video) (.+)$") is { } chosen &&
-            chosen[0].Trim(pathEdge) is { Length: > 0 } chosenPath)
-            return new SelectLocalMedia(chosenPath);
-
-        // Interval inspection and seeking
+        // Interval inspection and seeking. These come before selection, which would otherwise read
+        // "inspect video interval 5 to 20" as a file name.
         if (Capture(lower, @"^inspect video interval ([0-9]+(?::[0-9]{2})?(?:\.[0-9]+)?) to ([0-9]+(?::[0-9]{2})?(?:\.[0-9]+)?)$") is { Length: 2 } span &&
             ParseTimestamp(span[0]) is double start && ParseTimestamp(span[1]) is double end)
             return new InspectVideoInterval(start, end);
         if (Capture(lower, @"^seek (?:video|media|player) to ([0-9]+(?::[0-9]{2})?(?:\.[0-9]+)?)(?:s| seconds?)?(?: and pause)?$") is { } sought &&
             ParseTimestamp(sought[0]) is double seconds)
             return new SeekVideo(seconds, lower.Contains("pause"));
+
+        if (Capture(normalized, @"(?i)^(?:select|inspect|open) local (?:media|video) (.+)$") is { } selected &&
+            selected[0].Trim(pathEdge) is { Length: > 0 } selectedPath)
+            return new SelectLocalMedia(selectedPath);
+        if (Capture(normalized, @"(?i)^(?:select media|inspect video) (.+)$") is { } chosen &&
+            chosen[0].Trim(pathEdge) is { Length: > 0 } chosenPath)
+            return new SelectLocalMedia(chosenPath);
 
         // Semantic video search and refinement ("No, pause it when he's on stage")
         if (isRefinementPause && Capture(lower, @"^no,? pause (?:it |the video )?when (.+)$") is { } refined)
@@ -896,6 +897,7 @@ sealed partial class PlaybackTools
             || text.Contains("outside media duration")
             || text.Contains("pause playback before")
             || text.Contains("target changed")
+            || text.Contains("media key")
             || text.StartsWith("install ", StringComparison.Ordinal);
     }
 

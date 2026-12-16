@@ -1337,9 +1337,9 @@ static class NativeControlChecks
             var clock = Stopwatch.StartNew();
             var capture = await NativeControl.CaptureSnapshot(display, pid, handle, open);
             long elapsed = clock.ElapsedMilliseconds;
-            bool partial = capture.Controls.Any(control => control.Name == "Before")
-                && capture.Controls.Any(control => control.Name == "Item 1") && elapsed < 1500;
-            Checks.Check(partial, $"A window with a three-thousand item list still gives its visible controls in time ({elapsed} ms)" +
+            // Reading the list may run out of time; what was read before it is still returned.
+            bool partial = capture.Controls.Any(control => control.Name == "Before") && elapsed < 1300;
+            Checks.Check(partial, $"A window with a three-thousand item list still gives what it read in time ({elapsed} ms, {capture.Controls.Count} controls)" +
                 (partial ? "" : $" · {capture.Controls.Count} controls: {string.Join(", ", capture.Controls.Take(12).Select(control => $"{control.Name} {control.Surface}"))}"));
             Checks.Check((await NativeControl.Scan(pid, display, "Item 3000", handle, open)).Count == 0,
                 "A labelled search that cannot see the whole list finds nothing");

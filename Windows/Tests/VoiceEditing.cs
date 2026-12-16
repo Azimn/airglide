@@ -92,7 +92,7 @@ public class VoiceEditing
         var session = new VoiceLoop(mic, new LocalSpeech(), new SoundMonitor())
         {
             OnCommand = commands.Add, OnStatus = statuses.Add,
-            SilenceDelay = TimeSpan.FromMilliseconds(20), SilenceWindow = TimeSpan.FromMilliseconds(40)
+            Timing = new VoiceEndpoint.Timing { Pause = TimeSpan.FromMilliseconds(40) }
         };
         session.ToggleMic();
         await Task.Yield();

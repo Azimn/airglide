@@ -14,7 +14,8 @@ sealed class VoiceLoop
     public bool Listening { get; private set; }
     /// Set while the assistant's voice plays, so its words are not heard as a request.
     public bool Speaking { get; set; }
-    public string Partial { get; private set; } = "";
+    /// Words of the sentence still being spoken.
+    public string Partial => endpoint.Text;
     public double Level { get; private set; }
 
     /// A finished spoken request, ready to run.
@@ -31,13 +32,15 @@ sealed class VoiceLoop
 
     public TimeSpan IdleDelay = TimeSpan.FromMilliseconds(150);
     public TimeSpan Renewal = TimeSpan.FromSeconds(45);
-    public TimeSpan SilenceDelay = TimeSpan.FromMilliseconds(150);
-    public TimeSpan SilenceWindow = TimeSpan.FromMilliseconds(360);
+    /// When a spoken sentence ends.
+    public VoiceEndpoint.Timing Timing { get => endpoint.Timings; set => endpoint.Timings = value; }
 
     Guid voiceTurn = Guid.NewGuid();
     CancellationTokenSource? voiceTask;
     CancellationTokenSource? silence;
-    TimeSpan lastSound = VoiceClock.Now;
+    readonly VoiceEndpoint endpoint = new();
+    readonly SoundFloor room = new();
+    TimeSpan? lastLevel;
 
     /// Pass a Whisper model to listen with the local engine, and a voice file to hear it in place of the microphone.
     public VoiceLoop(Dictation speech, LocalSpeech localSpeech, SoundMonitor sounds,
@@ -113,7 +116,7 @@ sealed class VoiceLoop
                     token);
                 // Renew an idle recognition task without disturbing a live utterance.
                 await Task.Delay(Renewal, token);
-                while (Partial.Length > 0 || VoiceClock.Now < lastSound + TimeSpan.FromSeconds(1))
+                while (endpoint.IsOpen || endpoint.HeardSound(TimeSpan.FromSeconds(1), VoiceClock.Now))
                     await Task.Delay(TimeSpan.FromSeconds(1), token);
                 if (Listening && !Speaking && !token.IsCancellationRequested) StartDictation();
             }
@@ -126,7 +129,10 @@ sealed class VoiceLoop
 
     void UpdateLevel(double input)
     {
-        if (input > 0.08) lastSound = VoiceClock.Now;
+        var now = VoiceClock.Now;
+        double elapsed = lastLevel is { } last ? (now - last).TotalSeconds : 0;
+        lastLevel = now;
+        if (room.Hears(input, elapsed)) endpoint.HeardSound(now);
         double next = Level + (input - Level) * (input > Level ? 0.48 : 0.16);
         if (Math.Abs(next - Level) <= 0.002) return;
         Level = next;
@@ -138,12 +144,11 @@ sealed class VoiceLoop
         if (!Listening || Speaking) return;
         if (string.IsNullOrWhiteSpace(words))
         {
-            if (final && Partial.Length == 0) StartDictation(afterIdle: true);
+            if (final && !endpoint.IsOpen) StartDictation(afterIdle: true);
             return;
         }
-        if (!final && words == Partial) return;
-        Partial = words;
-        if (ShowsPartial?.Invoke() ?? true) OnStatus?.Invoke(words);
+        if (!endpoint.Hear(words, VoiceClock.Now) && !final) return;
+        if (ShowsPartial?.Invoke() ?? true) OnStatus?.Invoke(endpoint.Text);
         silence?.Cancel();
         var source = silence = new CancellationTokenSource();
         _ = Wait();
@@ -154,17 +159,16 @@ sealed class VoiceLoop
             if (final) await Task.Yield();
             else
             {
+                // The sentence ends on a real pause: no new words and no sound.
                 try
                 {
-                    await Task.Delay(SilenceDelay, token);
-                    while (lastSound + SilenceWindow - VoiceClock.Now is var wait && wait > TimeSpan.Zero)
+                    while (endpoint.Deadline is { } due && due - VoiceClock.Now is var wait && wait > TimeSpan.Zero)
                         await Task.Delay(wait, token);
                 }
                 catch (OperationCanceledException) { return; }
             }
-            if (token.IsCancellationRequested) return;
-            Partial = "";
-            VoiceCommand(words);
+            if (token.IsCancellationRequested || !endpoint.IsOpen) return;
+            VoiceCommand(endpoint.Finish());
             if (Listening) StartDictation();
         }
     }
@@ -205,7 +209,9 @@ sealed class VoiceLoop
     {
         voiceTurn = Guid.NewGuid();
         sounds.Stop();
-        Partial = "";
+        endpoint.Cancel();
+        room.Reset();
+        lastLevel = null;
         voiceTask?.Cancel();
         silence?.Cancel();
         speech.Stop();
@@ -223,9 +229,9 @@ sealed class VoiceLoop
         if (string.IsNullOrWhiteSpace(input) || !Listening) return;
         speech.NotifyTypedInput(input);
         localSpeech.NotifyTypedInput(input);
-        if (Partial.Length == 0) return;
+        if (!endpoint.IsOpen) return;
         silence?.Cancel();
-        Partial = "";
+        endpoint.Cancel();
         StartDictation();
     }
 
@@ -243,7 +249,7 @@ sealed class VoiceLoop
         {
             sounds.Stop();
             silence?.Cancel();
-            Partial = "";
+            endpoint.Cancel();
             if (model == null)
             {
                 voiceTurn = Guid.NewGuid();

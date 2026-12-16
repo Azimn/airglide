@@ -37,11 +37,9 @@ private final class CommandPanel: NSPanel {
             onMinimize: { [weak self] in self?.orderOut(nil) },
             onDenyReview: { [weak session] in session?.denyReview() }
         )
-        let controls = NSHostingView(rootView: Controls(session: session, worker: worker, actions: actions) { [weak self] size in
+        contentView = BorderlessHosting.view(Controls(session: session, worker: worker, actions: actions) { [weak self] size in
             self?.fit(size)
         })
-        controls.sizingOptions = []
-        contentView = controls
     }
 
     // SwiftUI reports the drag in window coordinates, and the window moves with the drag.
@@ -86,8 +84,7 @@ private final class CommandPanel: NSPanel {
                                              panelWidth: measured.width, panelHeight: measured.height).anchor
             owner?.cursorHome = PanelPlacement.cursorHome(for: anchor, in: screen.frame)
         }
-        let origin = CGPoint(x: (anchor.x - measured.width / 2).rounded(), y: anchor.y - measured.height)
-        let target = CGRect(origin: origin, size: measured)
+        let target = PanelPlacement.panelFrame(anchor: anchor, size: measured, scale: screen?.backingScaleFactor ?? 2)
         if frame != target { setFrame(target, display: false) }
     }
 }
@@ -196,8 +193,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         session.updatePanels = { [weak self] in self?.layoutPanels() }
         // Keep the window full size even when SwiftUI has no annotation to draw.
         let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        let overlay = NSHostingView(rootView: Annotations(session: session))
-        overlay.sizingOptions = []
+        let overlay = BorderlessHosting.view(Annotations(session: session))
         overlay.frame = container.bounds
         overlay.autoresizingMask = [.width, .height]
         container.addSubview(overlay)

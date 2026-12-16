@@ -192,8 +192,7 @@ final class SideDesk {
             else { throw UserIssue("The second display changed. Try again.") }
             present(content, image: image, visibleArea: screen.visibleFrame)
         } else {
-            let area = descriptor.visibleFrame
-            let size = CGSize(width: min(960, area.width * 0.82), height: min(680, area.height * 0.8))
+            let size = Self.panelFrame(in: descriptor.visibleFrame, scale: 2).size
             destination = CGPoint(x: size.width - 65, y: size.height - 65)
         }
 
@@ -334,15 +333,25 @@ final class SideDesk {
 
     /// Shows content on this desk's own screen without the topology checks, for the pointer sweep.
     func showPreview(_ content: MacCommand, on screen: NSScreen) {
-        present(content, image: nil, visibleArea: screen.visibleFrame)
+        present(content, image: nil, visibleArea: screen.visibleFrame, scale: screen.backingScaleFactor)
         lastContent = content
         isOpen = true
     }
 
-    private func present(_ content: MacCommand, image: NSImage?, visibleArea area: CGRect) {
-        let size = CGSize(width: min(960, area.width * 0.82), height: min(680, area.height * 0.8))
-        let frame = CGRect(x: area.midX - size.width/2, y: area.midY - size.height/2,
-                           width: size.width, height: size.height)
+    /// The panel frame: centered in the visible area and whole on the pixel grid, so nothing
+    /// fractional is left for the window server or SwiftUI to round during layout.
+    nonisolated static func panelFrame(in area: CGRect, scale: CGFloat) -> CGRect {
+        let pixel = scale.isFinite && scale >= 1 ? scale : 1
+        func align(_ value: CGFloat) -> CGFloat { value.isFinite ? (value * pixel).rounded() / pixel : 0 }
+        let width = align(max(0, min(960, area.width * 0.82)))
+        let height = align(max(0, min(680, area.height * 0.8)))
+        return CGRect(x: align(area.midX - width / 2), y: align(area.midY - height / 2), width: width, height: height)
+    }
+
+    private func present(_ content: MacCommand, image: NSImage?, visibleArea area: CGRect, scale: CGFloat? = nil) {
+        let backing = scale ?? NSScreen.screens.first(where: { $0.visibleFrame == area })?.backingScaleFactor ?? 2
+        let frame = Self.panelFrame(in: area, scale: backing)
+        let size = frame.size
         let window = panel ?? NonActivatingSidePanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                                      backing: .buffered, defer: false)
         window.hidesOnDeactivate = false
@@ -356,7 +365,8 @@ final class SideDesk {
         let surface = SideSurface(content: content, image: image,
                                   flight: Flight(origin: origin, target: target, click: false),
                                   close: { [weak self] in self?.close() })
-        window.contentView = NSHostingView(rootView: surface.frame(width: size.width, height: size.height))
+        // The panel's frame is set above and only there; the hosting view never sizes the window.
+        window.contentView = BorderlessHosting.view(surface.frame(width: size.width, height: size.height))
         window.orderFrontRegardless()
         panel = window
         destination = target

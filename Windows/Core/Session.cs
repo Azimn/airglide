@@ -205,15 +205,7 @@ sealed class Session
         this.narration.OnListeningGateChange = GateMicrophone;
     }
 
-    /// Notes for finding where the interface thread stops during the desktop checks.
-    public static Action<string>? Trace;
-
-    void Publish()
-    {
-        Trace?.Invoke("publish");
-        Changed?.Invoke();
-        Trace?.Invoke("published");
-    }
+    void Publish() => Changed?.Invoke();
 
     public void SaveRule(Rule rule)
     {
@@ -604,7 +596,6 @@ sealed class Session
 
     public void Submit(string input, bool spoken = false)
     {
-        Trace?.Invoke("submit " + input);
         if (string.IsNullOrWhiteSpace(input)) return;
         if (!spoken)
         {
@@ -797,7 +788,6 @@ sealed class Session
                 return;
             }
         }
-        Trace?.Invoke("decide " + prompt);
         var config = Settings;
         var direct = preview ? null : Tools.Direct(prompt);
         bool local = config == null || config.Kind == Profile.Tools;
@@ -828,7 +818,6 @@ sealed class Session
             Status = e.Message;
             return;
         }
-        Trace?.Invoke("resolved app");
         var movie = tool == null && !secondary && !preview && !hearingCheck && target == null && direct == null && click == null
             ? Desktop.Edit(prompt) : null;
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
@@ -856,9 +845,7 @@ sealed class Session
         else
         {
             worker = team.SpawnWorker(request.Parallel ? null : Selected, select: false);
-            Trace?.Invoke("spawned");
             UpdatePanels();
-            Trace?.Invoke("panels");
         }
         var last = worker.LocalOnlyReply ? null : worker.Result ?? (secondary && !Current.LocalOnlyReply ? Reply : null);
         worker.LocalOnlyReply = false;
@@ -870,7 +857,6 @@ sealed class Session
         ulong generation = worker.BeginTask(prompt);
         worker.SourceRule = sourceRule;
         worker.Editing = movieMode;
-        Trace?.Invoke("begun");
         if (hearingCheck && !secondary)
         {
             Finish(worker, new("done", spoken ? "Yes, I can hear you" : "I can read your message"), null);

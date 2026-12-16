@@ -459,7 +459,6 @@ sealed partial class Bar : Window, IDisposable
     // other assistant gets a bar of its own for as long as it lives.
     void LayoutPanels()
     {
-        Session.Trace?.Invoke("layout");
         var live = session.Assistants;
         bool changed = false;
         foreach (var clone in agents.Skip(1).ToArray())
@@ -494,21 +493,17 @@ sealed partial class Bar : Window, IDisposable
     // Draws whatever changed in this bar's worker or in the session.
     void Redraw()
     {
-        Session.Trace?.Invoke("redraw");
         if (!ReferenceEquals(shownReply,assistant.Result))
         {
             shownReply = assistant.Result;
-            Session.Trace?.Invoke("redraw reply");
             answer.Write(shownReply?.Text ?? "",shownReply?.Style);
         }
         if (!ReferenceEquals(shownFlight,assistant.Flight))
         {
-            Session.Trace?.Invoke("redraw flight " + (assistant.Flight == null ? "none" : "shown"));
             shownFlight = assistant.Flight;
             if (shownFlight == null) desktop.Clear();
             else desktop.Show(Guide(shownFlight));
         }
-        Session.Trace?.Invoke("redraw draft");
         if (draft.Text != assistant.Draft)
         {
             syncing = true;
@@ -519,9 +514,7 @@ sealed partial class Bar : Window, IDisposable
         review.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
         usage.Visibility = assistant.Status == WorkerStatus.Paused && assistant.UsageResume != null
             ? Visibility.Visible : Visibility.Collapsed;
-        Session.Trace?.Invoke("redraw refresh");
         Refresh();
-        Session.Trace?.Invoke("redrawn");
     }
 
     // A worker's pointer in the fractions of the display the overlay draws with.

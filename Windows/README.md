@@ -4,7 +4,7 @@ A native WPF tray assistant for x64 Windows 10 (2004 or later) and Windows 11. B
 
 ## Start
 
-Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigned portable release includes .NET 8, NAudio and the English Whisper runtime and model. First launch extracts native .NET components and can take a few seconds. If Whisper reports missing MSVC libraries, install Microsoft's x64 Visual C++ runtime. [Microsoft runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe)
+Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigned portable release includes .NET 8 and NAudio. It does not include the Whisper speech runtime or model: to add them, run `.\Get-Media.ps1 -Whisper` in the extracted folder, which downloads whisper.cpp 1.7.6 and the English base model, checks their SHA-256 hashes and puts them in the `runtime` folder beside Airglide.exe. First launch extracts native .NET components and can take a few seconds. If Whisper reports missing MSVC libraries, install Microsoft's x64 Visual C++ runtime. [Microsoft runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe)
 
 - Airglide starts as two floating strokes at the top center of the screen. Click the mark or press **Enter** or **Space** when focused to open the composer. **Esc** folds it away and keeps your draft. **Enter** sends a typed request and folds the composer back into the mark. Click again to start another task.
 - **Ctrl+Alt+G** hides the visible assistant and clears the session or reopens the composer on the pointer's display. Double-click the tray icon to toggle. Right-click it for profiles, settings, preview and quit.
@@ -20,7 +20,7 @@ Try “calculate 84 * 36”, “write a note saying Hello”, “make it a donut
 
 ### Point and click by name
 
-Focus a window, click the Airglide mark and ask “point to Edit in Notepad”. To click, enable **Review individual desktop inputs** in a vision profile and try “click File in Notepad”. Review the app, control and location, then choose **Allow once** or **Decline**. These commands resolve locally using Windows UI Automation and skip screen capture and model requests. Spoken replies still use ElevenLabs when enabled.
+Focus a window, click the Airglide mark and ask “point to Edit in Notepad”. To click, enable **Allow desktop actions with individual approval** in a vision profile and try “click File in Notepad”. Review the app, control and location, then choose **Allow once** or **Decline**. These commands resolve locally using Windows UI Automation and skip screen capture and model requests. Spoken replies still use ElevenLabs when enabled.
 
 Use the visible label and the app name or executable stem. “Click File” uses the current app. Airglide checks a named app against the foreground process remembered when the composer opened. It stops on missing or ambiguous controls, mismatched apps, or changed targets. Custom-drawn surfaces and some hosted apps may lack a matching control or process name.
 
@@ -64,7 +64,7 @@ Vision requests send the selected display as JPEG, app names, up to 48 visible f
 - Point or click also accepts normalized x and y. For coordinate clicks inside a recognized control Airglide uses the center of the smallest matching control. Other coordinate clicks rely on window and position checks. Highlight adds width and height. Scroll adds signed pixels up to 1200 in magnitude, positive up.
 - Use type with single-line text up to 240 UTF-16 units or key with text equal to return, tab, escape, left, right, up, down or delete.
 - Use done with message and optional style fields color (#RRGGBB), scale (0.75–4), bold, italic and underline.
-- Enable **Review individual desktop inputs** in a vision profile to review each click, type, scroll or key. Check the proposed action and target before **Allow once**. The app rechecks foreground window, process, focused control, geometry and pointer destination. Repeated unchanged attempts pause and a turn has a ten-step limit. Apps can reject synthetic input. A scroll amount is a Windows wheel delta, 120 for one notch of the wheel; how far a notch moves is up to each app.
+- Enable **Allow desktop actions with individual approval** in a vision profile to review each click, type, scroll or key. Check the proposed action and target before **Allow once**. The app rechecks foreground window, process, focused control, geometry and pointer destination. Repeated unchanged attempts pause and a turn has a ten-step limit. Apps can reject synthetic input. A scroll amount is a Windows wheel delta, 120 for one notch of the wheel; how far a notch moves is up to each app.
 
 ## Build from source
 

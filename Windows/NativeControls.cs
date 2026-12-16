@@ -790,26 +790,32 @@ sealed partial class NativeControl
     static Drawing.Point Center(Rect rect) =>
         new((int)Math.Floor(rect.Left + rect.Width / 2), (int)Math.Floor(rect.Top + rect.Height / 2));
 
-    /// The display with these exact bounds, or else the one that holds most of them. Zero when there is none.
-    public static uint ResolveDisplayID(CGRect displayBounds)
+    static nint Monitor(CGRect displayBounds)
     {
         var rect = new NativeRect
         {
             L = (int)displayBounds.MinX, T = (int)displayBounds.MinY, R = (int)displayBounds.MaxX, B = (int)displayBounds.MaxY
         };
-        return unchecked((uint)(long)MonitorFromRect(ref rect, 0));
+        return MonitorFromRect(ref rect, 0);
     }
 
-    static CGRect? DisplayBounds(uint displayID)
+    /// The display with these exact bounds, or else the one that holds most of them, by the same DISPLAYn
+    /// number the rest of Airglide uses. Zero when there is none.
+    public static uint ResolveDisplayID(CGRect displayBounds)
     {
+        nint monitor = Monitor(displayBounds);
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (!GetMonitorInfoW((nint)displayID, ref info)) return null;
-        return new(info.Monitor.L, info.Monitor.T, info.Monitor.R - info.Monitor.L, info.Monitor.B - info.Monitor.T);
+        return monitor != 0 && GetMonitorInfoW(monitor, ref info) && info.Device is { Length: > 0 } device ? SystemDisplays.Id(device) : 0;
     }
+
+    // Bounds and scale are looked up by that number through the displays Windows lists.
+    static CGRect? DisplayBounds(uint displayID) =>
+        Forms.Screen.AllScreens.FirstOrDefault(screen => SystemDisplays.Id(screen.DeviceName) == displayID) is { } match
+            ? Bounds(match.Bounds) : null;
 
     static double ScaleFactor(CGRect display)
     {
-        nint monitor = (nint)ResolveDisplayID(display);
+        nint monitor = Monitor(display);
         try { return monitor != 0 && GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1.0; }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return 1.0; }
     }
@@ -949,7 +955,14 @@ sealed partial class NativeControl
     }
 
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int L, T, R, B; }
-    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public NativeRect Monitor, Work; public int Flags; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct MonitorInfo
+    {
+        public int Size;
+        public NativeRect Monitor, Work;
+        public int Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+    }
     delegate bool Visit(nint window, nint argument);
     [DllImport("user32")] static extern nint GetForegroundWindow();
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
@@ -971,7 +984,7 @@ sealed partial class NativeControl
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(nint window, [Out] char[] text, int count);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, [Out] char[] text, int count);
     [DllImport("user32")] static extern nint MonitorFromRect(ref NativeRect rect, int flags);
-    [DllImport("user32")] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
     [DllImport("shcore")] static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint window, int attribute, out int value, int size);
     [DllImport("kernel32")] static extern nint OpenProcess(int access, bool inherit, int process);
@@ -1378,7 +1391,8 @@ static class NativeControlChecks
         try { NativeControl.VerifyHit(new CGPoint(fixture.Display.MinX + 10, fixture.Display.MinY + 10), pid); }
         catch (UserIssue issue) { refusal = issue.Message; }
         Checks.Check(refusal == "Cannot target Airglide’s own overlay.", "A pointer check on Airglide itself is refused");
-        Checks.Check(NativeControl.IsTrusted(pid) && NativeControl.ResolveDisplayID(fixture.Display) != 0
+        Checks.Check(NativeControl.IsTrusted(pid) &&
+            NativeControl.ResolveDisplayID(fixture.Display) == SystemDisplays.Id(Forms.Screen.FromHandle(fixture.Handle).DeviceName)
             && NativeControl.CurrentWindowDescriptors().Any(window => window.WindowID == fixture.Handle && window.Layer == 0),
             "The window list and the display come from the live desktop");
     }

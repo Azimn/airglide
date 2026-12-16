@@ -124,6 +124,7 @@ partial class Bar
         {
             MotionChanged -= UpdatePointer;
             Circle(false);
+            if (carrying) CompositionTarget.Rendering -= Carry;
         };
         desktop.Approval.IsVisibleChanged += (_,_) => Refresh();
         desktop.FlightChanged = UpdatePointer;
@@ -250,15 +251,36 @@ partial class Bar
         var result = PanelPlacement.Dragged(origin,translation,WorkArea(),CompactWidth,Math.Max(62,ActualHeight));
         dragOrigin = ended ? null : origin;
         dock = result.Dock;
-        var anchor = PanelPlacement.Downward(result.Anchor);
+        carried = PanelPlacement.Downward(result.Anchor);
+        if (ended)
+        {
+            if (carrying) CompositionTarget.Rendering -= Carry;
+            carrying = false;
+            Carry(null,EventArgs.Empty);
+            UpdatePointer();
+        }
+        else if (!carrying)
+        {
+            carrying = true;
+            CompositionTarget.Rendering += Carry;
+        }
+    }
+
+    CGPoint? carried;
+    bool carrying;
+
+    // The hand can report many moves between two frames. The window moves once per frame,
+    // on both axes at the same time, and Windows reports the new place back to Left and Top.
+    void Carry(object? sender,EventArgs args)
+    {
+        if (carried is not CGPoint anchor) return;
+        carried = null;
         double scale = Scale();
-        // One move for both axes. Windows reports the new place back to Left and Top.
         if (handle == 0 || !BarNative.SetWindowPos(handle,0,(int)Math.Round((anchor.X-Width/2)*scale),(int)Math.Round(anchor.Y*scale),0,0,0x0001|0x0004|0x0010))
         {
             Left = anchor.X-Width/2;
             Top = anchor.Y;
         }
-        UpdatePointer();
     }
 
     void ResetPosition()

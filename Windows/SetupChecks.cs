@@ -195,10 +195,16 @@ static class SetupChecks
             Checks.Check(started[^1].FileName == "explorer.exe" && started[^1].Arguments == $"/select,\"{app}\"","Reveal selects Airglide in File Explorer");
 
             client.RelaunchApp();
-            string command = started[^1].ArgumentList.Last();
-            Checks.Check(started[^1].FileName == "powershell.exe" && command.Contains($"Wait-Process -Id {Environment.ProcessId}") &&
-                command.Contains("Start-Process -FilePath '"+app.Replace("'","''")+"'") && quits == 1,
-                "Relaunch waits for this instance to leave before starting the next");
+            Checks.Check(started[^1].FileName == app && !started[^1].UseShellExecute &&
+                started[^1].ArgumentList.TakeLast(2).SequenceEqual(new[]{"--after",Environment.ProcessId.ToString()}) && quits == 1,
+                "Relaunch starts Airglide directly and tells it to wait for this instance to leave");
+            Checks.Check(LivePermissionClient.RelaunchArguments(new[]{"--local","--after","12","C:\\Users\\O’Brien\\a b"},34)
+                .SequenceEqual(new[]{"--local","C:\\Users\\O’Brien\\a b","--after","34"}),
+                "Relaunch drops an earlier wait and keeps every other argument whole");
+            var clock=Stopwatch.StartNew();
+            Checks.Check(LivePermissionClient.SingleInstance(Array.Empty<string>()) == null &&
+                LivePermissionClient.SingleInstance(new[]{"--after","999999"}) == null && clock.Elapsed < TimeSpan.FromSeconds(10),
+                "While an Airglide holds the lock another one does not start, and a relaunch gives up after a bounded wait");
             client.RelaunchElevated();
             Checks.Check(started[^1].FileName == app && started[^1].Verb == "runas" && started[^1].UseShellExecute &&
                 started[^1].ArgumentList.TakeLast(2).SequenceEqual(new[]{"--after",Environment.ProcessId.ToString()}) && quits == 2,

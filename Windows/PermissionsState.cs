@@ -300,24 +300,63 @@ sealed partial class LivePermissionClient : PermissionClient
         catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
     }
 
-    static IEnumerable<string> RelaunchArguments() =>
-        Environment.GetCommandLineArgs().Skip(1).Where(argument => argument != "--after")
-            .Append("--after").Append(Environment.ProcessId.ToString());
+    /// This instance's arguments without an earlier --after and its value, then --after with this process.
+    internal static IEnumerable<string> RelaunchArguments(IEnumerable<string> arguments, int process)
+    {
+        var kept = new List<string>();
+        var list = arguments.ToList();
+        for (int index = 0; index < list.Count; index++)
+        {
+            if (list[index] == "--after") { index++; continue; }
+            kept.Add(list[index]);
+        }
+        return kept.Append("--after").Append(process.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
 
-    static string Quote(string text) => "'"+text.Replace("'","''")+"'";
+    static IEnumerable<string> RelaunchArguments() => RelaunchArguments(Environment.GetCommandLineArgs().Skip(1), Environment.ProcessId);
 
-    /// Only one Airglide runs at a time, so the new one is started by a helper that waits for this one to leave.
+    /// Only one Airglide runs at a time. The new one is started directly and told which process to wait for.
     public void RelaunchApp()
     {
-        string arguments = string.Join(",",Environment.GetCommandLineArgs().Skip(1).Select(Quote));
-        string start = $"Start-Process -FilePath {Quote(Environment.ProcessPath!)}"+(arguments.Length == 0 ? "" : " -ArgumentList "+arguments);
-        var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
-        foreach (string argument in new[]{"-NoProfile","-WindowStyle","Hidden","-Command",
-            $"Wait-Process -Id {Environment.ProcessId} -Timeout 20 -ErrorAction SilentlyContinue; {start}"})
-            info.ArgumentList.Add(argument);
+        var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        foreach (string argument in RelaunchArguments()) info.ArgumentList.Add(argument);
         try { Launch(info); }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException) { return; }
         Quit();
+    }
+
+    public const string InstanceName = "Local\\Airglide.Desktop";
+
+    /// The single-instance lock, or null when another Airglide holds it. A relaunched Airglide is told the old
+    /// process with --after; it waits up to 20 seconds for that one to leave, then keeps trying for the lock.
+    public static Mutex? SingleInstance(IReadOnlyList<string> arguments)
+    {
+        int at = arguments.ToList().IndexOf("--after");
+        bool relaunched = at >= 0 && at + 1 < arguments.Count && int.TryParse(arguments[at + 1], out int previous) && previous > 0
+            && Wait(previous);
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var instance = new Mutex(true, InstanceName, out bool first);
+                if (first) return instance;
+                instance.Dispose();
+            }
+            catch (UnauthorizedAccessException) { }
+            if (!relaunched || attempt >= 20) return null;
+            Thread.Sleep(250);
+        }
+
+        static bool Wait(int process)
+        {
+            try
+            {
+                using var old = Process.GetProcessById(process);
+                old.WaitForExit(20000);
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception) { }
+            return true;
+        }
     }
 
     /// Asks Windows to start Airglide as administrator. Declining the consent prompt leaves this instance running.

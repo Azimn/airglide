@@ -686,6 +686,24 @@ public class SessionTests
     });
 
     [Fact]
+    public void ShortSpokenCommandsTheSessionKnowsAreNotHeldBack() => MainActor.Run(async () =>
+    {
+        var (session, desktop, speech) = Sessions.Make();
+        desktop.Controls.Add(new FakeControl { Name = "7" });
+        session.ToggleMic();
+        foreach (var words in new[] { "Open notepad", "Switch to Notepad", "Click 7" })
+        {
+            speech.Hear!(words, false);
+            desktop.Clock.Advance(1000);
+            await Task.Yield();
+            Assert.Equal(words, session.Current.Title);
+            session.Stop();
+            session.ToggleMic();
+        }
+        session.StopVoice();
+    });
+
+    [Fact]
     public void ListeningGoesOnUntilTheWordsDescribeATask() => MainActor.Run(async () =>
     {
         var (session, desktop, speech) = Sessions.Make();

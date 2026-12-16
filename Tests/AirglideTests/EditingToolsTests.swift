@@ -39,6 +39,7 @@ final class EditingToolsTests: XCTestCase {
     }
 
     private func makeSyntheticClip(name: String, durationSeconds: Double = 3.0) async throws -> URL {
+        try XCTSkipUnless(LocalProcess.ffmpeg.isInstalled, "ffmpeg is not installed on this Mac.")
         let url = tempDir.appendingPathComponent(name)
         _ = try await LocalProcess.ffmpeg.run([
             "-v", "error", "-y",

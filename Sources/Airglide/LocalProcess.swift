@@ -4,10 +4,15 @@ import Foundation
 enum LocalProcess: String {
     case ffmpeg, whisper = "whisper-cli"
 
+    private var executable: String? {
+        ["/opt/homebrew/bin/", "/usr/local/bin/"].map { $0 + rawValue }
+            .first(where: FileManager.default.isExecutableFile)
+    }
+
+    var isInstalled: Bool { executable != nil }
+
     func run(_ arguments: [String]) async throws -> Data {
         let task = Process()
-        let executable = ["/opt/homebrew/bin/", "/usr/local/bin/"].map { $0 + rawValue }
-            .first(where: FileManager.default.isExecutableFile)
         guard let executable else { throw UserIssue("Install \(rawValue) to use this feature.") }
         task.executableURL = URL(fileURLWithPath: executable)
         task.arguments = arguments

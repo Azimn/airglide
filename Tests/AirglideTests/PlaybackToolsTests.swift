@@ -218,6 +218,7 @@ final class PlaybackToolsTests: XCTestCase {
                 output.path
             ]
         }
+        try XCTSkipUnless(LocalProcess.ffmpeg.isInstalled, "ffmpeg is not installed on this Mac.")
         _ = try await LocalProcess.ffmpeg.run(args)
         return output
     }

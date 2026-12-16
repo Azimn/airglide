@@ -44,11 +44,11 @@ enum ConversationTool {
         } else if let descriptor = ProductivityTools.reviewDescriptor(for: input) {
             self = .productivity(descriptor)
         } else if current.editor.activeDomain != nil && current.editor.canContinue(input)
-                    && !current.editor.exportsWithoutMovie(input) {
+                    && !current.editor.runsExportWithoutMovie(input) {
             self = .editing
         } else if let command = PlaybackCommand.parse(input) {
             self = .playback(command)
-        } else if EditingTools.accepts(input) && !current.editor.exportsWithoutMovie(input) {
+        } else if EditingTools.accepts(input) && !current.editor.runsExportWithoutMovie(input) {
             self = .editing
         } else {
             return nil

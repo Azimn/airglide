@@ -65,28 +65,63 @@ enum WhisperArtefact {
     /// A loud, deliberate "thank you" is kept.
     /// - Parameter threshold: the input level that starts an utterance.
     static func clean(_ transcript: String, samples: [Float], rate: Double, threshold: Double) -> String? {
-        let text = collapsingRepeats(transcript.trimmingCharacters(in: .whitespacesAndNewlines))
-        // Lone punctuation, or a label such as [BLANK_AUDIO] or (music), is no speech.
-        guard text.contains(where: { $0.isLetter || $0.isNumber }), !isLabel(text) else { return nil }
-        guard stockPhrases.contains(SpeechLocale.normalizeTranscript(text)) else { return text }
+        let text = collapsingRepeats(removingLabels(transcript.trimmingCharacters(in: .whitespacesAndNewlines)))
+        // Lone punctuation, or nothing but labels such as [BLANK_AUDIO] or (music), is no speech.
+        guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+        guard isStockPhrase(text) else { return text }
         let seconds = rate > 0 ? Double(samples.count) / rate : 0
         return seconds < shortSeconds || isFaint(samples, rate: rate, threshold: threshold) ? nil : text
     }
 
+    /// True when every sentence is a stock phrase: "Thank you.", or "Thank you. Thank you." said twice.
+    private static func isStockPhrase(_ text: String) -> Bool {
+        let said = Set(sentences(in: text).map { SpeechLocale.normalizeTranscript(String($0)) }.filter { !$0.isEmpty })
+        return !said.isEmpty && said.isSubset(of: stockPhrases)
+    }
+
+    /// The transcript without the labels Whisper writes for sounds that are not speech: a tag in square brackets,
+    /// such as [BLANK_AUDIO] or [Music], that stands as a word of its own, and a line that holds only a tag in
+    /// parentheses, such as (upbeat music). The words around a label stay, so "[Music] Open Safari [Music]" is
+    /// "Open Safari", while "f(x) = 2" and "Call me (maybe) later" come back unchanged.
+    static func removingLabels(_ text: String) -> String {
+        let tag = #"(?<!\S)\[[^\[\]\n]*\](?!\w)"#
+        let lines = text.components(separatedBy: "\n")
+        let labelled = lines.contains { line in
+            line.range(of: tag, options: .regularExpression) != nil || isParenthesizedLabel(line)
+        }
+        guard labelled else { return text }
+        return lines
+            .filter { !isParenthesizedLabel($0) }
+            .map { line in
+                line.replacingOccurrences(of: tag, with: " ", options: .regularExpression)
+                    .split(whereSeparator: { $0 == " " || $0 == "\t" })
+                    .joined(separator: " ")
+            }
+            .filter { $0.contains(where: { $0.isLetter || $0.isNumber }) }
+            .joined(separator: "\n")
+    }
+
     /// Keeps one of each run of identical sentences: "Speech under voice control. Speech under voice control."
-    /// is said once. Text without a repeated sentence comes back unchanged.
+    /// is said once. A short sentence such as "No." may be said again on purpose, so its repeats stay.
+    /// Text without a repeated sentence comes back unchanged.
     static func collapsingRepeats(_ text: String) -> String {
         let pieces = sentences(in: text)
         var kept: [Substring] = []
         var previous = ""
         for piece in pieces {
             let words = SpeechLocale.normalizeTranscript(String(piece))
-            if !words.isEmpty && words == previous { continue }
+            if words == previous && isLong(words) { continue }
             kept.append(piece)
             if !words.isEmpty { previous = words }
         }
         guard kept.count < pieces.count else { return text }
         return kept.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Three words or more, or three characters or more of writing without spaces, such as Chinese.
+    private static func isLong(_ words: String) -> Bool {
+        let count = words.split(separator: " ").count
+        return count >= 3 || (count == 1 && words.count >= 3 && words.unicodeScalars.contains { $0.properties.isIdeographic })
     }
 
     /// True when the loudest moment stays near the room's noise: under twice the quietest moment of the
@@ -111,8 +146,8 @@ enum WhisperArtefact {
         return loudest < max(quietest, threshold) * 2
     }
 
-    private static func isLabel(_ text: String) -> Bool {
-        (text.hasPrefix("[") && text.hasSuffix("]")) || (text.hasPrefix("(") && text.hasSuffix(")"))
+    private static func isParenthesizedLabel(_ line: String) -> Bool {
+        line.range(of: #"^\s*\([^()]*\)\s*$"#, options: .regularExpression) != nil
     }
 
     /// The text cut after each sentence's end mark, each piece keeping the spaces after it.

@@ -52,16 +52,28 @@ final class Actions: XCTestCase {
         }
         XCTAssertNil(NamedClick("click Save and close"))
         XCTAssertEqual(TargetQuery("Point to Save and close")?.label, "Save and close")
+        // Only a click or a point request is read this way: other questions about where something is keep their "and".
+        for request in ["Find File and Notepad", "Where is File and Notepad?", "Highlight File and Notepad"] {
+            XCTAssertEqual(SpokenControlRequest.reading(request, isApp: isApp), request)
+        }
     }
 
     @MainActor
-    func testAndBeforeAnAppUsesTheAppsOnThisMac() {
-        XCTAssertTrue(AppTarget.isNamed("Calculator"))
-        XCTAssertTrue(AppTarget.isNamed("calc"))
-        XCTAssertFalse(AppTarget.isNamed("close"))
-        XCTAssertFalse(AppTarget.isNamed("window"))
+    func testAndBeforeAnAppUsesTheKnownAndRunningApps() {
+        XCTAssertTrue(AppTarget.isKnownOrRunning("Calculator"))
+        XCTAssertTrue(AppTarget.isKnownOrRunning("calc"))
+        XCTAssertTrue(AppTarget.isKnownOrRunning("Finder"))
+        // System agents, and words that only begin an app's name, are no app here.
+        for words in ["close", "window", "Dock", "Siri", "Spotlight", "Notification Center"] {
+            XCTAssertFalse(AppTarget.isKnownOrRunning(words), words)
+        }
         XCTAssertEqual(SpokenControlRequest.reading("Click 7 and Calculator."), "Click 7 in Calculator.")
-        XCTAssertEqual(SpokenControlRequest.reading("click Save and close"), "click Save and close")
+        XCTAssertEqual(SpokenControlRequest.reading("Point to File and Notes"), "Point to File in Notes")
+        // System Settings panes whose names end in a system agent stay as said.
+        for request in ["click Save and close", "Click Desktop and Dock", "Click Apple Intelligence and Siri",
+                        "Click Siri and Spotlight", "Find Pages and Numbers"] {
+            XCTAssertEqual(SpokenControlRequest.reading(request), request)
+        }
     }
 
     func testTypedTextLeadInTakesTheCommaSpeechWrites() {

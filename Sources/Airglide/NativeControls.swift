@@ -17,13 +17,14 @@ struct NamedClick {
 }
 
 /// Speech recognizers write the "in" before an app's name as "and": "Click 7 and Calculator",
-/// "Point to File and Notes". The words after the last "and" are read as "in <app>" only when they
-/// name an app outright, so "click Save and close" still asks for two things and is no single click.
+/// "Point to File and Notes". In a click or point request, the words after the last "and" are read as
+/// "in <app>" only when they name an app outright, so "click Save and close" still asks for two things
+/// and is no single click.
 enum SpokenControlRequest {
-    /// Reads the request against the installed, running and known apps.
+    /// Reads the request against the known apps and the apps running now.
     @MainActor
     static func reading(_ prompt: String) -> String {
-        reading(prompt, isApp: { AppTarget.isNamed($0) })
+        reading(prompt, isApp: { AppTarget.isKnownOrRunning($0) })
     }
 
     static func reading(_ prompt: String, isApp: (String) -> Bool) -> String {
@@ -31,10 +32,16 @@ enum SpokenControlRequest {
         let candidate = prompt.replacingCharacters(in: conjunction, with: " in ")
         // "Show me Notes" opens an app, so a request read as one stays as it was said.
         guard AppPromptParser.parse(candidate) == nil else { return prompt }
-        let app = NamedClick(candidate)?.app
-            ?? TargetQuery(candidate).flatMap { $0.intent == .locate ? $0.contextHint : nil }
-        guard let app, isApp(app) else { return prompt }
+        guard let app = NamedClick(candidate)?.app ?? pointedApp(candidate), isApp(app) else { return prompt }
         return candidate
+    }
+
+    /// The app a "point to" request names after "in". Other questions about where something is, such as
+    /// "find Pages and Numbers", keep their "and".
+    private static func pointedApp(_ request: String) -> String? {
+        guard request.range(of: #"(?i)^(?:(?:please|can you|could you) )?point to "#, options: .regularExpression) != nil,
+              let query = TargetQuery(request), query.intent == .locate else { return nil }
+        return query.contextHint
     }
 }
 

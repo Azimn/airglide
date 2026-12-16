@@ -765,18 +765,32 @@ final class ContinuousVoiceTests: XCTestCase {
         let longFaint = audio((0.18, 0), (1.0, 0.012), (0.8, 0))
         let longLoud = audio((0.18, 0), (0.8, 0.35), (0.8, 0))
 
-        // A stock phrase in short or faint audio is Whisper's, not the speaker's.
-        for phrase in ["you", "You.", "Thank you.", "Thanks for watching!", "Bye."] {
+        // A stock phrase in short or faint audio is Whisper's, not the speaker's, and so is the phrase written twice.
+        for phrase in ["you", "You.", "Thank you.", "Thanks for watching!", "Bye.", "Thank you. Thank you.", "You. Thank you."] {
             XCTAssertNil(WhisperArtefact.clean(phrase, samples: shortLoud, rate: rate, threshold: threshold), phrase)
             XCTAssertNil(WhisperArtefact.clean(phrase, samples: longFaint, rate: rate, threshold: threshold), phrase)
         }
         // A loud, deliberate "thank you" stays.
         XCTAssertEqual(WhisperArtefact.clean("Thank you.", samples: longLoud, rate: rate, threshold: threshold), "Thank you.")
+        XCTAssertEqual(WhisperArtefact.clean("Thank you. Thank you.", samples: longLoud, rate: rate, threshold: threshold),
+                       "Thank you. Thank you.")
         XCTAssertTrue(WhisperArtefact.isFaint(longFaint, rate: rate, threshold: threshold))
         XCTAssertFalse(WhisperArtefact.isFaint(longLoud, rate: rate, threshold: threshold))
         // Punctuation alone and labels for sounds that are not speech are no words at all.
-        for label in ["...", "?", "♪♪", "[BLANK_AUDIO]", "(music)"] {
+        for label in ["...", "?", "♪♪", "[BLANK_AUDIO]", "(music)", "[Music] [Music]", "[BLANK_AUDIO]\n (upbeat music)\n [BLANK_AUDIO]"] {
             XCTAssertNil(WhisperArtefact.clean(label, samples: longLoud, rate: rate, threshold: threshold), label)
+        }
+        // Words heard around a label are kept without it.
+        for (heard, words) in [("[Music] Open Safari [Music]", "Open Safari"),
+                               ("[BLANK_AUDIO]\n Stop listening.\n [BLANK_AUDIO]", "Stop listening."),
+                               ("(upbeat music)\n Draw a clock.", "Draw a clock."),
+                               ("Open [MUSIC PLAYING] Safari.", "Open Safari.")] {
+            XCTAssertEqual(WhisperArtefact.clean(heard, samples: shortLoud, rate: rate, threshold: threshold), words, heard)
+        }
+        // Brackets and parentheses that belong to the words stay.
+        for text in ["Type f(x) = 2", "Call me (maybe) later", "Set item[0] to 5", "(Maybe) later"] {
+            XCTAssertEqual(WhisperArtefact.removingLabels(text), text)
+            XCTAssertEqual(WhisperArtefact.clean(text, samples: shortLoud, rate: rate, threshold: threshold), text)
         }
         // Real words stay however short or faint the audio.
         XCTAssertEqual(WhisperArtefact.clean("Draw a clock.", samples: shortLoud, rate: rate, threshold: threshold), "Draw a clock.")
@@ -787,13 +801,14 @@ final class ContinuousVoiceTests: XCTestCase {
                        "Speech under voice control.")
         XCTAssertEqual(WhisperArtefact.collapsingRepeats("Speech under voice control.\n speech under voice control!"),
                        "Speech under voice control.")
-        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Yes. Yes. Yes."), "Yes.")
-        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Next. Next. Done."), "Next. Done.")
         XCTAssertEqual(WhisperArtefact.collapsingRepeats("Set the clock to 10.10. Set the clock to 10.10."), "Set the clock to 10.10.")
         XCTAssertEqual(WhisperArtefact.collapsingRepeats("回车就可以了。回车就可以了。"), "回车就可以了。")
-        // Text without a repeated sentence comes back exactly as written.
+        XCTAssertEqual(WhisperArtefact.collapsingRepeats("Open the chart. Open the chart. Done."), "Open the chart. Done.")
+        // Text without a repeated sentence comes back exactly as written, and so do short sentences said again,
+        // which may be meant.
         for text in ["Set the clock to 10.10 p.m.", "Stop. Stop listening.", "Add to the diagram, speech under voice control.",
-                     "Speech under voice control, speech under voice control."] {
+                     "Speech under voice control, speech under voice control.", "Yes. Yes. Yes.", "No. No. No.",
+                     "Next. Next. Done.", "Thank you. Thank you."] {
             XCTAssertEqual(WhisperArtefact.collapsingRepeats(text), text)
         }
     }
@@ -811,6 +826,8 @@ final class ContinuousVoiceTests: XCTestCase {
             .init(durationSeconds: 0.5, amplitude: 0.35),   // A sound that is no speech
             .init(durationSeconds: 1.0, amplitude: 0),
             .init(durationSeconds: 1.2, amplitude: 0.35),   // A sentence written twice
+            .init(durationSeconds: 1.0, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0.35),   // A request heard over music
             .init(durationSeconds: 1.0, amplitude: 0)
         ])
         defer { try? FileManager.default.removeItem(at: wavURL) }
@@ -818,7 +835,7 @@ final class ContinuousVoiceTests: XCTestCase {
         actor Script {
             var index = 0
             let lines = ["you", "You.", "Thank you.", "[BLANK_AUDIO]",
-                         "Speech under voice control. Speech under voice control."]
+                         "Speech under voice control. Speech under voice control.", "[Music]\n Open Safari.\n [Music]"]
             func next() -> String {
                 let line = lines[min(index, lines.count - 1)]
                 index += 1
@@ -839,7 +856,7 @@ final class ContinuousVoiceTests: XCTestCase {
             onEnd: {}
         )
         let decoded = await script.index
-        XCTAssertEqual(decoded, 5)
-        XCTAssertEqual(heard, ["Thank you.", "Speech under voice control."])
+        XCTAssertEqual(decoded, 6)
+        XCTAssertEqual(heard, ["Thank you.", "Speech under voice control.", "Open Safari."])
     }
 }

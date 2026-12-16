@@ -217,6 +217,14 @@ final class CommandRouting: XCTestCase {
         session.submit("click Save and close", spoken: true)
         XCTAssertEqual(session.status, "Choose a model in Settings to continue.")
         XCTAssertTrue(session.workers.isEmpty)
+        // So does a System Settings pane named after a system agent, and anything typed, which is taken as written.
+        for (request, spoken) in [("Click Desktop and Dock", true), ("Click Apple Intelligence and Siri", true),
+                                  ("Click 7 and Calculator", false)] {
+            session.status = ""
+            session.submit(request, spoken: spoken)
+            XCTAssertEqual(session.status, "Choose a model in Settings to continue.", request)
+            XCTAssertTrue(session.workers.isEmpty, request)
+        }
         session.submit("Click 7 and Calculator", spoken: true)
         XCTAssertEqual(session.current.title, "Click 7 in Calculator")
     }

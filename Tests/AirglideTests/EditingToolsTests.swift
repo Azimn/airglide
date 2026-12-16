@@ -283,6 +283,7 @@ final class EditingToolsTests: XCTestCase {
             XCTAssertTrue(EditingTools.accepts(spoken), spoken)
         }
         XCTAssertFalse(EditingTools.accepts("Draw clockwise arrows"))
+        XCTAssertFalse(EditingTools.accepts("draw clock hands bigger"))
 
         let tools = EditingTools(outputDirectory: tempDir)
         let drawn = try await tools.perform("Draw clock", display: display)
@@ -315,12 +316,20 @@ final class EditingToolsTests: XCTestCase {
         for misheard in ["Export the diagram as JPEG.", "Export Diagram as PINGO", "Let's export this and title it I Love Me",
                          "export as Final"] {
             XCTAssertTrue(tools.exportsWithoutMovie(misheard), misheard)
+            XCTAssertTrue(tools.runsExportWithoutMovie(misheard), misheard)
         }
         for named in ["Export the clip as Final", "Export this video", "Export the movie as Trailer", "export clips"] {
             XCTAssertFalse(tools.exportsWithoutMovie(named), named)
+            XCTAssertFalse(tools.runsExportWithoutMovie(named), named)
         }
         for other in ["Draw clock", "zoom in 10 percent", "cancel export", "verify export"] {
             XCTAssertFalse(tools.exportsWithoutMovie(other), other)
+            XCTAssertFalse(tools.runsExportWithoutMovie(other), other)
+        }
+        // The editor saves a photo or a clock for these, so they are no movie export to it.
+        for save in ["Export photo as Dog Corrected", "Save the clock and title it Morning"] {
+            XCTAssertTrue(tools.exportsWithoutMovie(save), save)
+            XCTAssertFalse(tools.runsExportWithoutMovie(save), save)
         }
         // The grammar is unchanged; only the routing asks for a movie.
         XCTAssertTrue(EditingTools.accepts("Let's export this and title it I Love Me"))
@@ -330,6 +339,40 @@ final class EditingToolsTests: XCTestCase {
         guard case .editing? = ConversationTool("Export the clip as Final", current: worker, spoken: true) else {
             return XCTFail("Expected an export that names the clip to reach the editor")
         }
+    }
+
+    @MainActor
+    func testThePhotoAndClockSavesAreNoMovieExport() async throws {
+        let display = try testDesktop()
+        let worker = Worker()
+        worker.editor.outputDirectory = tempDir
+        func run(_ request: String) async throws -> String {
+            guard case .editing? = ConversationTool(request, current: worker, spoken: true) else {
+                XCTFail("Expected the editor to take \(request)")
+                return ""
+            }
+            return try await ConversationTool.editing.perform(request, worker: worker, display: display, config: Settings()).message ?? ""
+        }
+
+        // With a photo open, "export photo" saves the photo.
+        let source = try makeUnderexposedPhoto(name: "dog.png")
+        _ = try await worker.editor.perform("Edit photo \(source.path)", display: display)
+        XCTAssertEqual(worker.editor.activeDomain, .photo)
+        let saved = try await run("Export photo as Dog Corrected")
+        XCTAssertTrue(saved.contains("Dog Corrected.png"), saved)
+        let photo = tempDir.appendingPathComponent("Dog Corrected.png")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: photo.path))
+        XCTAssertEqual(worker.tools.lastSavedFile?.standardizedFileURL, photo.standardizedFileURL)
+
+        // With a clock open, "title it" does not make a save a movie export.
+        _ = try await run("Draw clock")
+        XCTAssertEqual(worker.editor.activeDomain, .vector)
+        let clock = try await run("Save the clock and title it Morning")
+        XCTAssertTrue(clock.hasPrefix("Saved "), clock)
+        XCTAssertEqual(worker.tools.lastSavedFile?.pathExtension, "svg")
+
+        // A misheard export is still no movie export while another editor is open.
+        XCTAssertNil(ConversationTool("Export the diagram as JPEG.", current: worker, spoken: true))
     }
 
     // MARK: - SD-34 & SD-36: Vector clock, timed repeated edits, cancellation & reopen

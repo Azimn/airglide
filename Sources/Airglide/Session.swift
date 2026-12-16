@@ -644,7 +644,7 @@ final class Session: ObservableObject {
             goal.removeSubrange(prefix)
         }
         let placement = DisplayRequest(goal)
-        let prompt = SpokenControlRequest.reading(placement.prompt)
+        let prompt = spoken ? SpokenControlRequest.reading(placement.prompt) : placement.prompt
         guard !prompt.isEmpty else {
             if placement.secondary { status = "What should I open on the other screen?" }
             return

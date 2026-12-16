@@ -137,10 +137,11 @@ struct AppTarget: Equatable {
         resolveResult(prompt).target
     }
 
-    /// True when the words name an installed, running or known app outright: by its name, an alias or
-    /// its bundle identifier. Words that only begin an app's name, such as "close", name no app.
-    static func isNamed(_ words: String) -> Bool {
-        guard case .resolved(_, let kind) = resolveResult("open " + words) else { return false }
+    /// True when the words name a known app or a running app outright: by its name, an alias or its bundle
+    /// identifier. An app that is only installed does not count, and neither does a system agent such as
+    /// Dock or Siri. Words that only begin an app's name, such as "close", name no app.
+    static func isKnownOrRunning(_ words: String) -> Bool {
+        guard case .resolved(_, let kind) = AppCatalog.knownOrRunning.resolve("open " + words) else { return false }
         return kind != .tokenPrefix
     }
 

@@ -195,16 +195,27 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertEqual(VisualIntent.parse("Add to the diagram, Model, under Speed."),
                        .addDiagramTopic(label: "Model", parent: "Speed", isSummary: false))
         for spoken in ["Add to the diagram, Model.", "add to the diagram Model", "Add a diagram, Model", "Add the diagram: Model",
-                       "add diagram Model", "Diagram topics, Model.", "diagram topics Model", "Add to diagram. Model!",
+                       "add diagram, Model", "Diagram topics, Model.", "diagram topics Model", "Add to diagram. Model!",
                        "Add to diagram, Model."] {
             XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Model", parent: nil, isSummary: false), spoken)
         }
         XCTAssertEqual(VisualIntent.parse("Add a summary to the diagram, Ship it."),
                        .addDiagramTopic(label: "Ship it", parent: nil, isSummary: true))
+        XCTAssertEqual(VisualIntent.parse("Add to diagram, To-do list"), .addDiagramTopic(label: "To-do list", parent: nil, isSummary: false))
+        XCTAssertEqual(VisualIntent.parse("add to diagram: For each user"),
+                       .addDiagramTopic(label: "For each user", parent: nil, isSummary: false))
         // A lead-in with no topic after it, or inside a longer word, still adds nothing.
         for spoken in ["add to diagram", "Add to the diagram.", "add to the diagram, .", "add to diagrams Model", "diagram topics,",
                        "Add a diagramming tool"] {
             XCTAssertNil(VisualIntent.parse(spoken), spoken)
+        }
+        // A lead-in that also starts an ordinary request needs a comma or colon after it, and words that carry
+        // on a request name no topic. These stay requests for the model.
+        for request in ["add diagram Model", "Add a diagram of the login flow", "Add the diagram to the email.",
+                        "Add a diagram to this slide", "Add a diagram. Show the login flow.", "Add a diagram, showing the login flow",
+                        "Add a diagram, please.", "Add a summary to the diagram of the meeting", "Add a summary to the diagram",
+                        "add summary to diagram of the meeting", "Add to the diagram for the login flow", "Add to the diagram, please"] {
+            XCTAssertNil(VisualIntent.parse(request), request)
         }
 
         for spoken in ["Export Diagram as PINGE.", "export the diagram as png", "Export diagram as ping!", "Export the diagram to P.N.G.",

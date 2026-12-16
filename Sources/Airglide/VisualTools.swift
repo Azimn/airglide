@@ -436,23 +436,8 @@ enum VisualIntent: Equatable, Sendable {
             let title = extractLiveDiagramTitle(trimmed)
             return .startLiveDiagram(title: title)
         }
-        // Speech recognizers rarely write the colon after a lead-in: a comma, a period or nothing counts too.
-        // Whisper also writes "add to diagram" as "add to the diagram", "add a diagram" or "diagram topics",
-        // and ends the topic with a period. No request that starts a diagram begins with "add a diagram".
-        if let prefix = trimmed.range(of: #"(?i)^add (?:a )?(?:red )?summary to (?:the )?diagram(?:\s*[:,.]\s*|\s+)"#, options: .regularExpression) {
-            let label = topicLabel(String(trimmed[prefix.upperBound...]))
-            if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: true) }
-        }
-        if let prefix = trimmed.range(of: #"(?i)^(?:add(?: to| a)?(?: the)? diagram|diagram topics?)(?:\s*[:,.]\s*|\s+)"#, options: .regularExpression) {
-            let rest = String(trimmed[prefix.upperBound...])
-            if let under = rest.range(of: #"(?i)\s+under\s+"#, options: .regularExpression) {
-                let label = topicLabel(String(rest[..<under.lowerBound]))
-                let parent = topicLabel(String(rest[under.upperBound...]))
-                if !label.isEmpty { return .addDiagramTopic(label: label, parent: parent.isEmpty ? nil : parent, isSummary: false) }
-            } else {
-                let label = topicLabel(rest)
-                if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: false) }
-            }
+        if let topic = diagramTopic(trimmed) {
+            return topic
         }
         if let regex = try? NSRegularExpression(pattern: #"(?i)^(?:revise|update) diagram(?: node)?\s+(.+?)\s+to\s+(.+)$"#),
            let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
@@ -580,6 +565,56 @@ enum VisualIntent: Equatable, Sendable {
               let range = Range(match.range(at: 1), in: text) else { return nil }
         let body = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
         return body.isEmpty ? nil : body
+    }
+
+    /// A lead-in before a diagram topic. Speech recognizers rarely write the colon after it, and Whisper also
+    /// writes "add to diagram" as "add to the diagram", "add a diagram" or "diagram topics".
+    private struct DiagramLead: Sendable {
+        let pattern: String
+        let summary: Bool
+        /// The lead-in also starts ordinary requests, such as "Add a diagram of the login flow" or "Add a summary
+        /// to the diagram of the meeting", so it is a lead-in only before a comma or a colon. Any other lead-in
+        /// also takes a period or a space.
+        let ordinary: Bool
+    }
+
+    private static let diagramLeads = [
+        DiagramLead(pattern: #"add (?:red )?summary to diagram"#, summary: true, ordinary: false),
+        DiagramLead(pattern: #"add (?:a )?(?:red )?summary to (?:the )?diagram"#, summary: true, ordinary: true),
+        DiagramLead(pattern: #"(?:add to (?:the )?diagram|diagram topics?)"#, summary: false, ordinary: false),
+        DiagramLead(pattern: #"add (?:a |the )?diagram"#, summary: false, ordinary: true)
+    ]
+
+    /// The topic spoken after a diagram lead-in, or nil when the words add no topic.
+    private static func diagramTopic(_ text: String) -> VisualIntent? {
+        for lead in diagramLeads {
+            let separator = lead.ordinary ? #"(\s*[:,]\s*)"# : #"(\s*[:,.]\s*|\s+)"#
+            guard let regex = try? NSRegularExpression(pattern: "(?i)^" + lead.pattern + separator),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let whole = Range(match.range, in: text),
+                  let mark = Range(match.range(at: 1), in: text) else { continue }
+            let rest = String(text[whole.upperBound...])
+            // A colon is typed on purpose. After anything else, words that carry on a request are no topic.
+            if !text[mark].contains(":") && continuesRequest(rest) { continue }
+            if !lead.summary, let under = rest.range(of: #"(?i)\s+under\s+"#, options: .regularExpression) {
+                let label = topicLabel(String(rest[..<under.lowerBound]))
+                let parent = topicLabel(String(rest[under.upperBound...]))
+                if !label.isEmpty { return .addDiagramTopic(label: label, parent: parent.isEmpty ? nil : parent, isSummary: false) }
+            } else {
+                let label = topicLabel(rest)
+                if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: lead.summary) }
+            }
+        }
+        return nil
+    }
+
+    /// True when the words after a lead-in carry on a request instead of naming a topic: "of the login flow",
+    /// "to the email", "showing the steps", or only "please".
+    private static func continuesRequest(_ text: String) -> Bool {
+        let words = CommandPhrase.normalized(text)
+        if ["please", "thanks", "thank you", "now", "too", "also", "as well"].contains(words) { return true }
+        return words.range(of: #"^(?:to|into|onto|of|for|from|about|with|showing|that|which)(?![\w'-])"#,
+                           options: .regularExpression) != nil
     }
 
     /// A diagram topic as spoken, without the sentence punctuation a speech recognizer ends it with.

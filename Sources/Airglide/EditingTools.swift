@@ -53,16 +53,33 @@ final class EditingTools {
         Self.parseIntent(input, activeDomain: activeDomain, lastMovieAdjustment: studio.state.last) != nil
     }
 
-    /// True when the words ask for a movie export with no movie to export: none is open and the words
+    /// True when the words read as a movie export with no movie to export: none is open and the words
     /// name no movie, video or clip. Such words are no movie edit, so a misheard "export the diagram
     /// as PNG" never reaches the movie export review.
     func exportsWithoutMovie(_ input: String) -> Bool {
-        guard !studio.isOpen else { return false }
-        let exports = MovieEdit.parseSequence(input, last: studio.state.last).contains { edit in
+        guard !studio.isOpen, !Self.namesMovie(input) else { return false }
+        return Self.exports(MovieEdit.parseSequence(input, last: studio.state.last))
+    }
+
+    /// True when this editor would run the words as a movie export with no movie to export. The editor's
+    /// own saves are no movie export, even when their words read as one: "export photo as Dog" saves the
+    /// photo and "save the clock and title it Morning" saves the clock.
+    func runsExportWithoutMovie(_ input: String) -> Bool {
+        guard !studio.isOpen, !Self.namesMovie(input),
+              case .movieEdits(let edits)? = Self.parseIntent(input, activeDomain: activeDomain,
+                                                              lastMovieAdjustment: studio.state.last) else { return false }
+        return Self.exports(edits)
+    }
+
+    private static func exports(_ edits: [MovieEdit]) -> Bool {
+        edits.contains { edit in
             if case .export = edit { return true }
             return false
         }
-        return exports && input.range(of: #"(?i)\b(?:movie|video|clip)s?\b"#, options: .regularExpression) == nil
+    }
+
+    private static func namesMovie(_ input: String) -> Bool {
+        input.range(of: #"(?i)\b(?:movie|video|clip)s?\b"#, options: .regularExpression) != nil
     }
 
     func perform(_ input: String, display: Desktop) async throws -> String {
@@ -443,9 +460,10 @@ final class EditingTools {
             if lower.contains("square") && (lower.contains("document") || lower.contains("make a square") || lower.contains("new square")) {
                 return .vectorNewSquare(extractFirstPositiveNumber(from: lower))
             }
-            // Whisper often drops the article: "Draw clock", "draw analogue clock".
+            // Whisper often drops the article: "Draw clock", "draw analogue clock". Those forms count only when the
+            // clock ends the request, so "draw clock hands bigger" asks for no new clock.
             if lower.contains("draw a clock") || lower.contains("draw an analog clock") || lower.contains("draw the clock") ||
-               lower.range(of: #"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock\b"#, options: .regularExpression) != nil {
+               lower.range(of: #"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock[\s.,!?;:]*$"#, options: .regularExpression) != nil {
                 return .vectorDrawClock
             }
             if lower.contains("fine ticks") || lower.contains("add ticks") {

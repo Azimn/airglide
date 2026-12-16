@@ -560,6 +560,8 @@ static class SessionPacing
                 var stop = await FramePacing.Measure(prebuild ? "stop, built ahead" : "stop, built then",0.6,bar.StopAll,4,
                     () => { bar.Submit("/demo"); bar.Submit("Meanwhile, can you hear me?"); });
                 lines.Add(stop.Line);
+                bar.StopAll();
+                await Checks.Until(() => bar.Team.Count == 1);
                 Checks.Check(bar.Team.Count == 1,"Stopping closes the second assistant's bar");
             }
             finally

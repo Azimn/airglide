@@ -493,6 +493,48 @@ public class ContinuousVoiceTests
     });
 
     [Fact]
+    public void WhisperStockPhrasesOnNearSilenceAreDropped()
+    {
+        foreach (string heard in new[] { "you", " You. ", "Thank you.", "thanks for watching!", "Bye.", ".", "…" })
+        {
+            Assert.Null(WhisperArtefacts.Clean(heard, 0.6, 0.1));
+            Assert.Null(WhisperArtefacts.Clean(heard, 2.0, 0.1));
+        }
+        // Said clearly after a task, "thank you" stays, short or long.
+        Assert.Equal("Thank you.", WhisperArtefacts.Clean("Thank you.", 0.6, 0.9));
+        Assert.Equal("Thank you.", WhisperArtefacts.Clean("Thank you.", 2.0, 0.2));
+        Assert.Equal("You can close it", WhisperArtefacts.Clean("You can close it", 0.6, 0.1));
+        Assert.Equal("Speech under voice control.", WhisperArtefacts.Clean("Speech under voice control. Speech under voice control.", 2, 0.9));
+        Assert.Equal("Yes. No. Yes.", WhisperArtefacts.CollapseRepeats("Yes. No. Yes."));
+        Assert.Equal("Add to diagram. audio", WhisperArtefacts.CollapseRepeats("Add to diagram. Add to diagram! audio"));
+    }
+
+    [Fact]
+    public void TestLocalSpeechDropsWhisperArtefacts() => VoiceTestThread.Run(async () =>
+    {
+        string wav = AudioFixture.WriteWav(new AudioFixture.Segment[]
+        {
+            new(0.2, 0), new(0.5, 0.012f), // A faint start Whisper hears as "you"
+            new(1.0, 0), new(0.6, 0.35f),  // "Thank you." said clearly
+            new(1.0, 0), new(0.8, 0.35f),  // A sentence Whisper writes twice
+            new(1.0, 0)
+        });
+        try
+        {
+            string[] script = { "you", "Thank you.", "Speech under voice control. Speech under voice control." };
+            int calls = 0;
+            var localSpeech = new LocalSpeech((_, _, _, _, _) => Task.FromResult(script[Math.Min(calls++, script.Length - 1)]),
+                realtimeFilePlayback: false);
+            var transcripts = new List<string>();
+            await localSpeech.Start("fixture.bin", wav, new SoundMonitor(), transcripts.Add, _ => { },
+                message => Assert.Fail($"Unexpected error: {message}"), () => { });
+            Assert.Equal(3, calls);
+            Assert.Equal(new[] { "Thank you.", "Speech under voice control." }, transcripts);
+        }
+        finally { File.Delete(wav); }
+    });
+
+    [Fact]
     public void TestLocalSpeechTransientRetryAndCancellation() => VoiceTestThread.Run(async () =>
     {
         string wav = AudioFixture.WriteWav(new AudioFixture.Segment[] { new(0.1, 0), new(0.3, 0.35f), new(0.45, 0) });

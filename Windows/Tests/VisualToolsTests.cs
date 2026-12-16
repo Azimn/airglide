@@ -104,6 +104,17 @@ public sealed class VisualToolsTests : IDisposable
         foreach (string spoken in new[] { "add to diagram: Model under Speed", "Add to Diagram, Model under Speed", "add to diagram Model under Speed" })
             Assert.Equal(new VisualIntent.AddDiagramTopic("Model", "Speed", false), VisualIntent.Parse(spoken));
         Assert.Equal(new VisualIntent.AddDiagramTopic("Ship it", null, true), VisualIntent.Parse("Add summary to diagram, Ship it"));
+        // Live Whisper transcripts.
+        Assert.Equal(new VisualIntent.AddDiagramTopic("speech", "voice control", false), VisualIntent.Parse("Add to the diagram, speech under voice control."));
+        Assert.Equal(new VisualIntent.AddDiagramTopic("audio", "speech", false), VisualIntent.Parse("Add to diagram audio under speech."));
+        Assert.Equal(new VisualIntent.AddDiagramTopic("Latency", null, false), VisualIntent.Parse("diagram topics, Latency."));
+        Assert.Equal(new VisualIntent.AddDiagramTopic("Latency", null, false), VisualIntent.Parse("Add a diagram. Latency"));
+        foreach (string spoken in new[] { "add to diagram", "Add to the diagram.", "add to diagrams Model", "diagram topics" })
+            Assert.Null(VisualIntent.Parse(spoken));
+        foreach (string spoken in new[] { "Export diagram as PNG", "Export Diagram as PINGE.", "export the diagram as ping", "Export diagram to P.N.G.",
+                     "export diagram as an image", "Save diagram as picture!" })
+            Assert.Equal(new VisualIntent.ExportDiagram(DiagramExportFormat.Png), VisualIntent.Parse(spoken));
+        Assert.Equal(new VisualIntent.ExportDiagram(DiagramExportFormat.Excalidraw), VisualIntent.Parse("Export diagram."));
         foreach (string spoken in new[] { "add canvas note: Keep it", "Add canvas note, Keep it", "add canvas note Keep it" })
             Assert.Equal(new VisualIntent.AddAnnotation("Keep it", CanvasAnnotation.AnnotationKind.Note), VisualIntent.Parse(spoken));
         Assert.Equal(new VisualIntent.AddAnnotation("Pose approved", CanvasAnnotation.AnnotationKind.Transcript),

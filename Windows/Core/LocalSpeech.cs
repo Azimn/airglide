@@ -26,6 +26,11 @@ sealed class Utterance
     List<float> samples = new();
     int voiced;
     int quiet;
+    double loudest;
+
+    /// How long the last finished utterance was voiced, and its loudest level, for judging what Whisper hears in it.
+    public double LastVoicedSeconds { get; private set; }
+    public double LastLoudest { get; private set; }
 
     public bool IsSpeaking => voiced > 0;
 
@@ -34,10 +39,13 @@ sealed class Utterance
         samples = new();
         voiced = 0;
         quiet = 0;
+        loudest = 0;
     }
 
     public float[]? Flush(double rate)
     {
+        LastVoicedSeconds = rate > 0 ? voiced / rate : 0;
+        LastLoudest = loudest;
         var result = voiced > rate * MinVoicedSeconds ? samples.ToArray() : null;
         Reset();
         return result;
@@ -48,6 +56,7 @@ sealed class Utterance
         samples.AddRange(chunk);
         if (level > VoiceThreshold)
         {
+            loudest = Math.Max(loudest, level);
             voiced += chunk.Length;
             quiet = 0;
         }
@@ -61,6 +70,39 @@ sealed class Utterance
         if (quiet < rate * SilenceSeconds && samples.Count < rate * MaxSeconds) return null;
         return Flush(rate);
     }
+}
+
+/// What Whisper writes that nobody said.
+static class WhisperArtefacts
+{
+    /// On near-silence Whisper writes a stock phrase from its training subtitles.
+    static readonly HashSet<string> stockPhrases = new(StringComparer.Ordinal) { "you", "thank you", "thanks for watching", "bye" };
+    /// Levels from the same scale as the voice threshold: an utterance this loud was spoken.
+    public const double Spoken = 0.3, Faint = 0.15, ShortSeconds = 1.5;
+
+    /// The transcript to use, or null to drop it. A stock phrase alone is dropped when it is short and not loud,
+    /// or faint at any length; a real "thank you" said clearly stays. A sentence Whisper repeats is kept once.
+    public static string? Clean(string raw, double voicedSeconds, double loudest)
+    {
+        string text = CollapseRepeats(raw.Trim());
+        if (!text.Any(char.IsLetterOrDigit)) return null;
+        bool quiet = voicedSeconds < ShortSeconds ? loudest < Spoken : loudest < Faint;
+        return quiet && stockPhrases.Contains(Normalized(text)) ? null : text;
+    }
+
+    /// "Speech under voice control. Speech under voice control." becomes one sentence.
+    public static string CollapseRepeats(string text)
+    {
+        var sentences = Regex.Split(text, @"(?<=[.!?。！？])\s*", RegexOptions.CultureInvariant).Where(part => part.Trim().Length > 0).ToList();
+        if (sentences.Count < 2) return text;
+        var kept = new List<string>();
+        foreach (string sentence in sentences)
+            if (kept.Count == 0 || Normalized(kept[^1]) != Normalized(sentence) || Normalized(sentence).Length == 0) kept.Add(sentence.Trim());
+        return kept.Count == sentences.Count ? text : string.Join(" ", kept);
+    }
+
+    static string Normalized(string text) =>
+        Regex.Replace(Regex.Replace(text.ToLowerInvariant(), @"[^\p{L}\p{N}']+", " ", RegexOptions.CultureInvariant), @"\s+", " ").Trim();
 }
 
 /// The platform half of the local engine: the live microphone.
@@ -215,6 +257,7 @@ sealed partial class LocalSpeech
             double level = SoundFloor.Level(chunk);
             onLevel(level);
             if (detector.Append(chunk, rate, level) is not { } samples) return;
+            double voicedSeconds = detector.LastVoicedSeconds, loudest = detector.LastLoudest;
             string? language = SpeechLocale.WhisperLanguageCode(Locale);
             var pending = decode;
             decode = Next();
@@ -225,7 +268,7 @@ sealed partial class LocalSpeech
                 if (pending != null) await pending;
                 else await Task.Yield();
                 if (token != generation || stopped.IsCancellationRequested) return;
-                await DecodeUtterance(samples, rate, model, language, token, stopped, onText, onError);
+                await DecodeUtterance(samples, rate, voicedSeconds, loudest, model, language, token, stopped, onText, onError);
             }
         }
 
@@ -286,7 +329,7 @@ sealed partial class LocalSpeech
         }
     }
 
-    async Task DecodeUtterance(float[] samples, double rate, string model, string? language, Guid token,
+    async Task DecodeUtterance(float[] samples, double rate, double voicedSeconds, double loudest, string model, string? language, Guid token,
                                CancellationToken stopped, Action<string> onText, Action<string> onError)
     {
         while (token == generation && !stopped.IsCancellationRequested)
@@ -296,7 +339,7 @@ sealed partial class LocalSpeech
                 string raw = await transcriber(samples, rate, model, language, stopped);
                 if (token != generation || stopped.IsCancellationRequested) return;
                 errorPolicy.RecordSuccess();
-                string trimmed = raw.Trim();
+                string trimmed = WhisperArtefacts.Clean(raw, voicedSeconds, loudest) ?? "";
                 if (trimmed.Length == 0) return;
 
                 var now = VoiceClock.Now;

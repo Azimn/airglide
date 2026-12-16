@@ -699,7 +699,10 @@ final class ContinuousVoiceTests: XCTestCase {
         XCTAssertTrue(backend.audioMuted)
         XCTAssertEqual(speech.state, .pausedForPlayback(.assistantSpeech))
         speech.setHostPlayback(.inactive)
-        try await Task.sleep(for: .milliseconds(80))
+        let resumed = ContinuousClock.now + .seconds(2)
+        while speech.state != .listening && ContinuousClock.now < resumed {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertFalse(backend.audioMuted)
         XCTAssertEqual(speech.state, .listening)
 

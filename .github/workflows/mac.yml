@@ -31,14 +31,17 @@ jobs:
       - name: Run the tests
         run: swift test
       - name: Build the app
+        if: ${{ !cancelled() }}
         run: ./build.sh
       - name: Keep the app
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: Airglide-Mac
           path: dist/Airglide-Mac.zip
           if-no-files-found: error
       - name: Sweep the pointer over the running app
+        if: ${{ !cancelled() }}
         run: ./scripts/pointer-sweep.sh dist/pointer-sweep
       - name: Keep the pointer sweep record
         if: always()

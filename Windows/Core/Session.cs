@@ -478,7 +478,8 @@ sealed class Session
         Listening = true;
         ListenForSounds();
         Fold();
-        if (CommandLine.Value("--whisper") is { } model)
+        localModel = SpeechModel();
+        if (localModel is { } model)
         {
             Status = "Preparing speech";
             var run = voiceTask = new CancellationTokenSource();
@@ -487,6 +488,13 @@ sealed class Session
         }
         StartDictation();
     }
+
+    /// Picks the Whisper model for a listen, or nothing for the desktop recognizer. The app passes LocalSpeech.Model,
+    /// which falls back to the bundled model on a computer with no desktop recognizer.
+    public Func<string?> SpeechModel { get; init; } = () => CommandLine.Value("--whisper");
+
+    // The Whisper model the current listen uses, chosen when listening starts.
+    string? localModel;
 
     Task? warmUp;
 
@@ -1809,7 +1817,7 @@ sealed class Session
     void GateMicrophone(bool gated)
     {
         if (!Listening) return;
-        bool local = CommandLine.Value("--whisper") != null;
+        bool local = localModel != null;
         if (gated)
         {
             sounds.Stop();

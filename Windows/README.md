@@ -4,7 +4,7 @@ A native WPF tray assistant for x64 Windows 10 (2004 or later) and Windows 11. B
 
 ## Start
 
-Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigned portable release includes .NET 8 and NAudio. It does not include the Whisper speech runtime or model: to add them, run `.\Get-Media.ps1 -Whisper` in the extracted folder, which downloads whisper.cpp 1.7.6 and the English base model, checks their SHA-256 hashes and puts them in the `runtime` folder beside Airglide.exe. First launch extracts native .NET components and can take a few seconds. If Whisper reports missing MSVC libraries, install Microsoft's x64 Visual C++ runtime. [Microsoft runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe)
+Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigned portable release includes .NET 8, NAudio, and the whisper.cpp 1.7.6 runtime with the English base model in the `runtime` folder. Voice uses the Windows speech recognizer when one is installed and the bundled Whisper model otherwise; start Airglide with `--whisper runtime\ggml-base.en.bin` to always use Whisper. Windows SmartScreen warns about the unsigned app the first time: choose **More info**, then **Run anyway**. Smart App Control, when it is on, blocks unsigned apps without an override. If Whisper reports missing MSVC libraries, install Microsoft's x64 Visual C++ runtime. [Microsoft runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe)
 
 - Airglide starts as two floating strokes at the top center of the screen. Click the mark or press **Enter** or **Space** when focused to open the composer. **Esc** folds it away and keeps your draft. **Enter** sends a typed request and folds the composer back into the mark. Click again to start another task.
 - **Ctrl+Alt+G** hides the visible assistant and clears the session or reopens the composer on the pointer's display. Double-click the tray icon to toggle. Right-click it for profiles, settings, preview and quit.
@@ -33,11 +33,11 @@ Use Windows **Extend** mode. Try “open that on the other screen”, “on my s
 With a terminal in the extracted folder, quit Airglide from the tray before changing launch options. The optional FFmpeg download installs a checksum-verified Gyan Windows build locally under runtime. You can also use ffmpeg, ffprobe and ffplay from PATH.
 
 ```powershell
-.\Get-Media.ps1 -Movie
+powershell -ExecutionPolicy Bypass -File .\Get-Media.ps1 -Movie
 .\Airglide.exe --movie "C:\Media\clip.mp4"
 ```
 
-“Open the editor” selects a file if you omit the movie path. Try “move the playhead to four seconds”, “cut there”, “zoom in a little”, “go ten more”, “set saturation to 150”, “set exposure to one”, “actually go back”, “turn the volume up by two”, “export this as Solar Flare”, “play it”. Cut trims the beginning. Undo reverses the last edit. The preview is a processed still at the playhead. Play opens the latest export or renders a preview. MP4s go in Downloads and repeated names get numeric suffixes.
+“Open the editor” selects a file if you omit the movie path. Try “move the playhead to four seconds”, “cut there”, “zoom in a little”, “go ten more”, “set saturation to 150”, “set exposure to one”, “actually go back”, “turn the volume up by two”, “export this as Solar Flare”, “play it”. Cut trims the beginning. Undo reverses the last edit. The preview is a processed still at the playhead. Play opens the latest export or renders a preview. MP4s go in the Airglide folder in your user profile and repeated names get numeric suffixes.
 
 Replay a mono 16 kHz 16-bit PCM WAV through the same pause detector and Whisper decoder. Press **Ctrl+D** after launching. Omit the file option for the default microphone. Use `--whisper "C:\Models\ggml-base.en.bin"` to override the model. Use `--demo` for preview, `--animate` to force animation when Windows reduces motion, and `--recordable` to include the bar and settings in screen recordings and screen captures.
 

@@ -244,7 +244,9 @@ sealed partial class AccessSetup : Window
                 actions.Add(reveal);
             }
             Elevate();
-            if (kind == PermissionKind.Shortcut)
+            // A microphone Windows allows but that could not be opened is tried again, not sent to Settings.
+            if (kind == PermissionKind.Shortcut || (kind == PermissionKind.Microphone && coordinator.Snapshot.InputDevice &&
+                status.Grant == PermissionGrant.NeedsSettings))
                 actions.Add(Push("Try Again",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
             else if (kind == PermissionKind.SpeechRecognition)
             {

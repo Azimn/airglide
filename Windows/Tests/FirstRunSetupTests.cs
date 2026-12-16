@@ -179,6 +179,21 @@ public partial class FirstRunSetupTests
     }
 
     [Fact]
+    public async Task SetupAllOpensAnAllowedMicrophoneOnce()
+    {
+        // Windows reports an allowed microphone as granted before anything has opened it.
+        var client = new FakePermissionClient { Microphone = PermissionGrant.Granted, GrantMicOnRequest = true, GrantSpeechOnRequest = true,
+            GrantAccessibilityOnRequest = true, GrantScreenOnRequest = true };
+        var coordinator = new PermissionsCoordinator(client, MakeDefaults(), TimeSpan.FromMilliseconds(5));
+        coordinator.SetupAll = true;
+        await coordinator.RunSetupAll();
+        Assert.Equal("mic", client.RequestOrder[0]);
+        coordinator.SetupAll = true;
+        await coordinator.RunSetupAll();
+        Assert.Single(client.RequestOrder, step => step == "mic");
+    }
+
+    [Fact]
     public async Task TestPermissionsSetupAllRequestsScreenLastAndSupportsCancellation()
     {
         var client = new FakePermissionClient

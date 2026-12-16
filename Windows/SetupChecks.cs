@@ -64,6 +64,29 @@ static class SetupChecks
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
+    /// Keeps a picture of a window with the check report, on runs that allow Airglide in captures.
+    static void Snap(Window window,string name)
+    {
+        if (!Environment.GetCommandLineArgs().Contains("--recordable") || window.Content is not FrameworkElement view) return;
+        window.UpdateLayout();
+        int width = (int)Math.Ceiling(view.ActualWidth), height = (int)Math.Ceiling(view.ActualHeight);
+        if (width <= 0 || height <= 0) return;
+        var visual = new DrawingVisual();
+        using (var context = visual.RenderOpen())
+        {
+            context.DrawRectangle(Brushes.White,null,new Rect(0,0,width,height));
+            context.DrawRectangle(new VisualBrush(view),null,new Rect(0,0,width,height));
+        }
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        string folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
+        Directory.CreateDirectory(folder);
+        using var file = File.Create(Path.Combine(folder,name+".png"));
+        encoder.Save(file);
+    }
+
     static async Task<bool> Until(Func<bool> condition,int milliseconds = 4000)
     {
         var clock = Stopwatch.StartNew();
@@ -199,6 +222,7 @@ static class SetupChecks
             Checks.Check(Says(window,"Available now: Typed prompts.") && coordinator.Snapshot.CanTypeCommands,
                 "Typed prompts are available before anything is granted");
             var automatic = All<CheckBox>(window).Single();
+            Snap(window,"setup-first-run");
             Checks.Check(automatic.IsChecked == false && !AccessSetup.Automatic(defaults),"Automatic desktop approval starts off");
 
             // One item at a time, with a refusal that says how to recover.
@@ -214,6 +238,7 @@ static class SetupChecks
             await Task.Delay(50);
             Checks.Check(Named(window,"Reveal App") != null && Named(window,"Run Airglide as administrator for Desktop Control") != null,
                 "Refused desktop control offers Reveal App and Run as Administrator");
+            Snap(window,"setup-refused");
             Click(window,"Run Airglide as administrator for Desktop Control");
             Checks.Check(client.Calls.Last() == "elevate","Run as Administrator asks the client to relaunch elevated");
 
@@ -224,6 +249,7 @@ static class SetupChecks
             await Task.Delay(120);
             Checks.Check(coordinator.SetupAll && coordinator.WaitingForSettings && Named(window,"Stop setup") != null &&
                 Named(window,"Next") != null && !client.Calls.Contains("screen"),"Set up all waits at desktop control with Stop and Next");
+            Snap(window,"setup-guided");
             client.Grants = true;
             client.Control = true;
             Checks.Check(await Until(() => !coordinator.SetupAll),"Set up all continues once desktop control answers");
@@ -237,6 +263,7 @@ static class SetupChecks
             Click(window,"Refresh");
             Checks.Check(coordinator.Snapshot.AllGranted && Says(window,"All permissions enabled.") &&
                 Named(window,"Set up all") == null && Named(window,"Skip for now") == null,"Refresh picks up grants made outside Airglide");
+            Snap(window,"setup-ready");
             automatic = All<CheckBox>(window).Single();
             Checks.Check(automatic.IsChecked == false && !AccessSetup.Automatic(defaults),
                 "Granting every Windows gate leaves automatic approval off");
@@ -304,6 +331,7 @@ static class SetupChecks
             await Task.Delay(150);
             Checks.Check(Settings.NeedsModelSetup(prefs) && Says(window,"Set up your first model") && Named(window,"Skip for now") != null &&
                 Named(window,"Delete model") == null,"A fresh install opens on first model setup with a way to skip");
+            Snap(window,"model-fresh");
             Checks.Check(Says(window,"Enter an API key to discover models or run commands."),"The key field says what a key is for");
 
             // Typing a key is enough: discovery starts by itself and fills in the model.
@@ -323,6 +351,7 @@ static class SetupChecks
             Click(window,"Test request");
             Checks.Check(await Until(() => window.Model.Probe is ProbeRunState.Succeeded) && Says(window,"(42 ms) · Verified probe"),
                 "The test request reports a verified answer and its latency");
+            Snap(window,"model-discovered");
             Checks.Check(keys.Count == 2 && keys.All(key => key == secret),"Discovery and the test request use the typed key");
 
             Click(window,"Save and Use");
@@ -346,6 +375,7 @@ static class SetupChecks
             Checks.Check(Says(edit,"Edit model") && Says(edit,"blank keeps saved key") && Says(edit,"Using saved Credential Manager key.") &&
                 Says(edit,"Saved metadata: Verified probe") && Named(edit,"Skip for now") == null && Named(edit,"Delete model") != null,
                 "An existing profile opens for editing without asking for its key or model again");
+            Snap(edit,"model-edit");
             Checks.Check(All<CheckBox>(edit).Any(box => box.Content as string == "Remove saved key" && Shown(box)),
                 "A saved key can be removed");
 
@@ -358,6 +388,7 @@ static class SetupChecks
             var header = All<TextBox>(edit).Single(box => AutomationProperties.GetName(box) == "Authentication header");
             Checks.Check(edit.Model.Draft.Kind == Profile.Custom && Shown(header) && Says(edit,"Local endpoint — API key optional."),
                 "Custom JSON keeps manual entry with its adapter fields and no key");
+            Snap(edit,"model-custom");
             kind.SelectedItem = Profile.Chat;
             Checks.Check(!Shown(header),"The adapter fields leave with the custom provider");
             Click(edit,"Save and Use");

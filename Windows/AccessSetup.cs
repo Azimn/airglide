@@ -101,6 +101,17 @@ sealed partial class AccessSetup : Window
         return new Border { Background = Ink(color), CornerRadius = new(8), Padding = new(10), Margin = new(0,8,0,0), Child = dock };
     }
 
+    // While the speech files install, the button shows it and cannot start a second download.
+    async Task Install(PermissionKind kind)
+    {
+        var request = coordinator.Request(kind);
+        drawn = null;
+        Render();
+        await request;
+        drawn = null;
+        Render();
+    }
+
     static Separator Divider() => new() { Margin = new(0,14,0,6), Background = Ink("#E3E8EE") };
 
     void Render()
@@ -250,7 +261,9 @@ sealed partial class AccessSetup : Window
                 actions.Add(Push("Try Again",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
             else if (kind == PermissionKind.SpeechRecognition)
             {
-                actions.Add(Push("Install",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
+                var install = Push(LivePermissionClient.Installing ? "Installing…" : "Install",() => _ = Install(kind),$"Enable {kind.Title}");
+                install.IsEnabled = !LivePermissionClient.Installing;
+                actions.Add(install);
                 actions.Add(Push("Open Folder",() => coordinator.OpenSettings(kind),$"Open the runtime folder for {kind.Title}"));
             }
             // No page of Settings lifts a refusal of desktop control. Its fixes are the two buttons above.

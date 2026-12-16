@@ -222,6 +222,8 @@ static class SetupChecks
             client.InstallTimeout = TimeSpan.FromMilliseconds(150);
             bool files = LivePermissionClient.HasTranscriber() && LivePermissionClient.HasSpeechModel();
             var request = client.RequestRecognition();
+            Checks.Check(files || (ReferenceEquals(request,client.RequestRecognition()) && LivePermissionClient.Installing),
+                "A second request joins the speech install already running instead of starting another");
             Checks.Check(await Task.WhenAny(request,Task.Delay(5000)) == request,"A stalled speech install does not hold setup up");
             var after = client.Snapshot(false,false);
             Checks.Check(defaults.Bool(PermissionsCoordinator.RequestedSpeechKey) && (files ? after.SpeechRecognition.IsGranted :

@@ -142,10 +142,25 @@ sealed partial class LivePermissionClient : PermissionClient
         File.Exists(Program.Option("--whisper") ?? Path.Combine(RuntimeFolder,"ggml-base.en.bin"));
 
     /// Installs the Whisper files with the script that ships beside Airglide, or shows where they go.
-    public async Task RequestRecognition()
+    // One installer for the whole app: a second request waits for the run already going instead of starting another.
+    static Task? installing;
+    static readonly object installGate = new();
+    /// Whether the speech files are being installed right now.
+    public static bool Installing { get { lock (installGate) return installing is { IsCompleted: false }; } }
+
+    public Task RequestRecognition()
     {
         defaults.Set(true,PermissionsCoordinator.RequestedSpeechKey);
-        if (HasTranscriber() && HasSpeechModel()) return;
+        if (HasTranscriber() && HasSpeechModel()) return Task.CompletedTask;
+        lock (installGate)
+        {
+            if (installing is { IsCompleted: false } running) return running;
+            return installing = Install();
+        }
+    }
+
+    async Task Install()
+    {
         using var limit = new CancellationTokenSource(InstallTimeout);
         try
         {

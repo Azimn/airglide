@@ -48,7 +48,7 @@ file sealed class ScriptedMovieEngine : IMovieEngine
 public class EditingToolsTests : IDisposable
 {
     readonly string tempDir = Path.Combine(Path.GetTempPath(), "airglide-editing-" + Guid.NewGuid().ToString("N"));
-    static readonly CGRect display = new(0, 0, 1920, 1080);
+    static readonly DesktopDisplay display = new(1, new CGRect(0, 0, 1920, 1080));
 
     public EditingToolsTests() => Directory.CreateDirectory(tempDir);
 

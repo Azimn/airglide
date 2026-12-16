@@ -42,7 +42,7 @@ static class EditingHostsChecks
     {
         string folder = Path.Combine(Path.GetTempPath(), "airglide-hosts-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        var display = new CGRect(0, 0, 1920, 1080);
+        var display = SystemDisplays.Host();
         try
         {
             // A dim photo saved as JPEG, which only Windows imaging reads.

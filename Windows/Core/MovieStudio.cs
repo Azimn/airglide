@@ -160,8 +160,8 @@ sealed class MoviePlayer
 interface IMovieDesk
 {
     bool IsVisible { get; }
-    /// Shows the window on the display with this frame in pixels, or on the primary display.
-    void Present(CGRect? display);
+    /// Shows the window on this display, or on the primary display when it is the default one.
+    void Present(DesktopDisplay display);
     void Front();
     void Close();
     /// Where the control or playhead that shows this edit is on screen, in pixels.
@@ -254,7 +254,7 @@ sealed class Studio : IDisposable
         return canceledTitle;
     }
 
-    public async Task<string> Open(string url, CGRect? display, bool headless = false, CancellationToken token = default)
+    public async Task<string> Open(string url, DesktopDisplay display, bool headless = false, CancellationToken token = default)
     {
         if (!Readable(url)) throw new UserIssue($"Could not read clip at {Path.GetFileName(url)}.");
         url = Path.GetFullPath(url);
@@ -294,7 +294,7 @@ sealed class Studio : IDisposable
         return $"Opened {Title}";
     }
 
-    public async Task<string> Perform(Edit edit, CGRect? display, Action<Step>? point = null, CancellationToken token = default)
+    public async Task<string> Perform(Edit edit, DesktopDisplay display, Action<Step>? point = null, CancellationToken token = default)
     {
         if (edit == Edit.Open)
         {
@@ -353,7 +353,7 @@ sealed class Studio : IDisposable
         Preview = image;
         Exported = null;
         Publish();
-        if (point != null && display is CGRect screen && desk?.IsVisible == true && desk.Locate(edit) is CGPoint location &&
+        if (point != null && display.Frame is { Width: > 0, Height: > 0 } screen && desk?.IsVisible == true && desk.Locate(edit) is CGPoint location &&
             screen.Contains(location) && screen.Width > 0 && screen.Height > 0)
             point(new Step("point", X: (location.X - screen.MinX) / screen.Width, Y: (location.Y - screen.MinY) / screen.Height));
         return message;
@@ -362,7 +362,7 @@ sealed class Studio : IDisposable
     /// One edit from the bar. The editor opens itself when it has to, and edits never overlap.
     public async Task<string> Run(Edit edit, CancellationToken cancel)
     {
-        if (edit == Edit.CancelExport) return await Perform(edit, null, null, cancel);
+        if (edit == Edit.CancelExport) return await Perform(edit, default, null, cancel);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancel);
         var token = linked.Token;
         await lane.WaitAsync(token);
@@ -370,10 +370,10 @@ sealed class Studio : IDisposable
         {
             if (!IsOpen && edit != Edit.Open)
             {
-                if (source != null && desk != null) desk.Present(null);
-                else await Open((CGRect?)null, token);
+                if (source != null && desk != null) desk.Present(default);
+                else await Open(default(DesktopDisplay), token);
             }
-            return await Perform(edit, null, null, token);
+            return await Perform(edit, default, null, token);
         }
         finally { lane.Release(); }
     }
@@ -424,7 +424,7 @@ sealed class Studio : IDisposable
         return i >= 0 && i + 1 < arguments.Length ? arguments[i + 1] : null;
     }
 
-    async Task<string> Open(CGRect? display, CancellationToken token)
+    async Task<string> Open(DesktopDisplay display, CancellationToken token)
     {
         string? url = Option("--movie");
         if (url == null)

@@ -55,10 +55,10 @@ sealed class MovieDesk : IMovieDesk
 
     public bool IsVisible => window?.IsVisible == true;
 
-    public void Present(CGRect? display)
+    public void Present(DesktopDisplay display)
     {
         if (window == null) Build();
-        var screen = display ?? Area(Forms.Screen.PrimaryScreen!.WorkingArea);
+        var screen = display.Frame is { Width: > 0, Height: > 0 } frame ? frame : Area(Forms.Screen.PrimaryScreen!.WorkingArea);
         new WindowInteropHelper(window!).EnsureHandle();
         double scale = VisualTreeHelper.GetDpi(window!).DpiScaleX;
         double wide = screen.Width / scale, tall = screen.Height / scale;
@@ -431,8 +431,7 @@ static class StudioChecks
                 "-c:a", "aac", "-shortest", clipPath }), "generating the test clip");
         else StandInMovieEngine.WriteClip(clipPath, length);
 
-        var screen = Forms.Screen.PrimaryScreen!.Bounds;
-        var display = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
+        var display = SystemDisplays.Host();
         IMovieEngine? engine = real ? null : new StandInMovieEngine();
         var tools = new EditingTools(folder, movieEngine: engine);
         var studio = tools.Studio;

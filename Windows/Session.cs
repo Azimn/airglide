@@ -386,18 +386,23 @@ static class SessionDesktopChecks
                     $"Opening Notepad with a text-only model is local and reuses the same app ({round + 1}: {session.Reply?.Text ?? session.Status})");
                 first = state.Front;
             }
-            // A window restored a moment ago may still be settling into place.
-            await Task.Delay(800);
-            session.Submit("Click File in Notepad");
-            await Done(session);
-            if (session.Pending == null)
+            // A window restored a moment ago may still be settling into place. A press refused because
+            // the control moved is asked for again once, the way a person would.
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                Checks.Skip("No single File control was found to press: " + session.Status);
-                return;
+                await Task.Delay(800);
+                session.Submit("Click File in Notepad");
+                await Done(session);
+                if (session.Pending == null)
+                {
+                    Checks.Skip("No single File control was found to press: " + session.Status);
+                    return;
+                }
+                Checks.Check(session.Pending.Message.Contains("File"),"Pressing a named control asks first and names it");
+                session.Approve();
+                await Done(session);
+                if (session.Reply?.Text.StartsWith("Pressed File") == true || !session.Status.Contains("changed")) break;
             }
-            Checks.Check(session.Pending.Message.Contains("File"),"Pressing a named control asks first and names it");
-            session.Approve();
-            await Done(session);
             Checks.Check(session.Reply?.Text.StartsWith("Pressed File") == true,
                 "An allowed press uses the control once ("+(session.Reply?.Text ?? session.Status)+")");
         }

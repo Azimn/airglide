@@ -872,8 +872,22 @@ partial class CoachingOverlayView
         return Desktop.MatchControl(controls, name);
     }
 
+    // Timers and animations run between the steps of a check. A failure inside one of them
+    // is reported with the check instead of ending the whole run without a word.
+    static async Task Watched(Func<Task> check)
+    {
+        Exception? callback = null, failure = null;
+        DispatcherUnhandledExceptionEventHandler seen = (_, e) => { callback ??= e.Exception; e.Handled = true; };
+        Application.Current.DispatcherUnhandledException += seen;
+        try { await check(); }
+        catch (Exception e) { failure = e; }
+        finally { Application.Current.DispatcherUnhandledException -= seen; }
+        if (callback != null) throw new Exception($"An overlay callback failed: {callback}" + (failure == null ? "" : $" after: {failure.Message}"));
+        if (failure != null) throw new Exception(failure.Message, failure);
+    }
+
     [Check]
-    static async Task AnchorFollowsAMovedFixtureWindow()
+    static Task AnchorFollowsAMovedFixtureWindow() => Watched(async () =>
     {
         var button = Btn("Quick Selection", () => { });
         var fixture = new Window { Content = Row(button, Btn("Lasso", () => { })), Width = 420, Height = 190, Left = 90, Top = 110,
@@ -938,10 +952,10 @@ partial class CoachingOverlayView
             view?.Dispose();
             fixture.Close();
         }
-    }
+    });
 
     [Check]
-    static async Task OverlayPassesClicksThrough()
+    static Task OverlayPassesClicksThrough() => Watched(async () =>
     {
         int clicks = 0;
         var button = new Button { Content = "Underneath" };
@@ -998,10 +1012,10 @@ partial class CoachingOverlayView
             SetCursorPos(cursor.X, cursor.Y);
             fixture.Close();
         }
-    }
+    });
 
     [Check]
-    static async Task IndependentOverlaysAndLiveChecklist()
+    static Task IndependentOverlaysAndLiveChecklist() => Watched(async () =>
     {
         var display = Forms.Screen.PrimaryScreen!.Bounds;
         double scale = OverlayWindow.Scale;
@@ -1069,6 +1083,6 @@ partial class CoachingOverlayView
             "The largest Mandarin note fits a 640 by 400 display with its English row name intact");
         Checks.Check(store.ApplyLocalEdit("清屏就可以了") is AnnotationStore.EditResult.ClearedAll && view.WindowCount == 0 && small.WindowCount == 0,
             "Clearing the screen in Mandarin removes every coaching window");
-    }
+    });
 }
 #endif

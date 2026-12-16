@@ -41,6 +41,7 @@ class Program
                 bar.Open(expand:false);
                 if (preview) bar.Submit("/demo");
             }
+            bar.StartWatchers();
             return app.Run();
         }
         catch (Exception e) { MessageBox.Show(e.Message,"Airglide"); return 1; }
@@ -391,6 +392,36 @@ sealed partial class Bar : Window, IDisposable
     }
 
     Window? voicePage;
+    EmergencyEscape? escape;
+    NetworkStatus? network;
+    ConnectivityWatcher? connectivity;
+    string offline = "";
+
+    /// Starts what only the running app watches: double Escape for an emergency stop and the network.
+    public void StartWatchers()
+    {
+        escape = new EmergencyEscape(new EscapeKeyMonitor());
+        escape.Triggered += () => Dispatcher.BeginInvoke(ResetSession);
+        escape.Start();
+        network = new NetworkStatus();
+        connectivity = new ConnectivityWatcher(new ConnectionMonitor(),network,() => EscapeKeyMonitor.Now,
+            () => session.Settings is { } model && model.Endpoint.Length > 0 ? model.Url : null);
+        connectivity.Changed += feedback => Dispatcher.BeginInvoke(() =>
+        {
+            if (feedback.State is ConnectionState.Offline)
+            {
+                offline = feedback.PrimaryLabel;
+                if (!session.Running) session.Status = offline;
+            }
+            else if (offline.Length > 0)
+            {
+                if (session.Status == offline) session.Status = "";
+                offline = "";
+            }
+        });
+        network.Start();
+        connectivity.Start();
+    }
 
     // Voice output has its own page: the voice, the key and when replies are read aloud.
     void ConfigureVoice()
@@ -604,6 +635,9 @@ sealed partial class Bar : Window, IDisposable
         if (registered) UnregisterHotKey(handle,1);
         tray?.Dispose();
         coaching?.Dispose();
+        escape?.Dispose();
+        connectivity?.Dispose();
+        network?.Dispose();
         studio.Dispose();
     }
     CoachingOverlayView? coaching;

@@ -135,6 +135,9 @@ readonly record struct CGRect(double X, double Y, double Width, double Height)
     }
 
     public CGRect OffsetBy(double dx, double dy) => IsNull ? this : new(X + dx, Y + dy, Width, Height);
+
+    // The generated text would print Standardized, which is a rectangle that prints itself, without end.
+    public override string ToString() => FormattableString.Invariant($"({X}, {Y}, {Width}, {Height})");
 }
 
 /// A small persistent key-value store, the counterpart of UserDefaults on the Mac.

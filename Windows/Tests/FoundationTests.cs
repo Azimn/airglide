@@ -121,6 +121,14 @@ public class FoundationTests
     }
 
     [Fact]
+    public void RectanglesPrintWithoutRecursing()
+    {
+        Assert.Equal("(1, 2.5, 3, 4)", new CGRect(1, 2.5, 3, 4).ToString());
+        Assert.Contains("(1, 2.5, 3, 4)", $"{new CGRect(1, 2.5, 3, 4)}");
+        Assert.False(string.IsNullOrEmpty(CGRect.Null.ToString()));
+    }
+
+    [Fact]
     public void RectanglesEncodeOnlyTheirFourNumbers()
     {
         var r = new CGRect(-200, 10.5, 300, 40);

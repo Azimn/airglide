@@ -86,7 +86,7 @@ public class StyledRepliesCoachingTests
         Assert.Null(store.ApplyLocalEdit("open the layers panel"));
         Assert.Equal(0xFFFFFFu, store.Annotations[0].Style.Fill);
 
-        // Exact SD-10 follow-up trigger
+        // The exact follow-up wording that restyles an annotation
         var edit = store.ApplyLocalEdit("change the background of the text to green");
         var restyled = Assert.IsType<AnnotationStore.EditResult.Restyled>(edit);
         var updated = restyled.Annotation;

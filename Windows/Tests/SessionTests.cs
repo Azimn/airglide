@@ -423,23 +423,76 @@ public class SessionTests
         first.Previous.Add("Earlier turn");
         Assert.True(first.Running);
         Assert.Equal(Tools.Progress("calculate"), first.Progress);
+        // A hearing check while busy is answered at once, without another assistant.
         session.Submit("Can you hear me?");
+        Assert.Single(session.Workers);
+        Assert.Equal("I can read your message", session.Status);
+        // A plain request waits its turn on the busy assistant.
+        session.Submit("calculate 2+2");
+        Assert.Single(session.Workers);
+        Assert.Equal("Next: calculate 2+2", session.Status);
+        session.Submit("calculate 3+3");
+        session.Submit("calculate 4+4");
+        Assert.Equal("Next: calculate 2+2 · 3 waiting", session.Status);
+        session.Submit("calculate 5+5");
+        Assert.Equal(WorkerCoordinator.QueueFull, session.Status);
+        Assert.Equal(3, first.Waiting.Count);
+        // An explicit parallel cue still starts another one.
+        session.Submit("While you are doing that, hear me", true);
         Assert.Equal(2, session.Workers.Count);
         Assert.Equal(2, layouts);
-        Assert.NotSame(first, session.Current);
-        Assert.Equal("I can read your message", session.Reply?.Text);
-        Assert.Contains("Earlier turn", session.Current.Previous);
-        session.Submit("While you are doing that, hear me", true);
-        Assert.Equal(3, session.Workers.Count);
         Assert.DoesNotContain("Earlier turn", session.Current.Previous);
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        session.Submit("In parallel, can you hear me");
+        session.Submit("In parallel, can you hear me");
+        Assert.Equal(3, session.Workers.Count);
+        session.Select(session.Workers[1]);
         desktop.Gate.SetResult(new("5"));
         await first.Finished();
+        // The finished task starts the next one on the same assistant, until none is waiting.
+        Assert.Equal(WorkerStatus.Completed, first.History[0].Status);
+        Assert.Equal(new[] { "direct calculate 1+1", "direct calculate 2+2", "direct calculate 3+3", "direct calculate 4+4" },
+            desktop.Calls);
         Assert.Equal("5", first.Result?.Text);
+        Assert.Empty(first.Waiting);
         session.Stop();
         Assert.Empty(session.Workers);
         Assert.Single(session.Assistants);
         Assert.Null(session.Reply);
+    });
+
+    [Fact]
+    public void AtThreeAssistantsAFinishedOneIsReusedOrTheRequestIsRefused() => MainActor.Run(() =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate 1+1");
+        session.Submit("in parallel, calculate 2+2");
+        session.Submit("in parallel, can you hear me");
+        Assert.Equal(3, session.Workers.Count);
+        var idle = session.Workers[2];
+        session.Submit("in parallel, calculate 3+3");
+        Assert.Equal(3, session.Workers.Count);
+        Assert.Same(idle, session.Current);
+        Assert.True(idle.Running);
+        session.Submit("in parallel, calculate 4+4");
+        Assert.Equal(WorkerCoordinator.AtCapacity, session.Status);
+        Assert.Equal(3, session.Workers.Count);
+        session.Stop();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void TheTaskListReusesOneAssistant() => MainActor.Run(() =>
+    {
+        var (session, _, _) = Sessions.Make();
+        session.Submit("Can you hear me?");
+        session.Submit("list the current tasks");
+        var report = session.Current;
+        session.Submit("list the current tasks");
+        Assert.Same(report, session.Current);
+        Assert.Equal(2, session.Workers.Count);
+        return Task.CompletedTask;
     });
 
     [Fact]

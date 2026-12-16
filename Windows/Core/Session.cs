@@ -712,7 +712,13 @@ sealed class Session
                 RunRequest("In parallel, task history", false, history: snapshot);
                 return true;
             }
-            var report = team.SpawnWorker(select: false);
+            var report = Workers.FirstOrDefault(worker => worker.IsTaskList && !worker.Running);
+            if (report == null)
+            {
+                if (Workers.Count >= WorkerCoordinator.MaxAssistants) { Status = WorkerCoordinator.AtCapacity; return true; }
+                report = team.SpawnWorker(select: false);
+                report.IsTaskList = true;
+            }
             report.Title = "Tasks";
             report.LocalOnlyReply = true;
             report.Result = new Reply(snapshot.FormattedReport(query == TaskListQuery.FullHistory));
@@ -783,8 +789,9 @@ sealed class Session
     }
 
     /// Stops one task at its next safe boundary and leaves the others alone.
-    public void CancelTask(Worker worker)
+    public void CancelTask(Worker worker, bool clearWaiting = true)
     {
+        if (clearWaiting) worker.Waiting.Clear();
         if (PendingWorker == worker) ResolveApproval(false);
         if (Selected == worker) SilenceReply();
         Annotations.DismissWorker(worker.Id);
@@ -795,14 +802,15 @@ sealed class Session
 
     static readonly Regex correction = new(@"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*");
 
-    void RunRequest(string input, bool spoken, Rule? sourceRule = null, TaskOverviewSnapshot? history = null)
+    void RunRequest(string input, bool spoken, Rule? sourceRule = null, TaskOverviewSnapshot? history = null,
+        Worker? waiting = null)
     {
         var request = new Assignment(input);
         string goal = request.Prompt;
         if (!request.Parallel && Selected is { Running: true } interrupted && correction.Match(goal) is { Success: true } prefix)
         {
             string previousGoal = interrupted.Title;
-            CancelTask(interrupted);
+            CancelTask(interrupted, clearWaiting: false);
             interrupted.Previous.Add("Interrupted request: " + Prefix(previousGoal));
             goal = goal[prefix.Length..];
         }
@@ -900,8 +908,39 @@ sealed class Session
             return;
         }
 
+        // A request without a parallel cue waits for the busy assistant instead of starting another one.
+        if (waiting == null && !request.Parallel && Selected is { Running: true } busy)
+        {
+            if (hearingCheck && !secondary)
+            {
+                string answer = spoken ? "Yes, I can hear you" : "I can read your message";
+                Status = answer;
+                if (spoken) narration.SpeakReply(answer);
+                return;
+            }
+            if (busy.Waiting.Count >= WorkerCoordinator.MaxWaiting)
+            {
+                Status = WorkerCoordinator.QueueFull;
+                return;
+            }
+            busy.Waiting.Add(new WaitingRequest(input, spoken, sourceRule));
+            ShowWaiting(busy);
+            return;
+        }
         Worker worker;
-        if (!request.Parallel && Selected is { Running: false } idle) worker = idle;
+        if (waiting != null) worker = waiting;
+        else if (!request.Parallel && Selected is { Running: false } idle) worker = idle;
+        else if (Workers.Count >= WorkerCoordinator.MaxAssistants)
+        {
+            // At the cap a finished extra assistant takes the request, or it is refused.
+            if (Workers.Skip(1).LastOrDefault(other => !other.Running && PendingWorker != other) is not { } free)
+            {
+                Status = WorkerCoordinator.AtCapacity;
+                return;
+            }
+            worker = free;
+            free.IsTaskList = false;
+        }
         else
         {
             worker = team.SpawnWorker(request.Parallel ? null : Selected, select: false);
@@ -972,8 +1011,28 @@ sealed class Session
                 }
                 Publish();
             }
+            StartWaiting(worker);
         });
         begin.SetResult();
+    }
+
+    // The next request waiting on an assistant starts when its task ends.
+    void StartWaiting(Worker worker)
+    {
+        if (worker.Running || worker.Waiting.Count == 0 || !Workers.Contains(worker)) return;
+        var next = worker.Waiting[0];
+        worker.Waiting.RemoveAt(0);
+        RunRequest(next.Input, next.Spoken, next.SourceRule, waiting: worker);
+        if (worker.Waiting.Count > 0) ShowWaiting(worker);
+    }
+
+    void ShowWaiting(Worker worker)
+    {
+        var first = worker.Waiting[0].Input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string words = string.Join(' ', first.Take(5)) + (first.Length > 5 ? "…" : "");
+        string note = "Next: " + words + (worker.Waiting.Count > 1 ? $" · {worker.Waiting.Count} waiting" : "");
+        if (Selected == worker) Status = note;
+        Publish();
     }
 
     static Step Done(Result result) => new("done", result.Message, Style: result.Style);

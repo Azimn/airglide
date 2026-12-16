@@ -204,10 +204,21 @@ abstract record WorkerRouteDecision
     public sealed record QueryTasks(TaskListQuery Query, bool KeepRunning) : WorkerRouteDecision;
     public sealed record CorrectWorker(Worker Worker, WorkerCorrection Correction) : WorkerRouteDecision;
     public sealed record RunOnWorker(Worker Worker, string Prompt, bool Spawned) : WorkerRouteDecision;
+    /// The selected assistant is busy: the request waits its turn there.
+    public sealed record Wait(Worker Worker, string Prompt) : WorkerRouteDecision;
+    /// The request was not taken, with the reason to show.
+    public sealed record Refuse(string Reason) : WorkerRouteDecision;
 }
 
 sealed class WorkerCoordinator
 {
+    /// At most this many assistants at once: the first and two more.
+    public const int MaxAssistants = 3;
+    /// At most this many requests wait for one busy assistant.
+    public const int MaxWaiting = 3;
+    public const string AtCapacity = "Three assistants are already working. Wait for one to finish or stop one.";
+    public const string QueueFull = "Already 3 requests waiting. Wait or say stop.";
+
     readonly List<Worker> workers = new();
     readonly List<WorkerHistoryEntry> archive = new();
     FocusMode focusMode = FocusMode.Automatic;
@@ -293,9 +304,23 @@ sealed class WorkerCoordinator
                 return new WorkerRouteDecision.CorrectWorker(active, correction);
         }
 
-        if (!assignment.Parallel && Selected is { } selected && !selected.Running && !selected.Status.IsActive())
-            return new WorkerRouteDecision.RunOnWorker(selected, assignment.Prompt, false);
+        if (!assignment.Parallel && Selected is { } selected)
+        {
+            if (!selected.Running && !selected.Status.IsActive())
+                return new WorkerRouteDecision.RunOnWorker(selected, assignment.Prompt, false);
+            if (selected.Waiting.Count >= MaxWaiting) return new WorkerRouteDecision.Refuse(QueueFull);
+            selected.Waiting.Add(new WaitingRequest(input, false, null));
+            return new WorkerRouteDecision.Wait(selected, assignment.Prompt);
+        }
 
+        if (Workers.Count >= MaxAssistants)
+        {
+            if (Workers.Skip(1).LastOrDefault(worker => !worker.Running && !worker.Status.IsActive()) is not { } free)
+                return new WorkerRouteDecision.Refuse(AtCapacity);
+            SelectedID = free.Id;
+            Changed?.Invoke();
+            return new WorkerRouteDecision.RunOnWorker(free, assignment.Prompt, false);
+        }
         var spawned = SpawnWorker(Selected, true);
         return new WorkerRouteDecision.RunOnWorker(spawned, assignment.Prompt, true);
     }
@@ -336,6 +361,7 @@ sealed class WorkerCoordinator
     {
         foreach (var worker in workers)
         {
+            worker.Waiting.Clear();
             inputLane?.CancelWaiters(worker.Id);
             editorLane?.CancelWaiters(worker.Id);
             if (reason != null) worker.Cancel(reason, at);

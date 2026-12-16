@@ -118,11 +118,11 @@ public class MovieEditTests
     {
         using var studio = new Studio();
         Assert.False(studio.IsOpen);
-        Assert.Equal("Open the editor first.", (await Assert.ThrowsAsync<UserIssue>(() => studio.Perform(Edit.Cut, null))).Message);
-        Assert.Equal("No export in progress.", (await Assert.ThrowsAsync<UserIssue>(() => studio.Perform(Edit.CancelExport, null))).Message);
+        Assert.Equal("Open the editor first.", (await Assert.ThrowsAsync<UserIssue>(() => studio.Perform(Edit.Cut, default))).Message);
+        Assert.Equal("No export in progress.", (await Assert.ThrowsAsync<UserIssue>(() => studio.Perform(Edit.CancelExport, default))).Message);
         Assert.Null(studio.CancelExport());
         string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "Missing.mp4");
-        Assert.Equal("Could not read clip at Missing.mp4.", (await Assert.ThrowsAsync<UserIssue>(() => studio.Open(missing, null, true))).Message);
+        Assert.Equal("Could not read clip at Missing.mp4.", (await Assert.ThrowsAsync<UserIssue>(() => studio.Open(missing, default, true))).Message);
         Assert.Equal("Exported file not found at Missing.mp4.", (await Assert.ThrowsAsync<UserIssue>(() => studio.VerifyExport(missing))).Message);
     }
 }

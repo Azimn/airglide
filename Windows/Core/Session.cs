@@ -634,7 +634,7 @@ sealed class Session
         if (TaskListQuery.Parse(words) != null || Interruption.Parse(words) != null || RuleDirective.Parse(words) != null) return true;
         if (Reply is { } shown && shown.Edit(words) != null) return true;
         var request = new Assignment(words);
-        string prompt = new DisplayRequest(request.Prompt).Prompt;
+        string prompt = InApp(new DisplayRequest(request.Prompt).Prompt);
         if (prompt.Length == 0) return false;
         if (NamedClick.Parse(prompt) != null || TargetQuery.Parse(prompt)?.Intent == TargetQuery.IntentKind.Locate ||
             FocusedEdit.Parse(prompt) != null || Tools.Direct(prompt) != null || Edit.Parse(prompt, null) != null) return true;
@@ -847,7 +847,7 @@ sealed class Session
         }
         var placement = new DisplayRequest(goal);
         bool secondary = placement.Secondary;
-        string prompt = placement.Prompt;
+        string prompt = InApp(placement.Prompt);
         if (prompt.Length == 0)
         {
             if (secondary) Status = "What should I open on the other screen?";
@@ -1120,6 +1120,22 @@ sealed class Session
         string note = "Next: " + words + (worker.Waiting.Count > 1 ? $" · {worker.Waiting.Count} waiting" : "");
         if (Selected == worker) Status = note;
         Publish();
+    }
+
+    static readonly Regex andApp = new(@"^(?<head>(?:(?:please|can you|could you) )?(?:click|press|tap|point to|where is|find|locate|show me|highlight)\b.*\S) and (?<app>[^,]+?)[.!?]*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Speech recognition often hears "in Calculator" as "and Calculator". When the words after the last
+    // "and" of a click or point name an app, they are read as the app. "click Save and close" stays as it is.
+    string InApp(string prompt)
+    {
+        if (andApp.Match(prompt) is not { Success: true } match || match.Groups["head"].Value.Contains(" in ", StringComparison.OrdinalIgnoreCase))
+            return prompt;
+        string app = match.Groups["app"].Value.Trim();
+        AppTarget? named;
+        try { named = AppTarget.ResolveResult("open " + app, Apps?.Invoke()).Target; }
+        catch (Exception) { return prompt; }
+        return named == null ? prompt : match.Groups["head"].Value + " in " + app;
     }
 
     static readonly Regex namesMovie = new(@"(?i)\b(movie|video|clip|film|sequence)\b");

@@ -567,6 +567,21 @@ public class SessionTests
     });
 
     [Fact]
+    public void AnAppHeardAsAndAnAppIsReadAsInIt() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Controls.Add(new FakeControl { Name = "File" });
+        desktop.Front = "notepad";
+        session.Submit("Click File and Notepad.");
+        Assert.Equal("Click File in Notepad", session.Current.Title);
+        session.Stop();
+        session.Submit("click Save and close");
+        Assert.NotEqual("click Save in close", session.Current.Title);
+        await Task.Yield();
+        session.Stop();
+    });
+
+    [Fact]
     public void TheTaskListReusesOneAssistant() => MainActor.Run(() =>
     {
         var (session, _, _) = Sessions.Make();

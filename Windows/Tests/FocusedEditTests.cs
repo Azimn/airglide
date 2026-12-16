@@ -9,6 +9,10 @@ public class FocusedEditTests
         Assert.Equal("Hello, World", FocusedEdit.Parse("Please type “Hello, World”")?.Text);
         Assert.Equal("a \"b\" c", FocusedEdit.Parse("Can you type \"a \"b\" c\"")?.Text);
         Assert.Equal("x = 1", FocusedEdit.Parse("could you type the following: x = 1")?.Text);
+        Assert.Equal("x = 1", FocusedEdit.Parse("Type the following, x = 1")?.Text);
+        Assert.Equal("Hello 世界", FocusedEdit.Parse("type the following , “Hello 世界”")?.Text);
+        Assert.Equal("the following day works", FocusedEdit.Parse("type the following day works")?.Text);
+        Assert.Equal("the following,", FocusedEdit.Parse("type the following,")?.Text);
         Assert.Equal("“open", FocusedEdit.Parse("TYPE “open")?.Text);
         Assert.Null(FocusedEdit.Parse("type "));
         Assert.Null(FocusedEdit.Parse("typewriter sounds"));

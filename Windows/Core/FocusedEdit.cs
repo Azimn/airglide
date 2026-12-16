@@ -7,7 +7,10 @@ sealed partial record FocusedEdit(string Text)
     /// The text a "type …" request asks for, or nothing when the request is something else.
     public static FocusedEdit? Parse(string prompt)
     {
-        var prefix = Regex.Match(prompt, "^(?:(?:please|can you|could you) )?type (?:the following: )?", RegexOptions.IgnoreCase);
+        // A speech recognizer writes a comma where a typed lead-in has the colon. Without either,
+        // "the following" stays part of the text, as in "type the following day works".
+        var prefix = Regex.Match(prompt, @"^(?:(?:please|can you|could you) )?type (?:the following(?:: |\s*,\s*(?=\S)))?",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         if (!prefix.Success) return null;
         string value = prompt[prefix.Length..];
         if (value.Length == 0) return null;

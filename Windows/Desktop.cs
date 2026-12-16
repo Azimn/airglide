@@ -31,10 +31,20 @@ sealed partial class Desktop
     nint previous;
     Target? lastActive;
     public Desktop Fork() => new() { Screen=Screen,previous=previous,lastActive=lastActive };
+    // The last window of another app that was in front, seen by any bar.
+    static nint lastExternal;
+
+    /// Records a window of another app that came to the front.
+    public static void NoteForeground(nint window)
+    {
+        if (window != 0 && Pid(window) != Environment.ProcessId) lastExternal = window;
+    }
+
     public void Remember(nint window = 0)
     {
         if (window == 0) window = GetForegroundWindow();
         if (window == 0 || Pid(window) == Environment.ProcessId) return;
+        lastExternal = window;
         if (previous != window) lastActive = null;
         previous = window;
         if (window == GetForegroundWindow()) lastActive = Target.Read(window,Screen,revision);

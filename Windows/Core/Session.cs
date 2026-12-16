@@ -1312,6 +1312,8 @@ sealed class Session
     async Task<Step> ClickControl(NamedClick request, Worker worker, Desktop display, bool review, CancellationToken token)
     {
         if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
+        // The app the person was using gets the keyboard back from the bar before its control is found.
+        Desktop.ReleaseBar(worker);
         var state = Desktop.Read(display);
         if (request.App is { } app && (AppTarget.ResolveResult("open " + app, Apps?.Invoke()).Target is not { } named ||
             !state.IsFrontmost(named.Bundle) && !string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase)))

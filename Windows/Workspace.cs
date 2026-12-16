@@ -47,7 +47,10 @@ sealed partial class Desktop
         get
         {
             nint front = GetForegroundWindow();
-            return Pid(front) == Environment.ProcessId && previous != 0 ? previous : front;
+            if (Pid(front) != Environment.ProcessId) return front;
+            // While Airglide has the keyboard, the target is the app that had it before.
+            nint before = previous != 0 && IsWindow(previous) ? previous : lastExternal;
+            return before != 0 && IsWindow(before) ? before : front;
         }
     }
     /// This display in the coordinates windows are measured in.

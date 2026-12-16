@@ -298,7 +298,8 @@ partial class Bar
         clone.Close();
         Checks.Check(agents.Count==1 && worker.Busy && !clone.IsVisible,"Dismissing clone preserves original task");
         Submit("/demo");
-        Checks.Check(agents.Count==2 && agents.All(a=>a.worker.Busy),"Busy mark forks an unprefixed request");
+        Checks.Check(agents.Count==1 && worker.Busy && notice.StartsWith("Next: /demo"),
+            "A request to a busy mark waits its turn instead of starting another assistant");
         ResetSession();
         await Task.Delay(50);
         Checks.Check(agents.Count==1 && !worker.Busy && answer.Words=="" && !desktop.Guiding,"Canceled results stay cleared");

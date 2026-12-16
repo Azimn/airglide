@@ -210,9 +210,7 @@ sealed partial class LocalSpeech
                 return;
             }
             sounds.Append(rate, () => chunk);
-            double power = 0;
-            foreach (float sample in chunk) power += (double)sample * sample;
-            double level = Math.Min(1, Math.Sqrt(power / chunk.Length) * 10);
+            double level = SoundFloor.Level(chunk);
             onLevel(level);
             if (detector.Append(chunk, rate, level) is not { } samples) return;
             string? language = SpeechLocale.WhisperLanguageCode(Locale);

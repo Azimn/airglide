@@ -167,9 +167,7 @@ sealed class WindowsSpeechBackend : SpeechBackend
                 // Between turns the recognizer hears silence, so a discarded phrase can end.
                 pipe?.Append(live ? bytes : new byte[bytes.Length]);
                 sounds.Append(WindowsMicrophone.Rate, () => chunk);
-                double power = 0;
-                foreach (float sample in chunk) power += (double)sample * sample;
-                double level = Math.Min(1, Math.Sqrt(power / Math.Max(1, chunk.Length)) * 10);
+                double level = SoundFloor.Level(chunk);
                 Post(() => { if (capture == token) onLevel(level); });
             }, () => Post(() =>
             {
@@ -460,7 +458,7 @@ sealed partial class Speech
                 for (int i=0;i+1<bytes.Length;i+=2) energy+=Math.Pow(BitConverter.ToInt16(bytes,i)/32768.0,2);
                 double rms=Math.Sqrt(energy*2/bytes.Length);
                 if (muted()) { active=0; Flush(); level(0); continue; }
-                level(Math.Min(1,rms*12));
+                level(Math.Min(1,rms*10));
                 if (rms>.012)
                 {
                     while (lead.TryDequeue(out var prefix)) phrase.Write(prefix);

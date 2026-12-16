@@ -1123,10 +1123,13 @@ static class AppTargetingChecks
     static async Task OpenTwice(string prompt, string what, Func<AppTarget, bool>? applies = null)
     {
         var bounds = Display();
-        if (AppTarget.Resolve(prompt)?.Canonical() is not { } target || applies?.Invoke(target) == false ||
+        var resolution = AppTarget.ResolveResult(prompt);
+        if (resolution.Target?.Canonical() is not { } target || applies?.Invoke(target) == false ||
             new LiveWorkspaceDriver().ApplicationURL(target.Bundle, target.Url) == null)
         {
-            Checks.Check(true, $"SKIP  {what} is not on this system");
+            string found = resolution.Target is { } app ? $"{app.Name} is {AppIdentity.Label(app.Bundle)}"
+                : resolution.FailureIssue?.Message ?? resolution.GetType().Name;
+            Checks.Check(true, $"SKIP  {what} is not on this system ({found})");
             return;
         }
         List<int> Pids() => new LiveWorkspaceDriver().RunningApps(target.Bundle).Select(app => app.Pid).ToList();

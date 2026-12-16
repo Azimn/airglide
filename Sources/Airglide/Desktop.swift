@@ -9,7 +9,8 @@ struct Desktop {
 
     @MainActor
     init(screen: NSScreen) {
-        id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! CGDirectDisplayID
+        // A screen can briefly lack its number while displays are being reconfigured.
+        id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? kCGNullDirectDisplay
         bounds = CGDisplayBounds(id)
         frame = screen.frame
         driver = LiveDesktopDriver()

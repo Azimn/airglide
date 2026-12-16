@@ -433,13 +433,16 @@ final class WorkerStateTests: XCTestCase {
         XCTAssertEqual(busy, "Three assistants are already working. Wait for one to finish or stop one.")
         XCTAssertEqual(coordinator.workers.count, 3)
 
-        // At the limit, a finished extra assistant takes the next parallel request.
+        // At the limit, a finished extra assistant takes the next parallel request, without its old target.
+        third.markHostTaskActive(appName: "Calculator")
         XCTAssertTrue(third.complete(result: Reply(text: "Opened Calculator"), generation: third.generation))
         guard case let .runOnWorker(reused, music, false) = coordinator.route("Meanwhile, play music") else {
             return XCTFail("Expected a finished assistant to be reused")
         }
         XCTAssertTrue(reused === third)
         XCTAssertEqual(music, "play music")
+        XCTAssertNil(reused.correctionTarget)
+        XCTAssertNil(reused.result)
         XCTAssertEqual(coordinator.workers.count, 3)
     }
 }

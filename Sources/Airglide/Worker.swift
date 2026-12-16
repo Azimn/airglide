@@ -60,12 +60,12 @@ struct QueuedRequest {
         self.sourceRule = sourceRule
     }
 
-    /// The first words of the request, for the status line.
+    /// The first words of the request, short enough that the line under the task fits one line.
     var preview: String {
         let words = input.split(whereSeparator: \.isWhitespace)
         var text = words.prefix(6).joined(separator: " ")
-        if text.count > 40 {
-            text = String(text.prefix(39)) + "…"
+        if text.count > 32 {
+            text = String(text.prefix(31)).trimmingCharacters(in: .whitespaces) + "…"
         } else if words.count > 6 {
             text += "…"
         }

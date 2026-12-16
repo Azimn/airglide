@@ -332,11 +332,13 @@ func runTasks() {
     check("hovering a reply")
 
     // Two assistants at once. A finished extra assistant closes by itself a few seconds later,
-    // but never under the pointer: rest on the second one past its delay, then leave it.
+    // but never under the pointer: skim both marks within its delay, rest on the second one
+    // past the delay, then leave it.
     let before = markCenters().first ?? mark
     command("in parallel can you hear me")
     usleep(1_500_000)
     describePanels("a second assistant")
+    hoverMarks()
     let team = markCenters()
     if team.count > 1,
        let second = team.max(by: { distance($0, before) < distance($1, before) }),

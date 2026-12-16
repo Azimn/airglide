@@ -170,6 +170,73 @@ final class ParallelAssistantsTests: XCTestCase {
         XCTAssertEqual(busy.history.map(\.prompt), ["task history", "can you hear me?", "1+1"])
     }
 
+    func testCorrectionThatStartsNothingStillRunsWhatWaits() async throws {
+        let (session, clock) = try closingSession()
+        defer { session.stop() }
+        let busy = try await busyAssistant(session)
+        let review = busy.task
+        session.submit("1+1")
+        XCTAssertEqual(busy.queue.count, 1)
+
+        // "Actually" alone stops the task and starts nothing, so what waited runs now.
+        session.submit("Actually")
+        await review?.value
+        try await waitUntil { busy.result?.text == "1+1 = 2" }
+        XCTAssertEqual(busy.result?.text, "1+1 = 2")
+        XCTAssertTrue(busy.queue.isEmpty)
+        XCTAssertEqual(busy.history.map(\.prompt), ["task history", "1+1"])
+
+        // Then the extra assistant closes by itself as usual.
+        await clock.advance(by: .seconds(8))
+        try await waitUntil { session.workers.count == 1 }
+        XCTAssertEqual(session.workers.count, 1)
+        XCTAssertFalse(session.workers.contains { $0 === busy })
+
+        // With nothing waiting, an extra assistant stopped that way closes after the delay of a stopped task.
+        let again = try await busyAssistant(session)
+        session.submit("Actually")
+        XCTAssertFalse(again.running)
+        XCTAssertEqual(again.status, .cancelled)
+        await clock.advance(by: .seconds(11))
+        XCTAssertEqual(session.workers.count, 2)
+        await clock.advance(by: .seconds(1))
+        try await waitUntil { session.workers.count == 1 }
+        XCTAssertEqual(session.workers.count, 1)
+        XCTAssertFalse(session.workers.contains { $0 === again })
+    }
+
+    func testQueuedRequestKeepsTheReplyBeforeItOnScreen() async throws {
+        let session = try makeSession()
+        defer { session.stop() }
+        let busy = try await busyAssistant(session)
+        busy.fly(Action(action: .point, x: 0.5, y: 0.5, message: "Here"), in: CGSize(width: 400, height: 300))
+        let recording = "record a 3-second video of the animation"
+        session.submit(recording)
+        session.submit(recording)
+        XCTAssertEqual(busy.queue.count, 2)
+
+        // The task history stays on screen, with the pointer, while the first recording waits for its review.
+        session.approve()
+        try await waitUntil { busy.title == recording && session.pending != nil }
+        XCTAssertTrue(busy.running)
+        XCTAssertTrue(session.pendingWorker === busy)
+        XCTAssertTrue(busy.result?.text.contains("HISTORY") == true, "The reply before stays until the next task has its own.")
+        XCTAssertTrue(busy.localOnlyReply, "A private reply kept on screen never becomes the next request's context.")
+        XCTAssertNotNil(busy.flight)
+        XCTAssertEqual(busy.queue.count, 1)
+
+        // A correction runs at once; the second recording then starts with that answer still on screen.
+        session.submit("Actually, 84*36")
+        try await waitUntil { busy.result?.text == "84*36 = 3024" && session.pending != nil }
+        XCTAssertTrue(busy.running)
+        XCTAssertEqual(busy.title, recording)
+        XCTAssertEqual(busy.result?.text, "84*36 = 3024")
+        XCTAssertFalse(busy.localOnlyReply)
+        XCTAssertTrue(busy.queue.isEmpty)
+        XCTAssertEqual(busy.history.map(\.prompt), ["task history", recording, "84*36", recording])
+        session.denyReview()
+    }
+
     func testHearingCheckWhileBusyAnswersAtOnce() async throws {
         let session = try makeSession()
         defer { session.stop() }
@@ -201,6 +268,11 @@ final class ParallelAssistantsTests: XCTestCase {
         session.submit("Meanwhile, can you hear me?")
         XCTAssertEqual(session.workers.count, 3)
         XCTAssertEqual(session.status, "Three assistants are already working. Wait for one to finish or stop one.")
+
+        // With no assistant free, the task list shows in the status instead of another panel.
+        session.submit("List the current tasks")
+        XCTAssertEqual(session.workers.count, 3)
+        XCTAssertTrue(session.status.hasPrefix("CURRENT TASKS"))
 
         // At the limit, a finished extra assistant takes the next parallel request.
         let third = held[2]
@@ -240,6 +312,19 @@ final class ParallelAssistantsTests: XCTestCase {
         try await waitUntil { report.result?.text.contains("HISTORY") == true }
         XCTAssertTrue(report.result?.text.contains("HISTORY") == true)
         XCTAssertTrue(report.localOnlyReply)
+
+        // After a stopped task the report counts as finished again, without the target of that task.
+        session.submit("Show my task history")
+        try await waitUntil { session.pending != nil }
+        XCTAssertTrue(session.pendingWorker === report)
+        session.denyReview()
+        XCTAssertEqual(report.status, .cancelled)
+        session.submit("List the current tasks")
+        XCTAssertTrue(session.selected === report)
+        XCTAssertEqual(report.title, "Tasks")
+        XCTAssertEqual(report.status, .idle)
+        XCTAssertNil(report.correctionTarget)
+        XCTAssertEqual(session.workers.count, 3)
     }
 
     // MARK: Extra assistants close by themselves
@@ -297,15 +382,58 @@ final class ParallelAssistantsTests: XCTestCase {
         XCTAssertEqual(session.workers.count, 1)
     }
 
-    func testClickOnTheMarkKeepsAFinishedAssistantOpen() async throws {
+    func testHoverThatOutlivesThePointerStillLetsItClose() async throws {
         let (session, clock) = try closingSession()
         defer { session.stop() }
         session.submit("Can you hear me?")
         session.submit("Meanwhile, can you hear me?")
         let extra = try XCTUnwrap(session.selected)
-        session.keepOpen(extra)
+
+        // The panel moved or hid under the pointer, so no hover end came.
+        session.hover(extra, true)
+        session.pointerOver = { _ in false }
+        await clock.advance(by: .seconds(8))
+        XCTAssertEqual(session.workers.count, 2, "It counts as just left, so it stays a few seconds more.")
+        XCTAssertFalse(extra.hovered)
+        await clock.advance(by: .seconds(3))
+        try await waitUntil { session.workers.count == 1 }
+        XCTAssertEqual(session.workers.count, 1)
+    }
+
+    func testClickOnTheMarkKeepsAFinishedAssistantOpen() async throws {
+        let (session, clock) = try closingSession()
+        defer { session.stop() }
+        session.submit("Can you hear me?")
+        session.submit("Meanwhile, can you hear me?")
+        let clicked = try XCTUnwrap(session.selected)
+        session.submit("In parallel, can you hear me?")
+        let other = try XCTUnwrap(session.selected)
+        XCTAssertFalse(other === clicked)
+
+        session.keepOpen(clicked)
+        await clock.advance(by: .seconds(8))
+        try await waitUntil { session.workers.count == 2 }
+        XCTAssertFalse(session.workers.contains { $0 === other }, "Without a click it closes after its delay.")
         await clock.advance(by: .seconds(60))
         XCTAssertEqual(session.workers.count, 2)
+        XCTAssertTrue(session.workers.contains { $0 === clicked })
+    }
+
+    func testOpenCommandFieldKeepsTheSelectedAssistantOpen() async throws {
+        let (session, clock) = try closingSession()
+        defer { session.stop() }
+        session.submit("Can you hear me?")
+        session.submit("Meanwhile, can you hear me?")
+        let extra = try XCTUnwrap(session.selected)
+
+        // The shortcut opens the field before anything is typed.
+        session.expand()
+        await clock.advance(by: .seconds(30))
+        XCTAssertEqual(session.workers.count, 2)
+        session.fold()
+        await clock.advance(by: .seconds(3))
+        try await waitUntil { session.workers.count == 1 }
+        XCTAssertFalse(session.workers.contains { $0 === extra })
     }
 
     func testNewTaskAndReviewKeepAnAssistantOpen() async throws {
@@ -314,6 +442,13 @@ final class ParallelAssistantsTests: XCTestCase {
         session.submit("Can you hear me?")
         session.submit("Meanwhile, can you hear me?")
         let extra = try XCTUnwrap(session.selected)
+
+        // A new task that ends before the first deadline counts its delay from its own end.
+        await clock.advance(by: .seconds(5))
+        session.submit("Can you hear me?")
+        XCTAssertEqual(extra.history.count, 2)
+        await clock.advance(by: .seconds(4))
+        XCTAssertEqual(session.workers.count, 2, "It outlives the deadline of the task before.")
 
         // A new task cancels the pending close, and its review keeps the assistant open.
         session.submit("record a 3-second video of the animation")
@@ -342,8 +477,20 @@ final class ParallelAssistantsTests: XCTestCase {
         await clock.advance(by: .seconds(120))
         XCTAssertEqual(session.workers.count, 1)
 
+        // The first assistant finishes a task while another is open, and stays.
         session.submit("Meanwhile, can you hear me?")
         let extra = try XCTUnwrap(session.selected)
+        session.hover(extra, true)
+        session.select(primary)
+        session.submit("Can you hear me?")
+        XCTAssertEqual(primary.history.count, 2)
+        XCTAssertFalse(primary.running)
+        await clock.advance(by: .seconds(60))
+        XCTAssertEqual(session.workers.count, 2)
+        XCTAssertTrue(session.workers.first === primary)
+
+        // The last assistant stays too, even when it was not the first.
+        session.hover(extra, false)
         session.remove(primary)
         await clock.advance(by: .seconds(120))
         XCTAssertEqual(session.workers.count, 1)
@@ -352,13 +499,43 @@ final class ParallelAssistantsTests: XCTestCase {
 
     // MARK: What the panel shows
 
-    func testRunningAssistantShowsWhatWaits() {
+    func testRunningAssistantShowsWhatWaits() throws {
         let presentation = StatusPresentation.resolve(
             workerTitle: "Open Calculator", workerProgress: "Working", workerRunning: true, workerError: nil,
             workerQueue: "Next: open Safari · 2 waiting", sessionStatus: "", selected: true, team: false,
             folded: true, pending: nil, listening: false, speaking: false, synthesizing: false, previewing: false
         )
-        XCTAssertEqual(presentation.caption, "Working · Open Calculator\nNext: open Safari · 2 waiting")
+        XCTAssertEqual(presentation.caption, "Working · Open Calculator")
+        XCTAssertEqual(presentation.queue, "Next: open Safari · 2 waiting")
+
+        // A long task wraps to the two lines a folded caption shows, so what waits keeps a line of its own.
+        let title = "Find the quarterly report in Finder and attach it to a new email to the whole team"
+        let long = StatusPresentation.resolve(
+            workerTitle: title, workerProgress: "Waiting for desktop", workerRunning: true, workerError: nil,
+            workerQueue: "Next: open Safari", sessionStatus: "", selected: false, team: true,
+            folded: true, pending: nil, listening: false, speaking: false, synthesizing: false, previewing: false
+        )
+        XCTAssertEqual(long.caption, "Waiting for desktop · " + title)
+        XCTAssertEqual(long.queue, "Next: open Safari")
+        XCTAssertTrue(long.showBadge)
+
+        // Only a running assistant shows the line.
+        let idle = StatusPresentation.resolve(
+            workerTitle: "Open Calculator", workerProgress: "", workerRunning: false, workerError: nil,
+            workerQueue: "Next: open Safari", sessionStatus: "", selected: true, team: false,
+            folded: true, pending: nil, listening: false, speaking: false, synthesizing: false, previewing: false
+        )
+        XCTAssertNil(idle.queue)
+
+        // The longest line still fits the widest badge, 340 points with its margin.
+        let worker = Worker()
+        for input in ["summarize the quarterly earnings report for the board", "1+1", "2+2"] {
+            XCTAssertTrue(worker.enqueue(QueuedRequest(input: input, spoken: false)))
+        }
+        let line = try XCTUnwrap(worker.queueCaption)
+        XCTAssertEqual(line, "Next: summarize the quarterly earning… · 3 waiting")
+        let font = NSFont.systemFont(ofSize: StatusPresentation.queueFontSize, weight: .medium)
+        XCTAssertLessThan((line as NSString).size(withAttributes: [.font: font]).width + 5, 340)
         XCTAssertEqual(QueuedRequest(input: "open safari and search for the weather in paris", spoken: false).preview,
                        "open safari and search for the…")
         XCTAssertEqual(QueuedRequest(input: "84*36", spoken: true).preview, "84*36")

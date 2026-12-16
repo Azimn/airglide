@@ -384,9 +384,10 @@ final class WorkerCoordinator: ObservableObject {
         guard let idle = workers.dropFirst().first(where: { !Self.isBusy($0) && $0.queue.isEmpty }) else {
             return nil
         }
-        // Like a new assistant, a reused one starts without its earlier conversation and reply.
+        // Like a new assistant, a reused one starts without its earlier conversation, reply and target.
         idle.previous = source?.previous ?? []
         idle.result = nil
+        idle.correctionTarget = nil
         if select {
             selectedID = idle.id
         }

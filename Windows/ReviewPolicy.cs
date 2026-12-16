@@ -246,7 +246,9 @@ sealed class ReviewPanel : Border
         var button = Btn(text, action);
         if (access is char key)
         {
-            button.Content = new AccessText { Text = "_" + text };
+            // WPF fires an access key on a bare letter while focus sits on a button, so a stray "a"
+            // would approve. Allowing has no access key of its own: only HandleKey's Alt+A approves.
+            if (key != 'A') button.Content = new AccessText { Text = "_" + text };
             AutomationProperties.SetAccessKey(button, "Alt+" + key);
         }
         button.Focusable = true;
@@ -415,6 +417,10 @@ static class ReviewChecks
 
             // Approve from the keyboard, then find the target changed.
             wait = panel.Review(Request(), null, () => Now());
+            var source = PresentationSource.FromVisual(panel);
+            bool bare = source != null && AccessKeyManager.IsKeyRegistered(source, "A");
+            Checks.Check(source != null && !bare && AccessKeyManager.IsKeyRegistered(source, "D"),
+                "A bare A keystroke is no access key for Allow once, while Decline keeps its own");
             Checks.Check(!panel.HandleKey(Key.A, ModifierKeys.None) && !wait.IsCompleted &&
                 panel.HandleKey(Key.A, ModifierKeys.Alt), "Only the full shortcut approves");
             approved = await Within(wait) as ApprovalResolution.Approved;

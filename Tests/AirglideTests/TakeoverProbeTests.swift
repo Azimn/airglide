@@ -44,7 +44,7 @@ final class TakeoverProbeTests: XCTestCase {
         let probe = ScriptedProbe()
         var now = ContinuousClock.now
         let monitor = monitor(probe) { now }
-        for age in [-0.01, -1, -Double.greatestFiniteMagnitude, -.infinity] {
+        for age in [-0.01, -1, -Double.greatestFiniteMagnitude, -Double.infinity] {
             probe.ages = [age]
             now += .milliseconds(200)
             XCTAssertNil(monitor.checkTakeover(), "age \(age)")

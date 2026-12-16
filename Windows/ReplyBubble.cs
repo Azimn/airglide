@@ -21,6 +21,7 @@ sealed partial class Bubble : Grid
     readonly Border thumb = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
         IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     readonly TranslateTransform thumbSlide = new();
+    readonly Grid page = new();
     readonly Button close;
     readonly ScaleTransform zoom = new(1, 1);
     DateTimeOffset settled = DateTimeOffset.MinValue;
@@ -45,7 +46,6 @@ sealed partial class Bubble : Grid
         scroll.Content = label;
         scroll.ScrollChanged += (_, _) => PlaceThumb();
         thumb.RenderTransform = thumbSlide;
-        var page = new Grid();
         page.Children.Add(scroll);
         page.Children.Add(thumb);
         body.Child = page;
@@ -172,6 +172,9 @@ sealed partial class Bubble : Grid
         dotInk.Fill = label.Foreground;
         Visibility = Visibility.Visible;
 
+        // The page keeps its last size until a layout pass, so measure it afresh with the new text.
+        page.InvalidateMeasure();
+        body.InvalidateMeasure();
         body.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         Surface = new CGSize(body.DesiredSize.Width, body.DesiredSize.Height);
         dot.Margin = new(0, Math.Max(0, (Surface.Height - diameter) / 2), 0, 0);
@@ -449,13 +452,15 @@ partial class Bubble
         {
             var reply = new Reply("Yes, I can hear you");
             overlay.Show(reply, display);
-            await Task.Delay(80);
+            var shown = Stopwatch.StartNew();
+            var bubble0 = overlay.Bubble;
+            var lead = bubble0.dot;
+            // After the 0.42 s reveal the dot rests beside the pill, as on the Mac, until it shrinks away at 1.65 s.
+            bool written = await Checks.Until(() => bubble0.body.Clip == null && bubble0.dotInk.Opacity < 0.01, 1500);
+            bool resting = !Animate || (written && lead.Opacity == 1 && shown.ElapsedMilliseconds < 1650);
             var top = overlay.Frame;
             await OverlayWindow.Picture("reply-plain", OverlayWindow.Pixels(Window.GetWindow(overlay.Bubble)!));
-            // The picture waits past the write-on, so the dot still rests beside the pill here, as on the Mac.
-            var lead = overlay.Bubble.dot;
-            bool resting = !Animate || (lead.Opacity == 1 && overlay.Bubble.body.Clip == null && overlay.Bubble.dotInk.Opacity < 0.01);
-            await Task.Delay(1600);
+            await Checks.Until(() => lead.Opacity == 0 || shown.ElapsedMilliseconds > 2200, 4000);
             Checks.Check(resting && lead.Opacity == 0,
                 "The reveal dot rests beside a written reply, then is gone two seconds after the reply appeared");
             OverlayWindow.Note($"reply-plain: pill {overlay.Bubble.Surface.Width:F0}x{overlay.Bubble.Surface.Height:F0}");

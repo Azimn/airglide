@@ -558,3 +558,65 @@ sealed class OperationGuard
         return OperationResult<T>.Success(value);
     }
 }
+
+/// One Escape key transition seen anywhere on the desktop.
+/// Time is in seconds on any steady clock. Modified means Ctrl, Alt, Shift or the
+/// Windows key was held. FromAirglide marks a key Airglide typed itself.
+readonly record struct EscapeKeyEvent(double Time, bool IsDown, bool Modified = false, bool FromAirglide = false);
+
+/// Where Escape presses come from. The Windows app answers with an observe-only
+/// keyboard hook. Tests answer from a script.
+interface IEscapeKeySource
+{
+    event Action<EscapeKeyEvent>? Key;
+}
+
+/// Raises Triggered when the person taps Escape twice in quick succession, whichever
+/// window has focus. Holding the key, shortcuts that include Escape and keys typed by
+/// Airglide itself never count.
+sealed class EmergencyEscape : IDisposable
+{
+    readonly IEscapeKeySource source;
+    readonly EscapeKeyHandler handler;
+    bool held;
+    bool started;
+
+    public double DoubleTapWindow => handler.DoubleTapWindow;
+    public int TriggerCount { get; private set; }
+    public event Action? Triggered;
+
+    public EmergencyEscape(IEscapeKeySource source, double doubleTapWindow = 1.0)
+    {
+        this.source = source;
+        handler = new EscapeKeyHandler(doubleTapWindow);
+    }
+
+    public void Start()
+    {
+        if (started) return;
+        started = true;
+        source.Key += Observe;
+    }
+
+    public void Dispose()
+    {
+        if (started) source.Key -= Observe;
+        started = false;
+        held = false;
+        handler.Reset();
+    }
+
+    void Observe(EscapeKeyEvent key)
+    {
+        if (key.FromAirglide) return;
+        if (!key.IsDown) { held = false; return; }
+        if (held) return;
+        held = true;
+        if (key.Modified) { handler.Reset(); return; }
+        if (handler.HandleEscape(key.Time, new EscapeKeyHandler.Context(Compact: true)) is EscapeKeyHandler.Decision.EmergencyStop)
+        {
+            TriggerCount += 1;
+            Triggered?.Invoke();
+        }
+    }
+}

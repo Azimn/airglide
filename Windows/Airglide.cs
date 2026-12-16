@@ -183,6 +183,8 @@ sealed partial class Bar : Window, IDisposable
         root.Children.Add(header);
         root.Children.Add(status);
         root.Children.Add(answer);
+        // Closing the bubble dismisses the reply itself: its voice, its notes and its place in the conversation.
+        answer.Dismissed += () => session.DismissReply(assistant);
         // Every bar can show the one open review. Only the bar of the worker that asked does.
         review = new Border { Child = new ReviewPanel(session.ReviewGate), Visibility = Visibility.Collapsed };
         root.Children.Add(review);

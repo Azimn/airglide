@@ -34,6 +34,9 @@ sealed partial class AccessSetup : Window
         SourceInitialized += (_,_) => Desktop.Exclude(new WindowInteropHelper(this).Handle);
         // Coming back from Settings or from an installer is the moment to look again.
         Activated += (_,_) => this.coordinator.Refresh();
+        Action refreshed = () => this.coordinator.Refresh();
+        LivePermissionClient.Updated += refreshed;
+        Closed += (_,_) => LivePermissionClient.Updated -= refreshed;
         this.coordinator.Changed += Render;
         Closed += (_,_) =>
         {

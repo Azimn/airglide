@@ -33,7 +33,9 @@ sealed partial class LivePermissionClient : PermissionClient
 
     readonly UserDefaults defaults;
     bool microphoneFailed;
-    (DateTime at,bool reach,string elevated) desktop;
+    // Shared by every client, so a new coordinator reuses what the last probe read.
+    sealed record Reach(DateTime At,bool Reachable,string Elevated);
+    static volatile Reach? desktop;
 
     public LivePermissionClient(UserDefaults? defaults = null) => this.defaults = defaults ?? UserDefaults.Standard;
 
@@ -193,18 +195,39 @@ sealed partial class LivePermissionClient : PermissionClient
 
     /// UI Automation must answer and the input desktop must be ours. Elevated apps are listed, not counted as a refusal,
     /// because every other window still accepts input.
+    /// The first answer is read at once. After that the last answer is returned while one probe at a time
+    /// reads a fresh one off the interface thread, and Updated is raised there when it has.
     (bool reach,string elevated) DesktopReach()
     {
-        if ((DateTime.UtcNow - desktop.at).TotalSeconds < 2) return (desktop.reach,desktop.elevated);
+        if (desktop is not { } known) return Probe();
+        if ((DateTime.UtcNow - known.At).TotalSeconds >= 2 && Interlocked.CompareExchange(ref probing,1,0) == 0)
+        {
+            var dispatcher = Application.Current?.Dispatcher;
+            Task.Run(() =>
+            {
+                try { Probe(); }
+                finally { Interlocked.Exchange(ref probing,0); }
+                dispatcher?.BeginInvoke(() => Updated?.Invoke());
+            });
+        }
+        return (known.Reachable,known.Elevated);
+    }
+
+    (bool reach,string elevated) Probe()
+    {
         bool reach = InputDesktopOpen() && AutomationAnswers();
         string elevated = IsElevated(Environment.ProcessId) == true ? "" : ElevatedSummary(ElevatedWindows());
-        desktop = (DateTime.UtcNow,reach,elevated);
+        desktop = new Reach(DateTime.UtcNow,reach,elevated);
         return (reach,elevated);
     }
 
+    static int probing;
+    /// Raised on the interface thread when a background probe has read desktop control afresh.
+    public static event Action? Updated;
+
     public bool RequestAccessibility()
     {
-        desktop = default;
+        desktop = null;
         return DesktopReach().reach;
     }
 

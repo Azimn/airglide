@@ -58,6 +58,7 @@ static class UI
         button.FontFamily = new("Segoe MDL2 Assets");
         button.FontSize = 17;
         System.Windows.Automation.AutomationProperties.SetName(button,tip);
+        ToolTipService.SetShowsToolTipOnKeyboardFocus(button,false);
         return button;
     }
 

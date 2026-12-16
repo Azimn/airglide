@@ -481,12 +481,22 @@ sealed class Session
         StartDictation();
     }
 
+    Task? warmUp;
+
+    /// Loads the local speech model once, in the background, so the first listen does not wait for it.
+    public Task WarmUpSpeech(string model)
+    {
+        var started = warmUp;
+        if (started is { IsFaulted: false, IsCanceled: false }) return started;
+        return warmUp = Task.Run(() => LocalSpeech.Transcribe(new float[16000], 16000, model, CancellationToken.None));
+    }
+
     async Task ListenLocally(string model, CancellationToken token)
     {
         try
         {
             // Resolve model access and first-launch checks before starting the audio clock.
-            await LocalSpeech.Transcribe(new float[16000], 16000, model, token);
+            await WarmUpSpeech(model).WaitAsync(token);
             token.ThrowIfCancellationRequested();
             Status = "";
             await localSpeech.Start(model, CommandLine.Value("--voice-file"), sounds, VoiceCommand, UpdateLevel,
@@ -1312,6 +1322,8 @@ sealed class Session
     async Task<Step> ClickControl(NamedClick request, Worker worker, Desktop display, bool review, CancellationToken token)
     {
         if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
+        // The app the person was using gets the keyboard back from the bar before its control is found.
+        Desktop.ReleaseBar(worker);
         var state = Desktop.Read(display);
         if (request.App is { } app && (AppTarget.ResolveResult("open " + app, Apps?.Invoke()).Target is not { } named ||
             !state.IsFrontmost(named.Bundle) && !string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase)))

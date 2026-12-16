@@ -197,6 +197,9 @@ sealed partial class Bar : Window, IDisposable
         usage.Margin = new(0,4,0,0);
         usage.Visibility = Visibility.Collapsed;
         root.Children.Add(usage);
+        // Tooltips show on hover only. Keyboard focus on the mark would otherwise keep one over the status and reply.
+        ToolTipService.SetShowsToolTipOnKeyboardFocus(this,false);
+        ToolTipService.SetShowsToolTipOnKeyboardFocus(launcher,false);
         // A finished assistant does not close itself while the pointer is over its bar.
         MouseEnter += (_,_) => session.Hover(assistant,true);
         MouseLeave += (_,_) => session.Hover(assistant,false);
@@ -406,6 +409,8 @@ sealed partial class Bar : Window, IDisposable
         // The person's own mouse and keyboard, so desktop work yields the moment they take over.
         // Airglide's input carries its own tag and is not counted.
         takeoverWatch = HumanInput.Attach(Desktop.Takeover,_ => Dispatcher.BeginInvoke(Refresh));
+        // The local speech model loads while nobody waits for it.
+        if (Program.Option("--whisper") is { } model) _ = session.WarmUpSpeech(model).ContinueWith(_ => { },TaskScheduler.Default);
         escape = new EmergencyEscape(new EscapeKeyMonitor());
         escape.Triggered += () => Dispatcher.BeginInvoke(ResetSession);
         escape.Start();
@@ -606,6 +611,8 @@ sealed partial class Bar : Window, IDisposable
         {
             syncing = true;
             draft.Text = assistant.Draft;
+            // A restored draft continues where it ends, so the next words are added, not prepended.
+            draft.CaretIndex = draft.Text.Length;
             syncing = false;
         }
         bool asking = session.PendingWorker == assistant && session.Pending != null;

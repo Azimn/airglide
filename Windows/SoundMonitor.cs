@@ -12,24 +12,21 @@ sealed partial class SoundMonitor
 
     /// Windows asks no question for desktop apps: access is on, switched off in
     /// Settings → Privacy & security → Microphone, or switched off by policy.
+    /// The answer is the one the Permissions panel gives.
     static partial void ProbeMicrophone(ref AudioAccessStatus status)
     {
-        const string consent = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
-        if (Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy")
-            ?.GetValue("LetAppsAccessMicrophone") is int policy && policy == 2)
+        status = AudioAccessStatus.From(
+            LivePermissionClient.MicrophoneConsent(LivePermissionClient.HasInputDevice()), PolicyDenies());
+    }
+
+    static bool PolicyDenies()
+    {
+        try
         {
-            status = AudioAccessStatus.Restricted;
-            return;
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy");
+            return key?.GetValue("LetAppsAccessMicrophone") is int policy && policy == 2;
         }
-        bool Denies(RegistryKey root, string path) =>
-            string.Equals(root.OpenSubKey(path)?.GetValue("Value") as string, "Deny", StringComparison.OrdinalIgnoreCase);
-        if (Denies(Registry.LocalMachine, consent) || Denies(Registry.CurrentUser, consent) ||
-            Denies(Registry.CurrentUser, consent + @"\NonPackaged"))
-        {
-            status = AudioAccessStatus.Denied;
-            return;
-        }
-        status = WaveInEvent.DeviceCount == 0 ? AudioAccessStatus.NoDevice : AudioAccessStatus.Authorized;
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return false; }
     }
 
     /// Reads the first channel of any file NAudio can open: AIFF, MP3 and the other formats Windows decodes.
@@ -239,6 +236,9 @@ static class SoundMonitorChecks
         Checks.Check(status != AudioAccessStatus.NotDetermined && (status == AudioAccessStatus.Authorized) == (status.IssueMessage == null) &&
             (devices > 0 || status != AudioAccessStatus.Authorized),
             $"Microphone access is read from Windows ({status.IssueMessage ?? "available"})");
+        Checks.Check(status == AudioAccessStatus.From(LivePermissionClient.MicrophoneConsent(LivePermissionClient.HasInputDevice())) ||
+            status == AudioAccessStatus.Restricted,
+            "The sound monitor and the Permissions panel give the same microphone answer");
 
         var monitor = new SoundMonitor();
         try

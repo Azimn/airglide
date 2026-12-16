@@ -64,6 +64,13 @@ sealed class AudioAccessStatus
 
     public string? IssueMessage { get; }
 
+    /// The Permissions panel's microphone answer, with a policy that turns access off for every app on top.
+    public static AudioAccessStatus From(PermissionGrant consent, bool policyDenies = false) =>
+        policyDenies || consent == PermissionGrant.Restricted ? Restricted :
+        consent == PermissionGrant.Denied ? Denied :
+        consent == PermissionGrant.Granted ? Authorized :
+        consent == PermissionGrant.NeedsSettings ? NoDevice : NotDetermined;
+
     AudioAccessStatus(string? issueMessage) { IssueMessage = issueMessage; }
 }
 

@@ -154,6 +154,14 @@ public class AudioVisualTriggersTests
         Assert.Equal("Microphone access is denied. Enable Microphone in Airglide → Permissions.", AudioAccessStatus.Denied.IssueMessage);
         Assert.NotNull(AudioAccessStatus.Restricted.IssueMessage);
         Assert.NotNull(AudioAccessStatus.NoDevice.IssueMessage);
+
+        // 5. The monitor gives the Permissions panel's answer; a policy for every app restricts it.
+        Assert.Same(AudioAccessStatus.Restricted, AudioAccessStatus.From(PermissionGrant.Restricted));
+        Assert.Same(AudioAccessStatus.Denied, AudioAccessStatus.From(PermissionGrant.Denied));
+        Assert.Same(AudioAccessStatus.Authorized, AudioAccessStatus.From(PermissionGrant.Granted));
+        Assert.Same(AudioAccessStatus.NoDevice, AudioAccessStatus.From(PermissionGrant.NeedsSettings));
+        Assert.Same(AudioAccessStatus.Restricted, AudioAccessStatus.From(PermissionGrant.Granted, policyDenies: true));
+        Assert.Same(AudioAccessStatus.Restricted, AudioAccessStatus.From(LivePermissionClient.MapConsent("Deny", null, null, true)));
     }
 
     // Audio, visual and deictic signals

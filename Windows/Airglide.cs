@@ -469,8 +469,7 @@ sealed partial class Bar : Window, IDisposable
         foreach (var clone in agents.Skip(1).ToArray())
         {
             if (live.Skip(1).Contains(clone.assistant)) continue;
-            clone.released = true;
-            clone.Close();
+            Retire(clone);
             changed = true;
         }
         if (assistant != live[0]) Bind(live[0]);
@@ -504,6 +503,27 @@ sealed partial class Bar : Window, IDisposable
     }
     // Set while a bar waits off the display to become the next assistant's.
     bool reserved;
+
+    // A bar whose assistant is gone is hidden and kept as the spare, which costs less than closing it now.
+    void Retire(Bar clone)
+    {
+        if (!Prebuild || spare != null || released)
+        {
+            clone.released = true;
+            clone.Close();
+            return;
+        }
+        agents.Remove(clone);
+        clone.assistant.Changed -= clone.Redraw;
+        clone.desktop.Clear();
+        clone.answer.Write("");
+        clone.shownReply = null;
+        clone.shownFlight = null;
+        clone.SetExpanded(false);
+        clone.Hide();
+        clone.reserved = true;
+        spare = clone;
+    }
 
     Bar Clone(Bar source, Airglide.Worker next)
     {

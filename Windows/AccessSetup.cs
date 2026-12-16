@@ -88,11 +88,14 @@ sealed partial class AccessSetup : Window
 
     static Border Banner(string color,params UIElement[] items)
     {
+        // The caption fills the left; the rest sit at the right in reading order, which is also the Tab order.
         var dock = new DockPanel { LastChildFill = true };
-        for (int i = items.Length-1;i > 0;i--)
+        if (items.Length > 1)
         {
-            DockPanel.SetDock(items[i],Dock.Right);
-            dock.Children.Add(items[i]);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var item in items.Skip(1)) actions.Children.Add(item);
+            DockPanel.SetDock(actions,Dock.Right);
+            dock.Children.Add(actions);
         }
         dock.Children.Add(items[0]);
         return new Border { Background = Ink(color), CornerRadius = new(8), Padding = new(10), Margin = new(0,8,0,0), Child = dock };
@@ -177,8 +180,7 @@ sealed partial class AccessSetup : Window
         proceed.IsDefault = true;
         proceed.FontSize = 15;
         footer.Add(proceed);
-        // Banner docks from the right, so the buttons are handed over in reading order after the caption.
-        var bar = Banner("#00FFFFFF",footer.Take(1).Concat(footer.Skip(1).Reverse()).ToArray());
+        var bar = Banner("#00FFFFFF",footer.ToArray());
         bar.Padding = new(0);
         body.Children.Add(bar);
     }

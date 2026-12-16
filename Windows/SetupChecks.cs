@@ -256,6 +256,11 @@ static class SetupChecks
             Checks.Check(PermissionKind.AllCases.All(kind => Says(window,kind.Title)) && Says(window,"Set up Airglide") &&
                 Named(window,"Set up all") != null && Named(window,"Skip for now") != null && Named(window,"Continue") != null,
                 "First run lists every gate with Set up all, Skip and Continue");
+            var refresh = Named(window,"Refresh")!; var skip = Named(window,"Skip for now")!; var go = Named(window,"Continue")!;
+            double X(Button b) => b.TranslatePoint(new Point(0,0),window).X;
+            var order = All<Button>(window).Where(Shown).ToList();
+            Checks.Check(X(refresh) < X(skip) && X(skip) < X(go) && order.IndexOf(refresh) < order.IndexOf(skip) && order.IndexOf(skip) < order.IndexOf(go),
+                "The footer reads Refresh, Skip for now, Continue, and Tab follows the same order");
             Checks.Check(Says(window,"Available now: Typed prompts.") && coordinator.Snapshot.CanTypeCommands,
                 "Typed prompts are available before anything is granted");
             var automatic = All<CheckBox>(window).Single();

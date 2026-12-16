@@ -150,8 +150,20 @@ partial class Bar
         readonly Bar bar;
         public Shown(Bar bar) { this.bar = bar; }
         public bool Busy => bar.assistant.Running;
-        public string Prompt => bar.assistant.Title;
-        public string Status => bar.assistant.Error ?? bar.assistant.Progress;
+        public string Prompt
+        {
+            get => bar.assistant.Title;
+            set => bar.assistant.Title = value;
+        }
+        public string Status
+        {
+            get => bar.assistant.Error ?? bar.assistant.Progress;
+            set
+            {
+                bar.assistant.Error = null;
+                bar.assistant.Progress = value;
+            }
+        }
         public List<string> History => bar.assistant.Previous;
     }
 }

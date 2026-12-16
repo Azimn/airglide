@@ -78,7 +78,14 @@ sealed partial class Bar : Window, IDisposable
     readonly List<Bar> agents;
     readonly Border review, usage;
     Profile? profile => session.Settings;
-    object? mic => session.Listening && session.Current == assistant ? session : null;
+    // Set while this bar is the one listening. The visuals only ask whether it is there.
+    static readonly CancellationTokenSource hearing = new();
+    CancellationTokenSource? shownMic;
+    CancellationTokenSource? mic
+    {
+        get => shownMic ?? (session.Listening && session.Current == assistant ? hearing : null);
+        set => shownMic = value;
+    }
     string notice
     {
         get => session.Current == assistant ? session.Status : "";

@@ -6,320 +6,468 @@ using System.Threading.Tasks;
 
 namespace Airglide;
 
+sealed class FakeDesktop : ISessionDesktop
+{
+    public readonly List<string> Calls = new();
+    public TaskCompletionSource<Result>? Gate;
+    public bool Second, FullScreen;
+    public string? Front;
+    public CGSize Size => new(1000, 800);
+    public string? ActiveApp => Front;
+    public bool MovieMode { get; set; }
+
+    SessionWork Work(string name, string progress = "") => async (worker, token) =>
+    {
+        Calls.Add(name);
+        if (progress.Length > 0) worker.Progress = progress;
+        if (Gate != null) return await Gate.Task.WaitAsync(token);
+        return new(name);
+    };
+
+    public string? Placement(string goal)
+    {
+        int at = goal.IndexOf("on the other screen", StringComparison.OrdinalIgnoreCase);
+        return at < 0 ? null : goal[..at].Trim();
+    }
+    public void ResolveSecondary()
+    {
+        if (!Second) throw new UserIssue("Connect a second display in extended desktop mode.");
+    }
+    public SessionWork OnSide(string prompt, Reply? last, Profile? profile) => Work("side " + prompt);
+    public SessionWork? Direct(string prompt, out bool calculation)
+    {
+        calculation = prompt.StartsWith("calculate");
+        return calculation || prompt.StartsWith("chart") ? Work("direct " + prompt) : null;
+    }
+    public SessionWork? Named(string prompt, Profile? profile) => prompt.StartsWith("click ") ? Work("named") : null;
+    public SessionWork? OpenApp(string prompt) => prompt.StartsWith("open ") ? Work("open") : null;
+    public SessionWork? Edit(string prompt) => prompt.StartsWith("zoom") ? Work("edit " + prompt, "Editing") : null;
+    public SessionWork Run(Profile profile, string prompt, Reply? last) => Work("run " + prompt + " after " + last?.Text);
+    public bool SetFullScreen(bool enabled)
+    {
+        if (FullScreen == enabled) return false;
+        FullScreen = enabled;
+        return true;
+    }
+}
+
+sealed class FakeSpeech : ISessionSpeech
+{
+    public bool Playing { get; set; }
+    public bool Ready { get; set; } = true;
+    public int Stops;
+    public readonly List<string> Spoken = new();
+    public Action<string>? Hear;
+    public void Stop() => Stops++;
+    public void Queue(string text, SpeechSettings settings, CancellationToken cancel) => Spoken.Add(text);
+    public async Task Listen(Func<bool> muted, Action<double> level, Action<string> heard, CancellationToken token)
+    {
+        Hear = heard;
+        level(.5);
+        await Task.Delay(Timeout.Infinite, token);
+    }
+}
+
+static class Sessions
+{
+    public static (Session session, FakeDesktop desktop, FakeSpeech speech) Make(Profile? launch = null)
+    {
+        var desktop = new FakeDesktop();
+        var speech = new FakeSpeech();
+        var session = new Session(desktop, speech, new Preferences(), new UserDefaults())
+        {
+            LaunchSettings = launch,
+            Sleep = (_, _) => Task.CompletedTask
+        };
+        return (session, desktop, speech);
+    }
+
+    public static async Task Finished(this Worker worker)
+    {
+        if (worker.Task is { } task) await task.Value;
+    }
+}
+
 public class SessionTests
 {
-    sealed class FakeWorker : ISessionWorker
+    [Fact]
+    public void TypedRequestClearsTheDraftAndReachesAReply() => MainActor.Run(async () =>
     {
-        public string Prompt { get; set; } = "";
-        public string Status { get; set; } = "";
-        public string Reply { get; set; } = "";
-        public ReplyStyle Style { get; set; } = new();
-        public List<string> History { get; private set; } = new();
-        public CancellationTokenSource? Job { get; set; }
-        public bool Busy => Job != null;
-        public bool SideClosed;
-        public ISessionWorker Fork() => new FakeWorker { History = new(History), Reply = Reply, Style = Style };
-        public void CloseSide() => SideClosed = true;
-    }
-
-    sealed class FakeDesktop : ISessionDesktop
-    {
-        public readonly List<string> Calls = new();
-        public TaskCompletionSource<Result>? Gate;
-        public int Cleared;
-        public void Clear() => Cleared++;
-        public void Show(Step step) => Calls.Add("show " + step.Message);
-        SessionWork Work(string name, string status = "") => async (progress, token) =>
-        {
-            Calls.Add(name);
-            if (status.Length > 0) progress(status);
-            if (Gate != null) return await Gate.Task.WaitAsync(token);
-            return new(name);
-        };
-        public SessionWork? OnSide(ISessionWorker worker, string prompt, string lastReply, Profile? profile) =>
-            prompt.Contains("other screen") ? Work("side", "Working on other screen") : null;
-        public SessionWork? OpenApp(string prompt) => prompt.StartsWith("open ") ? Work("open") : null;
-        public SessionWork? Named(string prompt, Profile? profile) => prompt.StartsWith("click ") ? Work("named") : null;
-        public SessionWork? Edit(string words) => words.StartsWith("zoom") ? Work("edit", "Editing") : null;
-        public SessionWork? Direct(ISessionWorker worker, string prompt) => prompt.StartsWith("calculate") ? Work("direct") : null;
-        public SessionWork Run(ISessionWorker worker, Profile profile, string prompt, string history, string reply, ReplyStyle style) =>
-            Work("run " + history.Replace("\n", "|") + " after " + reply);
-    }
-
-    sealed class FakeSpeech : ISessionSpeech
-    {
-        public bool Playing { get; set; }
-        public bool Ready { get; set; } = true;
-        public int Stops;
-        public readonly List<string> Spoken = new();
-        public TaskCompletionSource? Heard;
-        public Action<string>? Hear;
-        public void Stop() => Stops++;
-        public void Queue(string text, SpeechSettings settings, CancellationToken cancel) => Spoken.Add(text);
-        public async Task Listen(Func<bool> muted, Action<double> level, Action<string> heard, CancellationToken token)
-        {
-            Hear = heard;
-            level(.5);
-            Heard = new();
-            await Heard.Task.WaitAsync(token);
-        }
-    }
-
-    sealed class FakeView : ISessionView
-    {
-        public readonly FakeDesktop Screen = new();
-        public readonly List<FakeView> Spawned;
-        public string Draft = "draft", Words = "";
-        public ReplyStyle? Style;
-        public bool Folded, Closed, VoiceOpened;
-        public double Meter;
-        public int Refreshes;
-        public Session? Owner;
-        public Session.Assistant? Seat;
-        public FakeView(List<FakeView>? spawned = null) { Spawned = spawned ?? new(); }
-        public ISessionDesktop Desktop => Screen;
-        public ISessionWorker NewWorker() => new FakeWorker();
-        public ISessionView Spawn(Session.Assistant assistant)
-        {
-            var view = new FakeView(Spawned) { Owner = Owner, Seat = assistant };
-            Spawned.Add(view);
-            return view;
-        }
-        public void ClearDraft() => Draft = "";
-        public void Fold() => Folded = true;
-        public void Write(string words, ReplyStyle? style = null) { Words = words; Style = style; }
-        public void Level(double level) => Meter = level;
-        public void Refresh() => Refreshes++;
-        public void Close()
-        {
-            Closed = true;
-            Owner!.Remove(Seat!);
-        }
-        public void OpenVoice() => VoiceOpened = true;
-    }
-
-    static (Session session, FakeView view, Session.Assistant first, FakeSpeech speech) Make(Profile? launch = null)
-    {
-        var speech = new FakeSpeech();
-        var session = new Session(new Preferences(), speech, launch) { Sleep = (_, _) => Task.CompletedTask };
-        var view = new FakeView { Owner = session };
-        var first = session.Attach(view);
-        view.Seat = first;
-        return (session, view, first, speech);
-    }
+        var (session, _, _) = Sessions.Make();
+        int folds = 0, changes = 0;
+        session.ReleaseBar = () => folds++;
+        session.Changed += () => changes++;
+        session.Draft = "Can you hear me?";
+        session.Expand();
+        session.Submit(" Can you hear me? ");
+        await session.Current.Finished();
+        Assert.Equal("", session.Draft);
+        Assert.True(session.Compact);
+        Assert.Equal(1, folds);
+        Assert.True(changes > 0);
+        Assert.Equal("I can read your message", session.Reply?.Text);
+        Assert.Equal(new[] { "Can you hear me?", "I can read your message" }, session.Current.Previous);
+        Assert.Equal(WorkerStatus.Completed, session.Current.Status);
+        Assert.False(session.Running);
+        Assert.Equal("", session.Status);
+    });
 
     [Fact]
-    public void ParallelCuesAreRemovedFromTheRequest()
+    public void SpokenRequestKeepsTheDraftAndAnswersAloud() => MainActor.Run(async () =>
     {
-        Assert.Equal((true, "calculate 5*7"), Session.Assignment("While you are doing that, can u calculate 5*7 too?"));
-        Assert.Equal((true, "open Notepad"), Session.Assignment("Meanwhile, open Notepad"));
-        Assert.Equal((false, "open Notepad"), Session.Assignment("open Notepad"));
-        Assert.Equal((false, "also"), Session.Assignment("also"));
-    }
-
-    [Fact]
-    public async Task TypedRequestClearsTheDraftAndReachesAReply()
-    {
-        var (session, view, first, _) = Make();
-        session.Submit(first, " Can you hear me? ");
-        await first.Task;
-        Assert.Equal("", view.Draft);
-        Assert.True(view.Folded);
-        Assert.Equal("I can read your message", view.Words);
-        Assert.Equal("I can read your message", first.Worker.Reply);
-        Assert.Equal(new[] { "Can you hear me?\nI can read your message" }, first.Worker.History);
-        Assert.False(first.Worker.Busy);
-        Assert.Equal("", first.Worker.Status);
-    }
-
-    [Fact]
-    public async Task SpokenRequestKeepsTheDraftAndAnswersAloud()
-    {
-        var (session, view, first, speech) = Make();
-        session.Models.Voice.Enabled = true;
-        session.Submit(first, "Can you hear me?", true);
-        await first.Task;
-        Assert.Equal("draft", view.Draft);
-        Assert.False(view.Folded);
-        Assert.Equal("Yes, I can hear you", view.Words);
+        var (session, _, speech) = Sessions.Make();
+        session.Output.Enabled = true;
+        session.Draft = "half typed";
+        session.Submit("Can you hear me?", true);
+        await session.Current.Finished();
+        Assert.Equal("half typed", session.Draft);
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
         Assert.Equal(new[] { "Yes, I can hear you" }, speech.Spoken);
-    }
+        session.Submit("Read that aloud.");
+        Assert.Equal(2, speech.Spoken.Count);
+    });
 
     [Fact]
-    public async Task RequestsAreResolvedInOrder()
+    public void RequestsAreResolvedInOrder() => MainActor.Run(async () =>
     {
-        var (session, view, first, _) = Make();
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Second = true;
         var expected = new (string prompt, string reply)[]
         {
-            ("open notepad on the other screen", "side"), ("open notepad", "open"), ("click File", "named"),
-            ("zoom in", "edit"), ("calculate 2+2", "direct"), ("what is this", "Choose a model, or try “calculate 84 × 36”.")
+            ("open notepad on the other screen", "side open notepad"), ("open notepad", "open"), ("click File", "named"),
+            ("zoom in", "edit zoom in"), ("calculate 2+2", "direct calculate 2+2")
         };
         foreach (var (prompt, reply) in expected)
         {
-            session.Reset(first);
-            session.Submit(first, prompt);
-            await first.Task;
-            Assert.Equal(reply, view.Words);
+            session.Stop();
+            session.Submit(prompt);
+            await session.Current.Finished();
+            Assert.Equal(reply, session.Reply?.Text);
         }
-        var (vision, screen, seat, _) = Make(new Profile { Model = "vision" });
-        vision.Submit(seat, "open notepad");
-        await seat.Task;
-        Assert.Equal("run  after ", screen.Words);
-        vision.Submit(seat, "what next");
-        await seat.Task;
-        Assert.Equal("run open notepad|run  after  after run  after ", screen.Words);
-    }
+        var (vision, _, _) = Sessions.Make(new Profile { Model = "vision" });
+        vision.Submit("what is on screen");
+        await vision.Current.Finished();
+        Assert.Equal("run what is on screen after ", vision.Reply?.Text);
+        vision.Submit("and now");
+        await vision.Current.Finished();
+        Assert.Equal("run and now after run what is on screen after ", vision.Reply?.Text);
+        vision.Submit("open notepad");
+        await vision.Current.Finished();
+        Assert.Equal("open", vision.Reply?.Text);
+        vision.Submit("calculate 1+1");
+        await vision.Current.Finished();
+        Assert.Equal("direct calculate 1+1", vision.Reply?.Text);
+    });
 
     [Fact]
-    public async Task HistoryKeepsTheLastThreeTurns()
+    public void LocalProfilesPlanToolsAndTakeMovieFollowUps() => MainActor.Run(async () =>
     {
-        var (session, _, first, _) = Make();
-        foreach (string prompt in new[] { "calculate 1", "calculate 2", "calculate 3", "calculate 4" })
-        {
-            session.Submit(first, prompt);
-            await first.Task;
-        }
-        Assert.Equal(new[] { "calculate 2\ndirect", "calculate 3\ndirect", "calculate 4\ndirect" }, first.Worker.History);
-    }
+        var (session, desktop, _) = Sessions.Make(Profile.Local);
+        session.Submit("write a note");
+        await session.Current.Finished();
+        Assert.Equal("run write a note after ", session.Reply?.Text);
+        desktop.Gate = new();
+        session.Submit("zoom in");
+        var editor = session.Current;
+        Assert.True(editor.Editing && editor.Running);
+        Assert.Equal("Editing", editor.Progress);
+        session.Submit("zoom out");
+        Assert.Single(session.Workers);
+        Assert.Equal(new[] { "zoom out" }, editor.FollowUps);
+        var first = desktop.Gate;
+        desktop.Gate = null;
+        first.SetResult(new("Zoomed"));
+        await editor.Finished();
+        Assert.Equal(new[] { "run write a note after ", "edit zoom in", "edit zoom out" }, desktop.Calls);
+        Assert.Equal("edit zoom out", session.Reply?.Text);
+    });
 
     [Fact]
-    public async Task ReplyEditsStayLocal()
+    public void OfflineRequestsThatNeedAModelAskForOne() => MainActor.Run(() =>
     {
-        var (session, view, first, _) = Make();
-        session.Submit(first, "Can you hear me?", true);
-        await first.Task;
-        session.Submit(first, "make it red");
-        session.Submit(first, "make it way bigger");
-        Assert.Equal("#FF334F", view.Style!.Color);
-        Assert.Equal(3, view.Style.Scale);
-        Assert.Single(first.Worker.History);
-        session.Submit(first, "Okay, get rid of that.");
-        Assert.Equal("", view.Words);
-        Assert.Equal("", first.Worker.Reply);
-        Assert.Empty(view.Screen.Calls);
-    }
+        var (session, _, _) = Sessions.Make();
+        int opened = 0;
+        session.OpenSettings = () => opened++;
+        session.Submit("what is on screen", true);
+        Assert.Equal("Choose a model in Settings to continue.", session.Status);
+        Assert.Equal(0, opened);
+        Assert.Empty(session.Workers);
+        session.Submit("what is on screen");
+        Assert.Equal(1, opened);
+        Assert.Equal("what is on screen", session.Draft);
+        return Task.CompletedTask;
+    });
 
     [Fact]
-    public async Task BusyAssistantForksAnotherAndKeepsWorking()
+    public void OtherScreenNeedsASecondDisplay() => MainActor.Run(() =>
     {
-        var (session, view, first, _) = Make();
-        view.Screen.Gate = new();
-        session.Submit(first, "calculate 1");
-        Assert.True(first.Worker.Busy);
-        Assert.Equal("Working", first.Worker.Status);
-        session.Submit(first, "Can you hear me?");
-        Assert.Equal(2, session.Assistants.Count);
-        var clone = session.Assistants[1];
-        await clone.Task;
-        Assert.Equal("I can read your message", view.Spawned[0].Words);
-        Assert.True(first.Worker.Busy);
-        Assert.Equal("", view.Words);
-        session.Submit(first, "While you are doing that, hear me", true);
-        Assert.Equal(3, session.Assistants.Count);
-        Assert.Equal("Yes, I can hear you", view.Spawned[1].Words);
-        view.Screen.Gate.SetResult(new("5"));
-        await first.Task;
-        Assert.Equal("5", view.Words);
+        var (session, _, _) = Sessions.Make();
+        session.Submit("Open that on the other screen.");
+        Assert.StartsWith("Connect a second", session.Status);
+        Assert.Empty(session.Workers);
+        session.Submit(" on the other screen");
+        Assert.Equal("What should I open on the other screen?", session.Status);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void ReplyEditsStayLocal() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        session.Submit("Can you hear me?", true);
+        await session.Current.Finished();
+        session.Submit("make it red");
+        session.Submit("make it way bigger");
+        Assert.Equal("#FF334F", session.Reply!.Style.Color);
+        Assert.Equal(3, session.Reply.Style.Scale);
+        Assert.Equal(2, session.Current.Previous.Count);
+        session.Submit("Okay, get rid of that.");
+        Assert.Null(session.Reply);
+        Assert.Empty(desktop.Calls);
+    });
+
+    [Fact]
+    public void BusyAssistantForksAnotherAndKeepsWorking() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        int layouts = 0;
+        session.UpdatePanels = () => layouts++;
+        desktop.Gate = new();
+        session.Submit("calculate 1");
+        var first = session.Current;
+        first.Previous.Add("Earlier turn");
+        Assert.True(first.Running);
+        Assert.Equal("Working", first.Progress);
+        session.Submit("Can you hear me?");
+        Assert.Equal(2, session.Workers.Count);
+        Assert.Equal(2, layouts);
+        Assert.NotSame(first, session.Current);
+        Assert.Equal("I can read your message", session.Reply?.Text);
+        Assert.Contains("Earlier turn", session.Current.Previous);
+        session.Submit("While you are doing that, hear me", true);
+        Assert.Equal(3, session.Workers.Count);
+        Assert.DoesNotContain("Earlier turn", session.Current.Previous);
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        desktop.Gate.SetResult(new("5"));
+        await first.Finished();
+        Assert.Equal("5", first.Result?.Text);
         session.Stop();
+        Assert.Empty(session.Workers);
         Assert.Single(session.Assistants);
-        Assert.All(view.Spawned, spawned => Assert.True(spawned.Closed));
-        Assert.Equal("", view.Words);
-    }
+        Assert.Null(session.Reply);
+    });
 
     [Fact]
-    public async Task StoppingKeepsACancelledResultOffTheBar()
+    public void StopVariantsAreDistinct() => MainActor.Run(async () =>
     {
-        var (session, view, first, _) = Make();
-        view.Screen.Gate = new();
-        session.Submit(first, "calculate 1");
-        var running = first.Task;
-        session.StopSelected(first);
-        Assert.False(first.Worker.Busy);
-        Assert.Equal("Stopped", first.Worker.Status);
-        view.Screen.Gate.TrySetResult(new("late"));
-        await running;
-        Assert.Equal("", view.Words);
-        Assert.Equal("Stopped", first.Worker.Status);
-        Assert.Empty(first.Worker.History);
-        session.StopSelected(first);
-        Assert.Equal("", first.Worker.Status);
-    }
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate drawing 1");
+        session.Submit("in parallel, chart sales");
+        session.Submit("in parallel, calculate drawing 3");
+        var (one, two, three) = (session.Workers[0], session.Workers[1], session.Workers[2]);
+        session.Submit("Stop the second task");
+        Assert.Equal(WorkerStatus.Cancelled, two.Status);
+        Assert.Equal("Stopped", two.Progress);
+        Assert.True(one.Running && three.Running);
+        session.Submit("Stop the fourth task");
+        Assert.Equal("No such task.", session.Status);
+        session.Submit("stop drawing");
+        Assert.Equal("Select the task you want to stop.", session.Status);
+        session.Submit("stop that");
+        Assert.Equal(WorkerStatus.Cancelled, three.Status);
+        Assert.True(one.Running);
+        session.Submit("pause");
+        Assert.False(one.Running);
+        Assert.Equal("Stopped desktop work. Send a new request to continue.", session.Status);
+        Assert.Equal(3, session.Workers.Count);
+        desktop.Gate.TrySetResult(new("late"));
+        await Task.Yield();
+        Assert.Null(one.Result);
+        session.Submit("stop");
+        Assert.Empty(session.Workers);
+    });
 
     [Fact]
-    public async Task FailureBecomesTheStatus()
+    public void CorrectionCancelsTheRunningPlanAndKeepsItsWorker() => MainActor.Run(async () =>
     {
-        var (session, view, first, _) = Make();
-        view.Screen.Gate = new();
-        session.Submit(first, "calculate 1");
-        view.Screen.Gate.SetException(new UserIssue("Couldn’t do that."));
-        await first.Task;
-        Assert.Equal("Couldn’t do that.", first.Worker.Status);
-        Assert.False(first.Worker.Busy);
-        Assert.Equal("", view.Words);
-    }
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate 1");
+        var first = session.Current;
+        session.Submit("Actually, can you hear me?", true);
+        Assert.Same(first, session.Current);
+        Assert.Single(session.Workers);
+        Assert.Equal(WorkerStatus.Cancelled, first.History[0].Status);
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        Assert.Equal("Interrupted request: calculate 1", first.Previous[0]);
+        desktop.Gate.TrySetResult(new("late"));
+        await Task.Yield();
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+    });
 
     [Fact]
-    public async Task PreviewPointsThenAnswers()
+    public void FailureBecomesTheStatusAndRestoresTheDraft() => MainActor.Run(async () =>
     {
-        var (session, view, first, _) = Make();
-        session.Submit(first, "/demo");
-        await first.Task;
-        Assert.Equal(new[] { "show Start menu" }, view.Screen.Calls);
-        Assert.Equal("Ready when you are", view.Words);
-    }
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate 1");
+        var worker = session.Current;
+        desktop.Gate.SetException(new UserIssue("Couldn’t do that."));
+        await worker.Finished();
+        Assert.Equal("Couldn’t do that.", session.Status);
+        Assert.Equal("Couldn’t do that.", worker.Error);
+        Assert.Equal(WorkerStatus.Failed, worker.Status);
+        Assert.Equal("calculate 1", worker.Draft);
+        Assert.False(worker.Running);
+    });
 
     [Fact]
-    public async Task ListeningMovesBetweenAssistantsAndStopsOnRequest()
+    public void PreviewPointsThenAnswers() => MainActor.Run(async () =>
     {
-        var (session, view, first, speech) = Make();
-        session.ToggleMic(first);
-        Assert.True(first.Listening && session.Listening);
-        Assert.Equal(.5, view.Meter);
-        Assert.Equal(1, speech.Stops);
+        var (session, _, _) = Sessions.Make();
+        session.Submit("/demo");
+        var worker = session.Current;
+        await worker.Finished();
+        Assert.Equal(new CGRect(5, 758.4, 52, 40), worker.Flight?.Highlight);
+        Assert.Equal("Ready when you are", session.Reply?.Text);
+    });
+
+    [Fact]
+    public void ListeningRoutesSpeechAndStopsOnRequest() => MainActor.Run(async () =>
+    {
+        var (session, _, speech) = Sessions.Make();
+        session.ToggleMic();
+        Assert.True(session.Listening && session.Active);
+        Assert.True(session.Meter.Level > 0);
         speech.Hear!("Can you hear me?");
-        await first.Task;
-        Assert.Equal("Yes, I can hear you", view.Words);
+        Assert.Equal("Yes, I can hear you", session.Reply?.Text);
         speech.Hear!("Stop listening.");
         Assert.False(session.Listening);
-        Assert.Equal(0, view.Meter);
-        session.ToggleMic(first);
-        session.ToggleMic(first);
-        Assert.False(first.Listening);
-    }
+        Assert.Equal(0, session.Meter.Level);
+        Assert.NotNull(session.Reply);
+        session.ToggleMic();
+        speech.Hear!("Stop");
+        Assert.False(session.Listening);
+        Assert.Null(session.Reply);
+        await Task.Yield();
+    });
 
     [Fact]
-    public void SpokenRepliesNeedAVoiceKey()
+    public void SpokenRepliesNeedAVoiceKey() => MainActor.Run(() =>
     {
-        var (session, view, first, speech) = Make();
+        var (session, _, speech) = Sessions.Make();
+        int opened = 0;
+        session.OpenVoice = () => opened++;
         speech.Ready = false;
-        session.ToggleOutput(first);
-        Assert.True(view.VoiceOpened);
-        Assert.False(session.Models.Voice.Enabled);
+        session.ToggleOutput();
+        Assert.Equal(1, opened);
+        Assert.False(session.Output.Enabled);
         speech.Ready = true;
-        session.ToggleOutput(first);
-        Assert.True(session.Models.Voice.Enabled);
-        session.ToggleOutput(first);
-        Assert.False(session.Models.Voice.Enabled);
-        Assert.Equal(1, speech.Stops);
-    }
+        session.ToggleOutput();
+        Assert.True(session.Output.Enabled);
+        session.ToggleOutput();
+        Assert.False(session.Output.Enabled);
+        return Task.CompletedTask;
+    });
 
     [Fact]
-    public async Task SwitchingModelsStartsAFreshConversation()
+    public void SwitchingModelsStartsOverAndKeepsTheDraft() => MainActor.Run(async () =>
     {
-        var (session, view, first, _) = Make();
-        session.Submit(first, "Can you hear me?");
-        await first.Task;
-        var before = first.Worker;
+        var (session, _, _) = Sessions.Make(Profile.Local);
+        session.Submit("Can you hear me?");
+        await session.Current.Finished();
         var profile = new Profile { Model = "vision" };
         session.Models.Profiles.Add(profile);
-        session.SwitchModel(first, profile);
-        Assert.Same(profile, first.Profile);
-        Assert.Equal(profile.Id, session.Models.Selected);
-        Assert.NotSame(before, first.Worker);
-        Assert.True(((FakeWorker)before).SideClosed);
-        Assert.Equal("", view.Words);
-        session.SwitchModel(first, Profile.Offline);
-        Assert.Null(first.Profile);
-        Assert.Null(session.Models.Selected);
-    }
+        session.Draft = "next";
+        session.SwitchModel(profile);
+        Assert.Same(profile, session.Settings);
+        Assert.Equal("vision", session.ModelTitle);
+        Assert.Empty(session.Workers);
+        Assert.Equal("next", session.Draft);
+        session.SwitchModel(null);
+        Assert.Null(session.Settings);
+    });
+
+    [Fact]
+    public void RulesAreSavedTriggeredAndRemovedByVoice() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        session.Submit("When I say lights, calculate 2+2");
+        Assert.StartsWith("Saved · ", session.Status);
+        Assert.Single(session.Rules);
+        session.Submit("lights", true);
+        await session.Current.Finished();
+        Assert.Equal("direct calculate 2+2", session.Reply?.Text);
+        desktop.Gate = new();
+        session.Submit("lights", true);
+        var running = session.Workers.Last();
+        Assert.True(running.Running);
+        session.RemoveRule(session.Rules[0]);
+        Assert.StartsWith("Removed · ", session.Status);
+        Assert.False(running.Running);
+        Assert.Empty(session.Rules);
+        int opened = 0;
+        session.OpenRules = () => opened++;
+        session.Submit("show my rules");
+        Assert.Equal(1, opened);
+    });
+
+    [Fact]
+    public void AppRulesFireOnceWhileTheBarIsIdle() => MainActor.Run(() =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        var now = DateTimeOffset.UnixEpoch;
+        session.Now = () => now;
+        session.SaveRule(new Rule(new RuleTrigger.Application("Notepad"), NativeRuleAction.Enter.RawValue));
+        session.ActivatedApp("Notepad", null);
+        Assert.True(desktop.FullScreen);
+        Assert.Equal("", session.Status);
+        desktop.FullScreen = false;
+        session.ActivatedApp("Notepad", null);
+        Assert.False(desktop.FullScreen);
+        now += TimeSpan.FromSeconds(2);
+        session.Expand();
+        session.ActivatedApp("Notepad", null);
+        Assert.False(desktop.FullScreen);
+        session.Fold();
+        session.ActivatedApp("Notepad", null);
+        Assert.True(desktop.FullScreen);
+        now += TimeSpan.FromSeconds(2);
+        session.ActivatedApp("Notepad", null);
+        Assert.Equal("Already in full screen", session.Status);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void HandingBackControlBlocksReviewedWorkUntilResumed() => MainActor.Run(async () =>
+    {
+        var (session, _, _) = Sessions.Make();
+        session.Submit("Can you hear me?");
+        session.Submit("I'll take over");
+        Assert.Equal("Stopped desktop work. Send a new request to continue.", session.Status);
+        session.Submit("Show my task history");
+        var blocked = session.Current;
+        await blocked.Finished();
+        Assert.Equal("You have control.", blocked.Error);
+        session.Submit("Go ahead and take control.");
+        Assert.Equal("Ready for your next request", session.Status);
+        session.Submit("Show my task history");
+        for (int i = 0; i < 100 && session.Pending == null; i++) await Task.Delay(10);
+        Assert.NotNull(session.Pending);
+        session.Stop();
+        Assert.Null(session.Pending);
+    });
+
+    [Fact]
+    public void ContextCheckRecallsTheLastRequest() => MainActor.Run(async () =>
+    {
+        var (session, _, _) = Sessions.Make();
+        session.Submit("What were we talking about?");
+        Assert.Equal("I don’t have a prior turn here. Please restate the task.", session.Status);
+        session.Submit("Can you hear me?");
+        await session.Current.Finished();
+        session.Submit("What were we talking about?");
+        Assert.Equal("Last request · Can you hear me?", session.Status);
+    });
 }

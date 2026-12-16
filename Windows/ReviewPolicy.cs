@@ -324,6 +324,19 @@ static class ReviewChecks
         return found ?? throw new Exception("The review has no " + name + " choice.");
     }
 
+    // A refusal comes back at once. A review opened instead would wait for ever, so it is cancelled and reported.
+    static async Task<string> Refusal(ReviewPanel panel, Task step)
+    {
+        if (await Task.WhenAny(step, Task.Delay(5000)) != step)
+        {
+            panel.Gate.CancelPending();
+            throw new Exception("A review was opened instead of a refusal");
+        }
+        try { await step; }
+        catch (UserIssue issue) { return issue.Message; }
+        return "";
+    }
+
     static string Rejected(Action action)
     {
         try { action(); }
@@ -482,14 +495,10 @@ static class ReviewChecks
             panel.Approve();
             await Task.WhenAny(confirm, Task.Delay(5000));
             Checks.Check(confirm.IsCompletedSuccessfully, "An approved step may run");
-            string blocked = "";
-            try { await panel.Confirm(click, control.Name, context with { DraftOnly = true }, Now); }
-            catch (UserIssue issue) { blocked = issue.Message; }
+            string blocked = await Refusal(panel, panel.Confirm(click, control.Name, context with { DraftOnly = true }, Now));
             Checks.Check(blocked.Contains("draft-only") && panel.Gate.ActiveRequest == null,
                 "A draft-only request blocks the send without asking");
-            string missing = "";
-            try { await panel.Confirm(click, control.Name, context with { AllowActionsSetting = false }, Now); }
-            catch (UserIssue issue) { missing = issue.Message; }
+            string missing = await Refusal(panel, panel.Confirm(click, control.Name, context with { AllowActionsSetting = false }, Now));
             Checks.Check(missing == ConsentRequirement.InAppActionsDisabled.Guidance,
                 "Missing consent is reported as such, not as a review");
             confirm = panel.Confirm(click, control.Name, context, Now);

@@ -183,7 +183,16 @@ static class Checks
         foreach (var (method,_) in marked)
         {
             string name=method.DeclaringType!.Name+"."+method.Name;
-            try { if (method.Invoke(null,null) is Task task) await task; }
+            // A check that hangs fails after three minutes instead of holding the whole run.
+            try
+            {
+                if (method.Invoke(null,null) is Task task)
+                {
+                    if (await Task.WhenAny(task,Task.Delay(TimeSpan.FromMinutes(3))) != task)
+                        throw new TimeoutException("The check did not finish within three minutes.");
+                    await task;
+                }
+            }
             catch (TargetInvocationException e) when (e.InnerException!=null) { throw new Exception(name+" · "+e.InnerException.Message,e.InnerException); }
             catch (Exception e) when (e is not TargetInvocationException) { throw new Exception(name+" · "+e.Message,e); }
         }

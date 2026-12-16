@@ -390,6 +390,8 @@ partial class Bubble
                         "Two enlargements reach the largest size and keep the words");
                     Checks.Check(OnDisplay(overlay, display) && Within(overlay.Bubble.Drawn(window), window) && overlay.Bubble.Legible,
                         "The largest reply stays on the test display with every line in reach");
+                    await OverlayWindow.Picture("reply-largest", OverlayWindow.Pixels(window));
+                    OverlayWindow.Note($"reply-largest: pill {overlay.Bubble.Surface.Width:F0}x{overlay.Bubble.Surface.Height:F0} on {display.Width}x{display.Height}, scale {OverlayWindow.Scale}");
                 }
             }
             Checks.Check(cut.Count == 0, "A reply is never cut by its window while it grows or shrinks" +
@@ -419,6 +421,8 @@ partial class Bubble
             overlay.Show(reply, display);
             await Task.Delay(80);
             var top = overlay.Frame;
+            await OverlayWindow.Picture("reply-plain", OverlayWindow.Pixels(Window.GetWindow(overlay.Bubble)!));
+            OverlayWindow.Note($"reply-plain: pill {overlay.Bubble.Surface.Width:F0}x{overlay.Bubble.Surface.Height:F0}");
             var red = reply.Styled(reply.Edit("Write that in red")!.Style!);
             overlay.Show(red, display);
             await Task.Delay(700);
@@ -426,6 +430,7 @@ partial class Bubble
             Checks.Check(bubble.Words == reply.Text && bubble.label.Text == reply.Text && red.Reveal != reply.Reveal &&
                 ((SolidColorBrush)bubble.label.Foreground).Color == Tint(0xFF334F) && bubble.body.Clip == null,
                 "Writing a reply in red keeps its words and writes them on again");
+            await OverlayWindow.Picture("reply-red", OverlayWindow.Pixels(Window.GetWindow(bubble)!));
             var green = red.Styled(red.Edit("change the background to green")!.Style!);
             overlay.Show(green, display);
             await Task.Delay(80);
@@ -439,6 +444,7 @@ partial class Bubble
             Checks.Check(bubble.label.Text == reply.Text && low.Reveal == green.Reveal &&
                 overlay.Frame.MinY > top.MaxY && OnDisplay(overlay, display),
                 "Moving a reply to the bottom keeps its words and style");
+            await OverlayWindow.Picture("reply-green-bottom", OverlayWindow.Pixels(Window.GetWindow(bubble)!));
             int style = Window.GetWindow(bubble) is OverlayWindow host ? host.ExtendedStyle : 0;
             Checks.Check((style & 0x08000000) != 0 && (style & 0x80) != 0 && OverlayWindow.GetForegroundWindow() != overlay.Handle,
                 "The reply window never takes focus");

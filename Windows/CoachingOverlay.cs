@@ -130,6 +130,43 @@ sealed class OverlayWindow : Window
     [DllImport("user32")] internal static extern nint WindowFromPoint(Drawing.Point point);
     [DllImport("user32")] internal static extern nint GetAncestor(nint window, int mode);
     [DllImport("user32")] internal static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
+
+#if DEBUG
+    /// Saves a picture of the desktop around some windows once their animations have settled,
+    /// so a check leaves behind what a person would have seen.
+    internal static async Task Picture(string name, params Drawing.Rectangle[] frames)
+    {
+        await Task.Delay(480);
+        try
+        {
+            var area = frames.Where(frame => !frame.IsEmpty).Aggregate(Drawing.Rectangle.Union);
+            area.Inflate(24, 24);
+            area.Intersect(Forms.SystemInformation.VirtualScreen);
+            if (area.Width < 2 || area.Height < 2) throw new Exception("nothing on screen");
+            using var bitmap = new Drawing.Bitmap(area.Width, area.Height);
+            using (var g = Drawing.Graphics.FromImage(bitmap))
+                g.CopyFromScreen(area.Location, Drawing.Point.Empty, area.Size,
+                    Drawing.CopyPixelOperation.SourceCopy | Drawing.CopyPixelOperation.CaptureBlt);
+            string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
+            Directory.CreateDirectory(folder);
+            bitmap.Save(Path.Combine(folder, name + ".png"), Drawing.Imaging.ImageFormat.Png);
+        }
+        catch (Exception e) { Checks.Skip($"Picture {name}: {e.Message}"); }
+    }
+
+    internal static void Note(string line)
+    {
+        string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
+        Directory.CreateDirectory(folder);
+        File.AppendAllText(Path.Combine(folder, "replies-coaching.txt"), line + "\n");
+    }
+
+    internal static Drawing.Rectangle Pixels(Window window)
+    {
+        nint handle = new WindowInteropHelper(window).Handle;
+        return handle != 0 && GetWindowRect(handle, out var r) ? Drawing.Rectangle.FromLTRB(r.L, r.T, r.R, r.B) : Drawing.Rectangle.Empty;
+    }
+#endif
 }
 
 /// Shows every annotation in a store over one display: callouts with arrows to real
@@ -932,6 +969,8 @@ partial class CoachingOverlayView
             bool pointed = onControl.InsetBy(-1, -1).Contains(before) && !card.Intersects(onControl) && view.WindowCount == 2;
             Checks.Check(pointed, "A coaching arrow points at the real control and its card leaves the control uncovered" +
                 (pointed ? "" : $": target {before}, control {Box(onControl)}, card {Box(card)}, windows {view.WindowCount}, scale {scale}"));
+            await OverlayWindow.Picture("coaching-arrow", view.Windows.Select(w => w.PixelFrame).Append(OverlayWindow.Pixels(fixture)).ToArray());
+            OverlayWindow.Note($"coaching-arrow: control {Box(onControl)}, card {Box(card)}, arrow target {before.X:F1},{before.Y:F1}");
 
             fixture.Left += 140;
             fixture.Top += 90;
@@ -958,6 +997,7 @@ partial class CoachingOverlayView
             await view.Reconcile();
             Checks.Check(store.Annotations[0].Anchor!.Status == AnchorStatus.Stale && view.CardWindow(note.Id) != null,
                 "An anchor whose control is gone turns stale and keeps its note");
+            await OverlayWindow.Picture("coaching-stale", view.Windows.Select(w => w.PixelFrame).Append(OverlayWindow.Pixels(fixture)).ToArray());
         }
         finally
         {
@@ -1063,6 +1103,8 @@ partial class CoachingOverlayView
         Checks.Check(failed && words.Contains("12 bar markers verified") && !words.Contains("Numerals scattered outside the dial") &&
             words.Contains("Hour and minute") && store.Annotations.First(item => item.Id == proposal.Id).VerifiedCount == 1,
             "A checklist shows a failure, then the evidence once the item is verified");
+        await OverlayWindow.Picture("coaching-checklist", view.overlays[proposal.Id].Windows.Select(w => w.PixelFrame).ToArray());
+        await OverlayWindow.Picture("coaching-two-assistants", view.Windows.Select(w => w.PixelFrame).ToArray());
 
         var drawing = store.ShowDrawing(new[]
         {
@@ -1079,8 +1121,10 @@ partial class CoachingOverlayView
         Checks.Check(layer.Width * layer.Height > first && Texts(layer.Content as DependencyObject).Contains("面部区域") &&
             (layer.ExtendedStyle & 0x20) != 0,
             "A staged drawing grows stage by stage and carries a Mandarin label");
+        await OverlayWindow.Picture("coaching-drawing", layer.PixelFrame);
 
         store.DismissAll();
+        view.Dispose();
         var compact = new Drawing.Rectangle(display.Left, display.Top, Math.Min(640, display.Width), Math.Min(400, display.Height));
         using var small = new CoachingOverlayView(store, () => compact);
         var big = store.ShowCoaching(
@@ -1093,6 +1137,8 @@ partial class CoachingOverlayView
         Checks.Check(frame.MinX >= 0 && frame.MinY >= 0 && frame.MaxX <= compact.Width / scale + 0.5 && frame.MaxY <= compact.Height / scale + 0.5 &&
             shown.Contains("UI row: Model speed") && shown.Any(text => text.StartsWith("模型速度用于")),
             "The largest Mandarin note fits a 640 by 400 display with its English row name intact");
+        await OverlayWindow.Picture("coaching-mandarin-largest", small.Windows.Select(w => w.PixelFrame).ToArray());
+        OverlayWindow.Note($"coaching-mandarin-largest on 640x400: card {Box(frame)}");
         Checks.Check(store.ApplyLocalEdit("清屏就可以了") is AnnotationStore.EditResult.ClearedAll && view.WindowCount == 0 && small.WindowCount == 0,
             "Clearing the screen in Mandarin removes every coaching window");
     });

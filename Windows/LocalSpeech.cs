@@ -169,3 +169,161 @@ sealed partial class LocalSpeech
         return File.Exists(bundled) && LocalProcess.Whisper.Executable() != null ? bundled : null;
     }
 }
+
+#if DEBUG
+static partial class VoiceChecks
+{
+    /// Writes a 16 kHz recording of tones and pauses. A tone stands in for a spoken phrase.
+    internal static string Recording(params (double Seconds, float Amplitude)[] segments)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"airglide-voice-{Guid.NewGuid()}.wav");
+        var samples = new List<float>();
+        foreach (var (seconds, amplitude) in segments)
+        {
+            int count = (int)(WindowsMicrophone.Rate * seconds);
+            for (int index = 0; index < count; index++)
+                samples.Add((float)Math.Sin(2 * Math.PI * 440 * index / WindowsMicrophone.Rate) * amplitude);
+        }
+        LocalSpeech.WriteAudio(path, samples.ToArray(), WindowsMicrophone.Rate);
+        return path;
+    }
+
+    internal static async Task<bool> Within(Task task, double seconds) =>
+        await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(seconds))) == task;
+
+    internal static async Task<bool> Until(Func<bool> condition, double seconds)
+    {
+        var deadline = VoiceClock.Now + TimeSpan.FromSeconds(seconds);
+        while (!condition() && VoiceClock.Now < deadline) await Task.Delay(20);
+        return condition();
+    }
+
+    [Check]
+    static async Task LocalSpeechHearsARecordedFile()
+    {
+        string wav = Recording((0.15, 0), (0.35, 0.35f), (0.45, 0), (0.35, 0.35f), (0.45, 0), (0.35, 0.35f), (0.45, 0));
+        try
+        {
+            int thread = Environment.CurrentManagedThreadId;
+            bool sameThread = true;
+            string[] script = { "回车就可以了", "回车就可以了。", "不是，把字改大一点" };
+            int calls = 0;
+            var languages = new List<string?>();
+            LocalSpeech.Transcriber scripted = async (samples, rate, _, language, token) =>
+            {
+                await Task.Delay(20, token);
+                languages.Add(language);
+                return samples.Length > rate * 0.2 ? script[Math.Min(calls++, script.Length - 1)] : "";
+            };
+            var speech = new LocalSpeech(scripted, true, new Locale("zh-Hans"),
+                new TranscriptDeduplicator(TimeSpan.FromSeconds(5)));
+            var heard = new List<string>();
+            var states = new List<VoiceChannelState>();
+            speech.OnStateChange = states.Add;
+            double peak = 0;
+            bool ended = false;
+            var clock = Stopwatch.StartNew();
+            var run = speech.Start("fixture.bin", wav, new SoundMonitor(),
+                text => { heard.Add(text); sameThread &= Environment.CurrentManagedThreadId == thread; },
+                level => { peak = Math.Max(peak, level); sameThread &= Environment.CurrentManagedThreadId == thread; },
+                message => throw new Exception(message), () => ended = true);
+            Checks.Check(await Within(run, 20) && ended && speech.State is VoiceChannelState.Idle,
+                "A recorded voice file plays to its end and the listener goes idle");
+            await run;
+            Checks.Check(heard.SequenceEqual(new[] { "回车就可以了", "不是，把字改大一点" }),
+                "Phrases split at pauses decode in order and a repeated Mandarin phrase runs once");
+            Checks.Check(languages.Count == 3 && languages.All(language => language == "zh") && peak > 0.5 && sameThread &&
+                clock.Elapsed > TimeSpan.FromSeconds(2) && states.FirstOrDefault() is VoiceChannelState.Listening,
+                "The file is heard at its recorded pace on the interface thread with the Mandarin decoder language");
+
+            // A typed correction silences what is still in the air.
+            heard.Clear();
+            var quick = new LocalSpeech(scripted, false) { TypedSwitchGuard = TimeSpan.FromSeconds(30) };
+            run = quick.Start("fixture.bin", wav, new SoundMonitor(), heard.Add, _ => { }, _ => { }, () => { });
+            quick.NotifyTypedInput("Can you hear me?");
+            Checks.Check(await Within(run, 20) && heard.Count == 0,
+                "A typed correction keeps speech captured around it from running as a command");
+
+            // Assistant playback is not a command, and the phrase after it is.
+            heard.Clear();
+            calls = 0;
+            var gated = new LocalSpeech(scripted, false, playbackGate: new HostPlaybackGate(TimeSpan.FromMilliseconds(40)));
+            gated.SetHostPlayback(HostPlaybackState.HostReadAloud("Reader", "回车就可以了"));
+            run = gated.Start("fixture.bin", wav, new SoundMonitor(), heard.Add, _ => { }, _ => { }, () => { });
+            Checks.Check(await Within(run, 20) && heard.SequenceEqual(new[] { "不是，把字改大一点" }),
+                "Audible read-aloud is told apart from a new spoken command");
+
+            var cut = new LocalSpeech(async (_, _, _, _, token) => { await Task.Delay(TimeSpan.FromSeconds(30), token); return "late"; }, false);
+            run = cut.Start("fixture.bin", wav, new SoundMonitor(), heard.Add, _ => { }, _ => { }, () => { });
+            await Task.Delay(100);
+            cut.Stop();
+            Checks.Check(await Within(run, 5) && heard.Count == 1 && cut.State is VoiceChannelState.Idle,
+                "Stopping cancels a decode in flight and nothing arrives late");
+        }
+        finally { File.Delete(wav); }
+    }
+
+    [Check]
+    static async Task LocalProcessRunsOnlyKnownExecutables()
+    {
+        // A system tool stands in for the decoder, so the check never depends on installed media tools.
+        string folder = Path.Combine(Path.GetTempPath(), "airglide-process-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(folder, "whisper-cli.exe"));
+            var found = LocalProcess.Whisper.Run(new[] { "/d", "/c", "echo", "two words" }, new[] { folder });
+            Checks.Check(await Within(found, 20) && Encoding.UTF8.GetString(await found).Contains("two words"),
+                "A known executable runs with separate arguments and returns its output");
+            string failure = "", missing = "";
+            var failed = LocalProcess.Whisper.Run(new[] { "/d", "/c", "exit", "3" }, new[] { folder });
+            if (!await Within(failed, 20)) throw new Exception("A failing executable did not return");
+            try { await failed; }
+            catch (UserIssue issue) { failure = issue.Message; }
+            try { await LocalProcess.Whisper.Run(new[] { "-h" }, new[] { Path.Combine(folder, "empty") }); }
+            catch (UserIssue issue) { missing = issue.Message; }
+            Checks.Check(failure == "whisper-cli could not process the media." && missing == "Install whisper-cli to use this feature.",
+                "A failed or missing executable reports a plain message");
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Check]
+    static async Task WhisperDecodesWhenInstalled()
+    {
+        if (LocalSpeech.Model() is not { } model || !File.Exists(model) || LocalProcess.Whisper.Executable() == null)
+        {
+            Checks.Check(true, "SKIP  Whisper is not installed here, so no real decode ran");
+            return;
+        }
+        var decode = LocalSpeech.Transcribe(new float[WindowsMicrophone.Rate], WindowsMicrophone.Rate, model);
+        Checks.Check(await Within(decode, 120), "Whisper decodes a second of silence without stalling");
+        await decode;
+    }
+
+    [Check]
+    static async Task LiveMicrophoneOpensAndCloses()
+    {
+        if (!WindowsMicrophone.Available() || !WindowsMicrophone.Authorized())
+        {
+            var speech = new LocalSpeech(microphone: new WindowsMicrophone());
+            string message = "";
+            try { await speech.Start("fixture.bin", null, new SoundMonitor(), _ => { }, _ => { }, _ => { }, () => { }); }
+            catch (UserIssue issue) { message = issue.Message; }
+            Checks.Check(message is "No microphone available." or "Enable Microphone in Airglide → Permissions." &&
+                speech.State is VoiceChannelState.Failed, "Without a microphone the listener says so and stays stopped");
+            Checks.Check(true, "SKIP  No usable microphone here, so live capture did not run");
+            return;
+        }
+        int chunks = 0;
+        var live = new LocalSpeech((_, _, _, _, _) => Task.FromResult(""), microphone: new WindowsMicrophone());
+        await live.Start("fixture.bin", null, new SoundMonitor(), _ => { }, _ => chunks++, _ => { }, () => { });
+        bool captured = await Until(() => chunks > 3, 5);
+        live.MuteMicrophone(true);
+        bool muted = live.State is VoiceChannelState.MutedForTyping;
+        live.Stop();
+        Checks.Check(captured && muted && live.State is VoiceChannelState.Idle,
+            "The live microphone delivers audio, mutes for typing and closes");
+    }
+}
+#endif

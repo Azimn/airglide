@@ -483,3 +483,121 @@ sealed partial class Speech
         catch (Exception e) { output.TryComplete(e); }
     }
 }
+
+#if DEBUG
+static partial class VoiceChecks
+{
+    // Stands in for a recognizer so the listener's own timing can be checked on a real interface thread.
+    sealed class Scripted : SpeechBackend
+    {
+        public int Starts, Cancels;
+        public bool Muted;
+        Action<SpeechRecognitionEvent>? handler;
+        public void CheckPermissions() { }
+        public bool HasMicrophone() => true;
+        public IReadOnlySet<Locale> SupportedLocales() => new HashSet<Locale> { new("en-US"), new("zh-CN") };
+        public bool SupportsOnDeviceRecognition(Locale locale) => true;
+        public void StartRecognition(Locale locale, Action<SpeechRecognitionEvent> onEvent) { Starts++; handler = onEvent; }
+        public void CancelRecognition() { Cancels++; handler = null; }
+        public void SetAudioMuted(bool muted) => Muted = muted;
+        public void EnsureEngineRunning(SoundMonitor sounds, Action<double> onLevel, Action onConfigurationChange) { }
+        public void RestartEngine(SoundMonitor sounds, Action<double> onLevel, Action onConfigurationChange) { }
+        public void StopAll() => handler = null;
+        public void Say(string text, bool final) => handler?.Invoke(new SpeechRecognitionEvent.Result(text, final));
+        public void Fail(Exception error) => handler?.Invoke(new SpeechRecognitionEvent.Error(error));
+    }
+
+    [Check]
+    static async Task StreamingListenerKeepsItsTurnsOnTheInterfaceThread()
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        bool sameThread = true;
+        var backend = new Scripted();
+        var speech = new Speech(new SoundMonitor(), backend, new Locale("en-US"),
+            new SpeechErrorPolicy(2, new[] { TimeSpan.FromMilliseconds(30) }),
+            playbackGate: new HostPlaybackGate(TimeSpan.FromMilliseconds(60)))
+        { TypedSwitchGuard = TimeSpan.FromMilliseconds(120) };
+        speech.OnStateChange = _ => sameThread &= Environment.CurrentManagedThreadId == thread;
+        var heard = new List<(string Text, bool Final)>();
+        var errors = new List<string>();
+        await speech.Start((text, final) => heard.Add((text, final)), _ => { }, errors.Add);
+
+        backend.Say("While you're doing that, can you", false);
+        speech.NotifyTypedInput("Can you hear me?");
+        backend.Say("While you're doing that, can you hear me?", true);
+        Checks.Check(heard.Count == 1 && !heard[0].Final && backend.Starts == 2,
+            "A typed correction retires the spoken hypothesis and its late final never runs");
+        await Task.Delay(160);
+        backend.Say("write that in red", true);
+        await speech.Start((text, final) => heard.Add((text, final)), _ => { }, errors.Add);
+        backend.Say("Write that in red.", true);
+        Checks.Check(heard.Count == 2 && heard[1] == ("write that in red", true),
+            "After the guard a spoken command runs once, even when recognition revises the same phrase");
+
+        speech.SetHostPlayback(HostPlaybackState.Assistant("Yes, I can hear you"));
+        bool paused = backend.Muted && speech.State is VoiceChannelState.PausedForPlayback;
+        speech.SetHostPlayback(HostPlaybackState.Inactive);
+        bool resumed = await Until(() => speech.State is VoiceChannelState.Listening && !backend.Muted, 3);
+        Checks.Check(paused && resumed, "Recognition pauses for the assistant's voice and resumes after it");
+
+        int starts = backend.Starts;
+        backend.Fail(SpeechRecognitionError.Interrupted());
+        bool recovering = speech.State is VoiceChannelState.Recovering;
+        bool recovered = await Until(() => backend.Starts == starts + 1 && speech.State is VoiceChannelState.Listening, 3);
+        backend.Fail(SpeechRecognitionError.NoSpeech());
+        Checks.Check(recovering && recovered && errors.Count == 0 && heard.Last() == ("", true) && sameThread,
+            "A recognizer error retries quietly and a long quiet period ends the turn without an error");
+        speech.SetLocale(new Locale("zh-CN"));
+        backend.Say("回车就可以了。", true);
+        speech.Stop();
+        Checks.Check(heard.Last() == ("回车就可以了。", true) && speech.ActiveLocale.Identifier == "zh-CN" &&
+            speech.State is VoiceChannelState.Idle, "The listening language changes without closing the microphone");
+    }
+
+    [Check]
+    static async Task DesktopRecognizerHearsARecordedFile()
+    {
+        string wav = Recording((0.2, 0), (0.6, 0.35f), (0.6, 0), (0.6, 0.35f), (30, 0));
+        try
+        {
+            double peak = 0, last = 1;
+            var capture = new WindowsSpeechBackend(wav);
+            capture.EnsureEngineRunning(new SoundMonitor(), level => { peak = Math.Max(peak, level); last = level; }, () => { });
+            bool loud = await Until(() => peak > 0.5, 5);
+            capture.SetAudioMuted(true);
+            await Task.Delay(150);
+            last = 1;
+            bool silent = await Until(() => last == 0, 3);
+            capture.StopAll();
+            Checks.Check(loud && silent, "The streaming engine meters its input and goes quiet while muted");
+
+            var errors = new List<string>();
+            var speech = new Speech(new SoundMonitor(), new WindowsSpeechBackend(wav));
+            if (!Speech.IsAvailable)
+            {
+                string message = "";
+                try { await speech.Start((_, _) => { }, _ => { }, errors.Add); }
+                catch (UserIssue issue) { message = issue.Message; }
+                Checks.Check(message.Contains("speech recognition language") && speech.State is VoiceChannelState.Idle,
+                    "Without a Windows recognizer the streaming listener declines with a way forward");
+                Checks.Check(true, "SKIP  No Windows speech recognizer is installed here, so live recognition did not run");
+                return;
+            }
+            int events = 0;
+            await speech.Start((_, _) => events++, _ => { }, errors.Add);
+            bool listening = speech.State is VoiceChannelState.Listening;
+            await Task.Delay(2500);
+            speech.NotifyTypedInput("Can you hear me?");
+            speech.SetHostPlayback(HostPlaybackState.Assistant("Yes, I can hear you"));
+            bool paused = speech.State is VoiceChannelState.PausedForPlayback;
+            speech.SetHostPlayback(HostPlaybackState.Inactive);
+            bool resumed = await Until(() => speech.State is VoiceChannelState.Listening, 3);
+            await Task.Delay(500);
+            speech.Stop();
+            Checks.Check(listening && paused && resumed && errors.Count == 0 && speech.State is VoiceChannelState.Idle,
+                $"The Windows recognizer listens to a recording through a typed correction and playback ({events} results)");
+        }
+        finally { File.Delete(wav); }
+    }
+}
+#endif

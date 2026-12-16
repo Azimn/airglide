@@ -753,7 +753,8 @@ sealed record RecoveryPolicy
         }
 
         if (lowered.Contains("target window changed")
-            || lowered.Contains("target changed")
+            // Desktop.Verify's own sentence on Windows; the Mac's display and playback messages say more and stay failures.
+            || lowered.StartsWith("target changed.", StringComparison.Ordinal)
             || lowered.Contains("active app or display changed")
             || lowered.Contains("display changed")
             || lowered.Contains("bring the intended window forward"))

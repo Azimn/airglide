@@ -303,6 +303,9 @@ public class InterruptionSourceTests
         Assert.Equal(
             new OperationOutcome.TargetChanged("Expected target", "Target changed. Request the action again."),
             policy.Classify(new Exception("Target changed. Request the action again.")));
+        foreach (string message in new[] { "Display target changed before capture. Retry on the active display.",
+            "Display target changed during capture.", "Target changed during playback operation. Verify the active media or display and retry." })
+            Assert.Equal(new OperationOutcome.Failed(OutcomeSource.Controller, message, Retryable: false), policy.Classify(new UserIssue(message)));
         Assert.Equal(
             new OperationOutcome.Failed(OutcomeSource.Network, "API returned HTTP 503.", Retryable: true),
             policy.Classify(new UserIssue("API returned HTTP 503.")));

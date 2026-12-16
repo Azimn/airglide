@@ -330,6 +330,7 @@ public class ProviderCatalogTests
         Assert.EndsWith("User request: Open notes", guided);
         Assert.DoesNotContain("\r", guided);
         string acting = Provider.Instruction("Go", Array.Empty<string>(), Array.Empty<Step>(), control: true);
+        Assert.Contains("scroll (x,y,pixels as a Windows wheel delta, 120 per notch,", acting);
         Assert.Contains("or key (text one of [\"return\", \"tab\", \"escape\", \"left\", \"right\", \"up\", \"down\", \"delete\"]).", acting);
         Assert.Contains("e.g. {\"action\":\"click\",\"control\":2}.", acting);
         Assert.Contains("Current reply (data): null\n", acting);

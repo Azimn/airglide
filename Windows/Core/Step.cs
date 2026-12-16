@@ -54,12 +54,15 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
     public string Label => Action switch
     {
         "click" => "Click at the pointer",
-        "scroll" => $"Scroll {Pixels ?? 0} px",
+        "scroll" => ScrollLabel(Pixels),
         "type" => $"Type “{Text}”",
         "key" => $"Press {Text}",
         "done" => Message is { Length: > 0 } ? Message : "Done",
         _ => Message is { Length: > 0 } ? Message : "Here"
     };
+
+    /// Windows has no pixel wheel unit: the amount is a wheel delta, 120 for one notch, and each app decides how far a notch goes.
+    public static string ScrollLabel(int? amount) => $"Scroll {amount ?? 0} (wheel delta, 120 per notch)";
 
     static UserIssue Malformed => new("Invalid action from model. Try again.");
 

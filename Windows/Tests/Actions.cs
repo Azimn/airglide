@@ -72,7 +72,7 @@ public class Actions
     public void TestActionLabels()
     {
         Assert.Equal("Click at the pointer", new Step("click", X: 0.5, Y: 0.5).Label);
-        Assert.Equal("Scroll -240 px", new Step("scroll", X: 0.5, Y: 0.5, Pixels: -240).Label);
+        Assert.Equal("Scroll -240 (wheel delta, 120 per notch)", new Step("scroll", X: 0.5, Y: 0.5, Pixels: -240).Label);
         Assert.Equal("Type “hello”", new Step("type", Text: "hello").Label);
         Assert.Equal("Press return", new Step("key", Text: "return").Label);
         Assert.Equal("Done", new Step("done").Label);

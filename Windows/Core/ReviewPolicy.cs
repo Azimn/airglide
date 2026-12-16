@@ -654,7 +654,7 @@ static partial class ReviewPolicy
     public static string Label(Step step) => step.Action switch
     {
         "click" => "Click at the pointer",
-        "scroll" => $"Scroll {step.Pixels ?? 0} px",
+        "scroll" => Step.ScrollLabel(step.Pixels),
         "type" => $"Type “{step.Text}”",
         "key" => $"Press {step.Text}",
         "done" => string.IsNullOrEmpty(step.Message) ? "Done" : step.Message,

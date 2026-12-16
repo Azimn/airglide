@@ -283,8 +283,13 @@ static class SystemDisplays
             $"work {d.VisibleFrame.X},{d.VisibleFrame.Y} {d.VisibleFrame.Width}x{d.VisibleFrame.Height} scale {d.Scale:0.##} " +
             $"main {d.IsMain} builtin {d.IsBuiltin} mirrored {d.IsMirrored} online {d.IsOnline}")
             .Append("state " + state.GetType().Name));
+        nint before = Foreground();
         var frontmost = new SystemPrimaryFocusProbe().FrontmostApp();
-        Checks.Check(frontmost.Pid == null || frontmost.Pid > 0, "The frontmost app is read without changing it");
+        nint after = Foreground();
+        int owner = 0;
+        if (before != 0) ThreadProcess(before, out owner);
+        Checks.Check(before == after && (frontmost.Pid == null || (before != 0 && frontmost.Pid == owner)),
+            "The frontmost app is read without changing it, and it owns the window in front");
     }
 
     [Check]
@@ -311,12 +316,14 @@ static class SystemDisplays
             }, 0);
             foreach (nint listener in listeners) SendMessageTimeoutW(listener, 0x007E, screen.BitsPerPixel, size, 2, 2000, out _);
             for (int wait = 0; wait < 40 && seen == 0; wait++) await Task.Delay(50);
-            if (seen > 0) Checks.Check(true, "A display change message reaches observers on the interface thread");
-            else Checks.Skip("This session has no window that receives display change messages");
+            if (listeners.Count == 0) Checks.Skip("This session has no window that receives display change messages");
+            else Checks.Check(seen > 0, "A display change message reaches observers on the interface thread");
         }
         finally { DisplayTopology.ScreenParametersChanged -= observer; }
     }
 
+    [DllImport("user32", EntryPoint = "GetForegroundWindow")] static extern nint Foreground();
+    [DllImport("user32", EntryPoint = "GetWindowThreadProcessId")] static extern uint ThreadProcess(nint window, out int process);
     delegate bool WindowVisit(nint window, nint data);
     [DllImport("user32")] static extern bool EnumWindows(WindowVisit visit, nint data);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, StringBuilder name, int capacity);

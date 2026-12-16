@@ -562,4 +562,20 @@ public class SideDeskTests
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
     }
+
+    [Fact]
+    public void TopologyStatesCompareByTheirDisplays()
+    {
+        var a = new DisplayTopology(new[] { primaryDesc, rightExternalDesc }).Classify(primaryDesc.Desktop);
+        var b = new DisplayTopology(new[] { primaryDesc, rightExternalDesc }).Classify(primaryDesc.Desktop);
+        Assert.IsType<DisplayTopologyState.Extended>(a);
+        Assert.True(a.Equals(b));
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+        Assert.True(new DisplayTopologyState.Mirrored(primaryDesc, new List<DisplayDescriptor> { primaryDesc })
+            .Equals(new DisplayTopologyState.Mirrored(primaryDesc, new[] { primaryDesc })));
+        Assert.True(new DisplayTopologyState.HostDisconnected(9, new List<DisplayDescriptor> { primaryDesc })
+            .Equals(new DisplayTopologyState.HostDisconnected(9, new[] { primaryDesc })));
+        Assert.False(new DisplayTopologyState.HostDisconnected(9, new[] { primaryDesc })
+            .Equals(new DisplayTopologyState.HostDisconnected(9, new[] { rightExternalDesc })));
+    }
 }

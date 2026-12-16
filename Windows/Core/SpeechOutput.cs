@@ -20,6 +20,8 @@ sealed record SpeechItem
     public SpeechSource Source { get; }
     public bool ExplicitSelection { get; }
     public string? VoiceID { get; }
+    /// The assistant whose reply this is, if any.
+    public Guid? Owner { get; init; }
     /// Spoken or read-aloud content is strictly data and is never dispatched as commands.
     public bool TreatAsCommand => false;
 
@@ -175,10 +177,15 @@ sealed partial class SpeechOutput
         };
     }
 
-    public bool SpeakReply(string text) => Enqueue(new SpeechItem(text, SpeechSource.Reply, false));
+    public bool SpeakReply(string text, Guid? owner = null) =>
+        Enqueue(new SpeechItem(text, SpeechSource.Reply, false) { Owner = owner });
 
-    public bool SpeakSelected(string text, SpeechSource source = SpeechSource.Selection, string? voiceID = null) =>
-        Enqueue(new SpeechItem(text, source, true, voiceID));
+    public bool SpeakSelected(string text, SpeechSource source = SpeechSource.Selection, string? voiceID = null,
+        Guid? owner = null) =>
+        Enqueue(new SpeechItem(text, source, true, voiceID) { Owner = owner });
+
+    /// Whether something of this owner is being read aloud, or waits its turn to be.
+    public bool Reads(Guid owner) => CurrentItem?.Owner == owner || queuedItems.Any(item => item.Owner == owner);
 
     public bool Enqueue(SpeechItem item)
     {

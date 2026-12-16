@@ -8,7 +8,10 @@ sealed partial class Worker
     partial void CloseSide()
     {
         Side?.Close();
+        Side = null;
     }
+
+    partial void SideOpen(ref bool open) => open = Side?.IsOpen == true;
 }
 
 #if DEBUG

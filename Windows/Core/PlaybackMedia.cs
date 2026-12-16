@@ -617,6 +617,9 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
 
     public string CurrentTargetID => currentURL == null ? state.PlayerName : LocalMediaVault.PathOf(currentURL);
 
+    /// The transport's own state, which stops at a pause or at the end.
+    public bool IsPlaying => transport.IsPlaying;
+
     public LocalAVMediaPlayer(LocalMediaVault vault, MediaTransport? transport = null)
     {
         this.vault = vault;

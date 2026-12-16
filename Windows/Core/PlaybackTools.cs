@@ -248,6 +248,9 @@ sealed partial class PlaybackTools
     Dictionary<AudioSourceKind, AudioChannelState> audioChannels;
     CancellationTokenSource? activeTask;
 
+    /// Whether media this assistant opened is playing now.
+    public bool Playing => Player.IsPlaying;
+
     public PlaybackTools(
         LocalMediaVault? vault = null,
         MediaPlayerBridge? player = null,

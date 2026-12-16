@@ -398,6 +398,27 @@ public class SoundClassifierTests
         monitor.Stop();
     }
 
+    [Fact]
+    public async Task FilesAreReadOffTheCallersThread()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string folder = Path.Combine(AppPaths.Data, "sounds-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            // A pipe with no writer blocks whoever reads it, as a slow disk or network share would.
+            string pipe = Path.Combine(folder, "slow.wav");
+            using (var make = System.Diagnostics.Process.Start("mkfifo", pipe)) make.WaitForExit();
+            var started = Task.Factory.StartNew(() => SoundMonitor.ClassifyFile(pipe, Sharp), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+            bool returned = started.Wait(TimeSpan.FromSeconds(2));
+            await File.WriteAllTextAsync(pipe, "not audio");
+            Assert.True(returned);
+            var issue = await Assert.ThrowsAsync<UserIssue>(async () => await await started);
+            Assert.Equal("Could not read audio file: slow.wav", issue.Message);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
     static void Feed(SoundMonitor monitor, float[] samples)
     {
         for (int offset = 0; offset < samples.Length; offset += 320)

@@ -602,17 +602,23 @@ sealed partial class SoundMonitor
         string name = Path.GetFileName(path);
         if (!File.Exists(path)) throw new UserIssue($"Audio file not found: {name}");
 
-        float[]? samples = null;
-        double rate = 0;
-        try
+        // Reading and decoding stay off the caller's thread, as the Mac never reads on the main actor.
+        var (samples, rate) = await Task.Run(() =>
         {
-            if (!ReadWave(File.ReadAllBytes(path), ref samples, ref rate)) ReadMedia(path, ref samples, ref rate);
-        }
-        catch (Exception e) when (e is not UserIssue and not OperationCanceledException)
-        {
-            throw new UserIssue($"Could not read audio file: {name}", e);
-        }
-        if (samples == null) throw new UserIssue($"Could not read audio file: {name}");
+            token.ThrowIfCancellationRequested();
+            float[]? read = null;
+            double readRate = 0;
+            try
+            {
+                if (!ReadWave(File.ReadAllBytes(path), ref read, ref readRate)) ReadMedia(path, ref read, ref readRate);
+            }
+            catch (Exception e) when (e is not UserIssue and not OperationCanceledException)
+            {
+                throw new UserIssue($"Could not read audio file: {name}", e);
+            }
+            if (read == null) throw new UserIssue($"Could not read audio file: {name}");
+            return (read, readRate);
+        }, token);
         if (rate <= 0 || samples.Length == 0) return new List<AudioTriggerEvent>();
         return await ClassifySamples(samples, rate, cues, new AudioSourcePath.RecordedFile(name), config, token);
     }

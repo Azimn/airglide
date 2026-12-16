@@ -314,6 +314,11 @@ public class ProviderLimitsTests
         var shield = Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("reveal"), offline)).Notice;
         Assert.Equal("Offline mode: no screen or audio data is sent to an external provider.", shield?.LocalRetentionNote);
         Assert.Equal(new ReviewDecision.Allow(null), ReviewPolicy.EvaluateCommand(new Step("answer", Text: "Hi"), offline));
+        // A summary writes a note like a document, and an action the policy does not know is never run unseen.
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("summary"), offline));
+        var summary = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("summary"), offline with { Provider = Profile.Anthropic })).Request;
+        Assert.Equal("Writing in Notepad", summary.ActionLabel);
+        Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("delete-everything"), offline));
 
         var cloud = new ReviewContext(Prompt: "Work it out", Provider: Profile.Anthropic);
         var sum = Assert.IsType<ReviewDecision.RequireReview>(

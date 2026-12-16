@@ -388,7 +388,7 @@ sealed class Session
 
     // All requests hold the input lane until the decision and the target recheck.
     async Task Confirm(Step step, Worker worker, CancellationToken token, string? controlName = null,
-        CGRect? controlFrame = null, bool required = false)
+        CGRect? controlFrame = null, bool required = false, Step? command = null)
     {
         token.ThrowIfCancellationRequested();
         if (takeover.ExplicitHumanControl)
@@ -400,6 +400,19 @@ sealed class Session
         {
             var context = Desktop.ReviewContext(worker.Title, Settings, Target(), automatic) with { DraftOnly = worker.Plan.DraftOnly };
             switch (ReviewPolicy.Evaluate(step, controlName, context))
+            {
+                case ReviewDecision.Allow: return;
+                case ReviewDecision.MissingConsent missing: throw new UserIssue(missing.Message);
+                case ReviewDecision.Block block: throw new UserIssue(block.Message);
+                case ReviewDecision.RequireReview needed: request = needed.Request; break;
+                default: throw new UserIssue("Review dismissed.");
+            }
+        }
+        else if (command != null)
+        {
+            // A local tool asks first only where the review policy says so.
+            var context = Desktop.ReviewContext(worker.Title, Settings, Target(), automatic) with { DraftOnly = worker.Plan.DraftOnly };
+            switch (ReviewPolicy.EvaluateCommand(command, context))
             {
                 case ReviewDecision.Allow: return;
                 case ReviewDecision.MissingConsent missing: throw new UserIssue(missing.Message);
@@ -996,7 +1009,7 @@ sealed class Session
                     throw new UserIssue("Couldn’t identify a unique visible control. Try the exact label.");
                 else if (!local && direct is { Action: "calculate" } sum) step = new("done", Calculator.Evaluate(sum.Text));
                 else if (local) step = await RunTool(worker, config, display, token);
-                else if (direct != null && nativeActions) step = new("done", await Execute(direct, worker, display, true, token));
+                else if (direct != null && nativeActions) step = new("done", await Execute(direct, worker, display, token));
                 else step = await RunVision(worker, config!, display, last, token);
                 token.ThrowIfCancellationRequested();
                 if (!worker.IsCurrent(generation)) return;
@@ -1355,14 +1368,14 @@ sealed class Session
         return point;
     }
 
-    async Task<string> Execute(Step command, Worker worker, Desktop display, bool confirmNative, CancellationToken token)
+    async Task<string> Execute(Step command, Worker worker, Desktop display, CancellationToken token)
     {
         worker.Progress = Tools.Progress(command.Action);
         if (command.Action == "answer") return (await Desktop.Perform(command, worker, display, token)).Message;
         return await inputLane.Run(worker.Id, async () =>
         {
             if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
-            if (confirmNative) await Confirm(new Step("done", Tools.Progress(command.Action)), worker, token);
+            await Confirm(new Step("done", Tools.Progress(command.Action)), worker, token, command: command);
             try { return (await Desktop.Perform(command, worker, display, token)).Message; }
             finally { inputLane.DidChangeDesktop(); }
         }, token);
@@ -1387,7 +1400,7 @@ sealed class Session
                 }
                 else throw new UserIssue("Choose a model in Settings to continue.");
                 token.ThrowIfCancellationRequested();
-                message = await Execute(command, worker, display, false, token);
+                message = await Execute(command, worker, display, token);
             }
             token.ThrowIfCancellationRequested();
             if (worker.FollowUps.Count == 0) return new Step("done", message);

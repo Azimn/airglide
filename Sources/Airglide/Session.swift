@@ -55,11 +55,12 @@ final class Session: ObservableObject {
     var openRules: () -> Void = {}
     private var nextAppTrigger = ContinuousClock.now
     private let localSpeech = LocalSpeech()
-    private var lastSound = ContinuousClock.now
+    private var endpoint = VoiceEndpoint()
+    private var room = SoundFloor()
+    private var lastLevel: ContinuousClock.Instant?
     private var voiceTask: Task<Void, Never>?
     private var voiceTurn = UUID()
     private var silence: Task<Void, Never>?
-    private var partial = ""
     private var job: Task<Void, Never>?
     private let reviewGate = ReviewGate()
 
@@ -358,7 +359,7 @@ final class Session: ObservableObject {
                 })
                 // Renew an idle recognition task without disturbing a live utterance.
                 try await Task.sleep(for: .seconds(45))
-                while !partial.isEmpty || ContinuousClock.now < lastSound + .seconds(1) {
+                while endpoint.isOpen || endpoint.heardSound(within: .seconds(1), of: .now) {
                     try await Task.sleep(for: .seconds(1))
                 }
                 if listening && !speaking && !Task.isCancelled { startDictation() }
@@ -369,7 +370,10 @@ final class Session: ObservableObject {
     }
 
     private func updateLevel(_ input: Double) {
-        if input > 0.08 { lastSound = .now }
+        let now = ContinuousClock.now
+        let elapsed = lastLevel.map { (now - $0).inSeconds } ?? 0
+        lastLevel = now
+        if room.hears(input, after: elapsed) { endpoint.heardSound(at: now) }
         let level = meter.level
         let next = level + (input - level) * (input > level ? 0.48 : 0.16)
         if abs(next - level) > 0.002 { meter.level = next }
@@ -378,25 +382,23 @@ final class Session: ObservableObject {
     private func heard(_ words: String, final: Bool) {
         guard listening, !speaking else { return }
         if words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if final && partial.isEmpty { startDictation(afterIdle: true) }
+            if final && !endpoint.isOpen { startDictation(afterIdle: true) }
             return
         }
-        if !final && words == partial { return }
-        partial = words
-        if !running && reply == nil { status = words }
+        guard endpoint.hear(words, at: .now) || final else { return }
+        if !running && reply == nil { status = endpoint.text }
         silence?.cancel()
         silence = Task {
             if !final {
+                // The sentence ends on a real pause: no new words and no sound.
                 do {
-                    try await Task.sleep(for: .milliseconds(150))
-                    while ContinuousClock.now < lastSound + .milliseconds(360) {
-                        try await Task.sleep(until: lastSound + .milliseconds(360), clock: .continuous)
+                    while let due = endpoint.deadline, ContinuousClock.now < due {
+                        try await Task.sleep(until: due, clock: .continuous)
                     }
                 } catch { return }
             }
-            guard !Task.isCancelled else { return }
-            partial = ""
-            voiceCommand(words)
+            guard !Task.isCancelled, endpoint.isOpen else { return }
+            voiceCommand(endpoint.finish())
             if listening { startDictation() }
         }
     }
@@ -423,7 +425,9 @@ final class Session: ObservableObject {
     private func stopVoice() {
         voiceTurn = UUID()
         sounds.stop()
-        partial = ""
+        endpoint.cancel()
+        room.reset()
+        lastLevel = nil
         voiceTask?.cancel()
         silence?.cancel()
         speech.stop()
@@ -443,9 +447,9 @@ final class Session: ObservableObject {
             }
             // A typed correction supersedes a recognition hypothesis still
             // waiting for silence. Its late final must never execute too.
-            if listening && !partial.isEmpty {
+            if listening && endpoint.isOpen {
                 silence?.cancel()
-                partial = ""
+                endpoint.cancel()
                 startDictation()
             }
             draft = ""
@@ -1115,7 +1119,7 @@ final class Session: ObservableObject {
         if gated {
             sounds.stop()
             silence?.cancel()
-            partial = ""
+            endpoint.cancel()
             if CommandLine.value("--whisper") == nil {
                 voiceTurn = UUID()
                 voiceTask?.cancel()

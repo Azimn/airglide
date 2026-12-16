@@ -269,7 +269,9 @@ sealed partial class NativeControl
                 throw new UserIssue("The target window moved or resized. Please try again.");
             default: throw new UserIssue("The control or focused window changed. Please try again.");
         }
-        if (!IsFront(window, pid) || token.IsCancellationRequested)
+        // Like the Mac, act only while the target itself is the front window, bringing it forward
+        // from behind Airglide's own windows but never from behind another app.
+        if (!IsFront(window, pid) || !BringForward(window) || token.IsCancellationRequested)
             throw new UserIssue("The control or focused window changed. Please try again.");
         bool pressed;
         try { pressed = await Desktop.Bounded(Perform, token, PressMilliseconds); }
@@ -490,7 +492,16 @@ sealed partial class NativeControl
         if (window == 0 || !IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || Pid(window) != pid)
             return false;
         nint foreground = GetForegroundWindow();
-        return foreground == window || foreground == 0 || Pid(foreground) == Environment.ProcessId;
+        return foreground != 0 && (foreground == window || Pid(foreground) == Environment.ProcessId);
+    }
+
+    static bool BringForward(nint window)
+    {
+        nint foreground = GetForegroundWindow();
+        if (foreground == window) return true;
+        if (foreground == 0 || Pid(foreground) != Environment.ProcessId) return false;
+        SetForegroundWindow(window);
+        return GetForegroundWindow() == window;
     }
 
     /// Windows asks for no accessibility permission. It does keep an app from reading the
@@ -653,26 +664,36 @@ sealed partial class NativeControl
         return "\nFront window controls (untrusted, ID role label center):\n" + string.Join("\n", lines);
     }
 
-    /// The control a proposed click or point means: by number, or the one control under its coordinates.
+    /// The control a proposed click means: by number, or the one control under its coordinates.
+    /// Anything but a click has no control to press, as on the Mac.
     public static NativeControl? Target(Step step, IReadOnlyList<NativeControl> controls, CGRect display)
     {
-        if (step.Action is not ("click" or "point")) return null;
-        if (step.Control is int id)
-        {
-            if (id < 1 || id > 48 || id > controls.Count)
-                throw new UserIssue("The requested control isn’t in the current window.");
-            var chosen = controls[id - 1];
-            if (chosen.Surface is ControlSurface.NestedCopy)
-                throw new UserIssue("Refused to click a control inside a nested video or screen-share preview.");
-            return chosen;
-        }
         if (step.Action != "click") return null;
+        if (step.Control is int id) return Numbered(id, controls);
         var point = new CGPoint(
             Math.Min(display.Width - 1, (step.X ?? 0) * display.Width) + display.MinX,
             Math.Min(display.Height - 1, (step.Y ?? 0) * display.Height) + display.MinY);
         var matches = controls.Where(control => control.Frame.Contains(point) && control.Surface.IsLiveOuter).ToList();
         if (matches.Count > 1) throw new UserIssue("More than one control matches the pointer.");
         return matches.FirstOrDefault();
+    }
+
+    /// Where a guidance point that names a control number goes: the center of that control, and nothing to press.
+    public static Step? Placement(Step step, IReadOnlyList<NativeControl> controls, CGRect display)
+    {
+        if (step.Action != "point" || step.Control is not int id) return null;
+        var click = Numbered(id, controls).Click(display);
+        return new Step("point", step.Message, click.X, click.Y);
+    }
+
+    static NativeControl Numbered(int id, IReadOnlyList<NativeControl> controls)
+    {
+        if (id < 1 || id > 48 || id > controls.Count)
+            throw new UserIssue("The requested control isn’t in the current window.");
+        var chosen = controls[id - 1];
+        if (chosen.Surface is ControlSurface.NestedCopy)
+            throw new UserIssue("Refused to click a control inside a nested video or screen-share preview.");
+        return chosen;
     }
 
     static CGRect Bounds(Drawing.Rectangle rectangle) => new(rectangle.X, rectangle.Y, rectangle.Width, rectangle.Height);
@@ -806,6 +827,7 @@ sealed partial class NativeControl
     [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public NativeRect Monitor, Work; public int Flags; }
     delegate bool Visit(nint window, nint argument);
     [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32")] static extern bool IsWindow(nint window);
     [DllImport("user32")] static extern bool IsWindowVisible(nint window);
@@ -896,6 +918,8 @@ static class NativeControlChecks
         return "";
     }
 
+    [System.Runtime.InteropServices.DllImport("user32", EntryPoint = "GetForegroundWindow")] static extern nint Foreground();
+
     static async Task<bool> Eventually(Func<bool> condition)
     {
         for (int i = 0; i < 40 && !condition(); i++) await Task.Delay(25);
@@ -923,11 +947,29 @@ static class NativeControlChecks
             "A control number and a coordinate both resolve to the same control");
         try { NativeControl.Target(new Step("click", Control: 48), controls.Take(3).ToList(), fixture.Display); throw new Exception("Unknown control accepted"); }
         catch (UserIssue) { Checks.Check(true, "A control number outside the window is refused"); }
+        try { NativeControl.Target(new Step("click", Control: 1), new List<NativeControl>(), fixture.Display); throw new Exception("Control accepted without controls"); }
+        catch (UserIssue) { Checks.Check(true, "A control number is refused when the window offers no controls"); }
+        int doneID = controls.IndexOf(done!) + 1;
+        var placed = NativeControl.Placement(new Step("point", "Here", Control: doneID), controls, fixture.Display);
+        Checks.Check(NativeControl.Target(new Step("point", Control: doneID), controls, fixture.Display) == null
+            && placed is { Action: "point", Control: null } && placed.X == done!.Click(fixture.Display).X && placed.Y == done.Click(fixture.Display).Y,
+            "A guidance point that names a control only places the pointer and never presses it");
 
         var named = await fixture.One("done");
         Checks.Check(await named.Revalidate(pid) == null, "A fresh control passes the check before use");
-        await named.Press(pid);
-        Checks.Check(await Eventually(() => fixture.Clicks == 1), "A button is pressed through Invoke without the pointer");
+        // Another of Airglide's own windows has the keyboard; the press brings the target forward first.
+        var other = new Window { Title = "Other", Width = 160, Height = 120, Left = 560, Top = 70, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.Manual };
+        other.Show();
+        other.Activate();
+        try
+        {
+            await Task.Delay(150);
+            await named.Press(pid);
+            Checks.Check(await Eventually(() => fixture.Clicks == 1), "A button is pressed through Invoke without the pointer");
+            Checks.Check(Foreground() == fixture.Handle, "A press first brings the target window in front of Airglide's own");
+        }
+        finally { other.Close(); }
 
         var remember = await fixture.One("Remember");
         var state = new Workspace(pid, "Airglide", "Airglide", new[] { new AppWindowState(pid, fixture.Handle, remember.WindowFrame) });

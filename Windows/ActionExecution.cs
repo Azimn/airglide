@@ -87,8 +87,7 @@ sealed class LiveDesktopDriver : DesktopDriver
         try
         {
             using var full = new Drawing.Bitmap(screen.Width, screen.Height);
-            using (var g = Drawing.Graphics.FromImage(full))
-                g.CopyFromScreen(screen.Location, Drawing.Point.Empty, screen.Size);
+            ScreenCopy.Into(full, screen.X, screen.Y);
             double scale = Math.Min(1, 1600.0 / Math.Max(screen.Width, screen.Height));
             using var bytes = new MemoryStream();
             var codec = Drawing.Imaging.ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == Drawing.Imaging.ImageFormat.Jpeg.Guid);
@@ -356,6 +355,34 @@ sealed class LiveDesktopDriver : DesktopDriver
     [DllImport("advapi32")] static extern nint GetSidSubAuthority(nint sid, int index);
 }
 
+/// Copies part of the screen with CAPTUREBLT, so other apps' layered windows (drop-downs, menus, tooltips)
+/// are in the picture. Airglide's own windows stay out through their capture exclusion.
+static class ScreenCopy
+{
+    public static void Into(Drawing.Bitmap bitmap, int left, int top)
+    {
+        using var g = Drawing.Graphics.FromImage(bitmap);
+        nint screen = GetDC(0);
+        if (screen == 0) throw new System.ComponentModel.Win32Exception();
+        nint target = g.GetHdc();
+        try
+        {
+            if (!BitBlt(target, 0, 0, bitmap.Width, bitmap.Height, screen, left, top, 0x00CC0020 | 0x40000000))
+                throw new System.ComponentModel.Win32Exception();
+        }
+        finally
+        {
+            g.ReleaseHdc(target);
+            ReleaseDC(0, screen);
+        }
+    }
+
+    [DllImport("user32")] static extern nint GetDC(nint window);
+    [DllImport("user32")] static extern int ReleaseDC(nint window, nint dc);
+    [DllImport("gdi32", SetLastError = true)] static extern bool BitBlt(nint target, int x, int y, int width, int height, nint source,
+        int fromX, int fromY, uint operation);
+}
+
 static class ActionExecutionSetup
 {
     // Core asks for the live driver through this, so it never names a Windows type.
@@ -392,6 +419,29 @@ static class ActionExecutionChecks
     {
         var point = element.PointToScreen(new Point(element.ActualWidth * x, element.ActualHeight * y));
         return new(Math.Floor(point.X), Math.Floor(point.Y));
+    }
+
+    [Check]
+    static async Task LayeredWindowsOfOtherKindsAreInTheModelsPicture()
+    {
+        var screen = Forms.Screen.PrimaryScreen!.Bounds;
+        var desktop = new Desktop { Screen = screen };
+        double dpi = VisualTreeHelper.GetDpi(desktop.Approval).DpiScaleX;
+        var before = (await desktop.Screenshot()).Pixels;
+        // A transparent-capable window, as WPF drop-downs and menus of other apps are.
+        var layered = new Window { WindowStyle = WindowStyle.None, AllowsTransparency = true, Topmost = true, ShowActivated = false,
+            ShowInTaskbar = false, Background = new SolidColorBrush(Color.FromArgb(250, 255, 0, 200)),
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = (screen.Left + screen.Width * 0.3) / dpi,
+            Top = (screen.Top + screen.Height * 0.3) / dpi, Width = screen.Width * 0.4 / dpi, Height = screen.Height * 0.4 / dpi };
+        try
+        {
+            layered.Show();
+            await Task.Delay(400);
+            var after = (await desktop.Screenshot()).Pixels;
+            var diff = PixelDiff.Compute(before, after, region: new CGRect(0.35, 0.35, 0.3, 0.3));
+            Checks.Check(diff.RegionRatio > 0.5, $"A layered window shows in the model's picture and counts as a change ({diff.RegionRatio:P0} of its area)");
+        }
+        finally { layered.Close(); }
     }
 
     [Check]

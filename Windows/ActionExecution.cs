@@ -452,3 +452,332 @@ static class ActionExecutionSetup
         HumanTakeoverMonitor.LiveProbe = () => new LiveHumanInputProbe();
     }
 }
+
+#if DEBUG
+static class ActionExecutionChecks
+{
+    static readonly int self = Environment.ProcessId;
+    static void Skip(string reason) => Checks.Check(true, "SKIP  " + reason);
+
+    static CancellationToken Within(int seconds) => new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token;
+
+    static async Task<bool> Until(Func<bool> condition, int milliseconds)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.ElapsedMilliseconds > milliseconds) return false;
+            await Task.Delay(25);
+        }
+        return true;
+    }
+
+    static async void Later(int milliseconds, Action action)
+    {
+        await Task.Delay(milliseconds);
+        action();
+    }
+
+    static CGPoint Center(FrameworkElement element, double x = 0.5, double y = 0.5)
+    {
+        var point = element.PointToScreen(new Point(element.ActualWidth * x, element.ActualHeight * y));
+        return new(Math.Floor(point.X), Math.Floor(point.Y));
+    }
+
+    [Check]
+    static async Task DriverReadsTheLiveDesktop()
+    {
+        var driver = new LiveDesktopDriver();
+        var screen = Forms.Screen.PrimaryScreen!.Bounds;
+        uint id = LiveDesktopDriver.DisplayID(screen);
+        var bounds = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
+        Checks.Check(id != 0 && driver.DisplayBounds(id) == bounds && driver.DisplayBounds(0).IsNull,
+            "A display is found again by its identifier and bounds");
+        var desktop = new Desktop { Screen = screen };
+        Checks.Check(desktop.Id == id && desktop.Bounds == bounds && desktop.Fork().Bounds == bounds &&
+            desktop.GlobalPoint(new(1, 1)) == new CGPoint(screen.Right - 1, screen.Bottom - 1) &&
+            desktop.GlobalPoint(new(0, 0)) == new CGPoint(screen.Left, screen.Top),
+            "Choosing a screen sets the bounds that input is checked against");
+        Checks.Check(driver.CurrentPointerLocation() is CGPoint pointer &&
+            pointer == new CGPoint(Forms.Cursor.Position.X, Forms.Cursor.Position.Y), "Pointer location matches Windows");
+        if (!driver.IsScreenCaptureAuthorized()) { Skip("The desktop is locked, so nothing can be captured"); return; }
+        var frame = await desktop.Screenshot(Within(15));
+        using var decoded = Drawing.Image.FromStream(new MemoryStream(frame.Jpeg));
+        Checks.Check(frame.Jpeg[0] == 0xFF && frame.Jpeg[1] == 0xD8 && frame.Pixels.Length == 128 * 80 &&
+            Math.Max(decoded.Width, decoded.Height) == Math.Min(1600, Math.Max(screen.Width, screen.Height)),
+            "A screenshot is a JPEG of at most 1600 pixels with a 128 by 80 sample");
+        try { await driver.CaptureScreen(id, bounds with { Width = bounds.Width + 1 }, Within(15)); }
+        catch (UserIssue e) when (e.Message.StartsWith("Display changed"))
+        {
+            Checks.Check(true, "A display with other bounds than observed is not captured");
+            return;
+        }
+        throw new Exception("Captured a display whose bounds changed");
+    }
+
+    [Check]
+    static async Task ObservationSeesAChangeAStallAndAClosedWindow()
+    {
+        var front = GetForegroundWindow();
+        bool closed = false;
+        var window = new Window { Width = 420, Height = 320, Topmost = true, Background = Brushes.White,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Title = "Airglide observation check" };
+        window.Closed += (_, _) => closed = true;
+        window.Show();
+        window.Activate();
+        try
+        {
+            var driver = new LiveDesktopDriver();
+            if (!await Until(() => driver.FrontmostPID() == self, 2000)) { Skip("Windows did not bring the fixture forward"); return; }
+            await Task.Delay(300);
+            var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var desktop = new Desktop { Screen = Forms.Screen.FromHandle(handle).Bounds };
+            Checks.Check(driver.HasVisibleWindow(self, handle, desktop.Bounds) && !driver.HasVisibleWindow(self, 1, desktop.Bounds) &&
+                !driver.HasVisibleWindow(self, handle, new CGRect(desktop.Bounds.MaxX + 10, 0, 10, 10)),
+                "A window is visible only by its own handle and on its own display");
+            var baseline = (await desktop.Screenshot(Within(15))).Pixels;
+
+            var strict = new ObservationPolicy(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(40), 12, 0.9, null, 2, false, handle);
+            var clock = Stopwatch.StartNew();
+            var stalled = await desktop.ObserveChange(baseline, self, strict, token: Within(15));
+            Checks.Check(stalled.Outcome == ObservationOutcome.Stalled && !stalled.Changed && stalled.Samples >= 1 &&
+                stalled.TargetWindowPresent && stalled.Elapsed >= strict.Timeout && clock.Elapsed < TimeSpan.FromSeconds(5),
+                $"An unchanged display stalls after a bounded wait ({stalled.Elapsed.TotalMilliseconds:F0} ms, {stalled.Samples} samples)");
+
+            var middle = Center((FrameworkElement)window.Content ?? window);
+            var focus = new CGPoint((middle.X - desktop.Bounds.MinX) / desktop.Bounds.Width, (middle.Y - desktop.Bounds.MinY) / desktop.Bounds.Height);
+            var watch = (ObservationPolicy.Default with { Timeout = TimeSpan.FromSeconds(4) }).Focused(focus);
+            Later(150, () => window.Background = Brushes.Black);
+            var changed = await desktop.ObserveChange(baseline, self, watch, token: Within(15));
+            Checks.Check(changed.Outcome == ObservationOutcome.Changed && changed.Changed && (changed.PixelDiff.RegionRatio ?? 0) >= 0.5 &&
+                changed.Jpeg != null && changed.Elapsed < TimeSpan.FromSeconds(4),
+                $"A repainted window is seen as a change ({changed.Elapsed.TotalMilliseconds:F0} ms)");
+
+            Later(150, window.Close);
+            Checks.Check(await desktop.WaitForWindowDisappearance(self, handle, TimeSpan.FromSeconds(4), token: Within(15)) &&
+                !driver.HasVisibleWindow(self, handle, desktop.Bounds), "A closed window is seen to disappear");
+        }
+        finally
+        {
+            if (!closed) window.Close();
+            if (front != 0) SetForegroundWindow(front);
+        }
+    }
+
+    [Check]
+    static async Task DriverSendsPointerAndKeysToAFixture()
+    {
+        var front = GetForegroundWindow();
+        var cursor = Forms.Cursor.Position;
+        int presses = 0, downs = 0, drags = 0, ups = 0;
+        var button = Btn("Press", () => presses++);
+        var box = new TextBox { Width = 260, Margin = new(8) };
+        var lines = new StackPanel();
+        for (int i = 0; i < 60; i++) lines.Children.Add(new TextBlock { Text = "Line " + i, Height = 20 });
+        var list = new ScrollViewer { Height = 80, Content = lines, Margin = new(8) };
+        var pad = new Border { Height = 70, Background = Brushes.LightGray, Margin = new(8) };
+        pad.MouseLeftButtonDown += (_, _) => downs++;
+        pad.MouseLeftButtonUp += (_, _) => ups++;
+        pad.MouseMove += (_, e) => { if (e.LeftButton == System.Windows.Input.MouseButtonState.Pressed) drags++; };
+        var stack = new StackPanel();
+        foreach (UIElement item in new UIElement[] { button, box, list, pad }) stack.Children.Add(item);
+        var window = new Window { Content = stack, Width = 420, Height = 400, Topmost = true, Background = Brushes.White,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Title = "Airglide input check" };
+        window.Show();
+        window.Activate();
+        try
+        {
+            var driver = new LiveDesktopDriver();
+            if (!await Until(() => driver.FrontmostPID() == self, 2000)) { Skip("Windows did not bring the fixture forward"); return; }
+            await Task.Delay(300);
+            LiveHumanInputProbe.Start();
+            var probe = new LiveHumanInputProbe();
+            var seen = LiveHumanInputProbe.Seen;
+
+            var target = Center(button);
+            driver.PostMouseMove(target);
+            Checks.Check(driver.CurrentPointerLocation() == target, "The pointer lands on the exact pixel");
+            try
+            {
+                driver.VerifyHit(target, self);
+                throw new Exception("Airglide accepted its own window as a target");
+            }
+            catch (UserIssue) { Checks.Check(true, "Airglide’s own windows are never a click target"); }
+            try
+            {
+                driver.VerifyHit(target, 4);
+                throw new Exception("A point in another app's window passed the hit check");
+            }
+            catch (UserIssue e) when (e.Message.Contains("outside the focused window"))
+            { Checks.Check(true, "A point that belongs to another app fails the hit check"); }
+
+            driver.PostMouseClick(target, PointerButton.Left, 1, KeyModifiers.None);
+            if (!await Until(() => presses == 1, 2000)) throw new Exception("A sent click did not press the button");
+            Checks.Check(true, "A sent click presses the button under it once");
+
+            box.Focus();
+            await Task.Delay(100);
+            driver.PostKeyDown(0x41, KeyModifiers.None, Array.Empty<char>());
+            driver.PostKeyUp(0x41, KeyModifiers.None, Array.Empty<char>());
+            driver.PostKeyDown(0x41, KeyModifiers.Shift, Array.Empty<char>());
+            driver.PostKeyUp(0x41, KeyModifiers.Shift, Array.Empty<char>());
+            foreach (string element in new[] { "é", "苹", "😀" })
+            {
+                driver.PostKeyDown(0, KeyModifiers.None, element.ToCharArray());
+                driver.PostKeyUp(0, KeyModifiers.None, element.ToCharArray());
+            }
+            if (!await Until(() => box.Text == "aAé苹😀", 2000)) throw new Exception("Typed keys arrived as “" + box.Text + "”");
+            Checks.Check(GetAsyncKeyState(0x10) >= 0, "Keys, a held modifier and Unicode text arrive in order, and Shift is released");
+
+            driver.PostScroll(Center(list), -240, 0);
+            if (!await Until(() => list.VerticalOffset > 0, 2000)) throw new Exception("A sent wheel turn did not scroll the list");
+            Checks.Check(true, "A wheel turn scrolls the list under the pointer");
+
+            driver.PostMouseDown(Center(pad, 0.2), PointerButton.Left, KeyModifiers.None);
+            foreach (double x in new[] { 0.4, 0.6, 0.8 })
+            {
+                await Task.Delay(30);
+                driver.PostMouseDrag(Center(pad, x), PointerButton.Left);
+            }
+            await Task.Delay(30);
+            driver.PostMouseUp(Center(pad, 0.8), PointerButton.Left, KeyModifiers.None);
+            if (!await Until(() => ups == 1, 2000)) throw new Exception($"A drag arrived as {downs} presses, {drags} moves, {ups} releases");
+            Checks.Check(downs == 1 && drags >= 2 && GetAsyncKeyState(0x01) >= 0, "A drag presses, moves and releases the button");
+
+            var after = LiveHumanInputProbe.Seen;
+            Checks.Check(LiveHumanInputProbe.Listening && after.Injected > seen.Injected, "The input probe sees the events Airglide sends");
+            if (after.Hardware == seen.Hardware)
+                Checks.Check(probe.SecondsSinceLastHardwareInput() is not double age || age > 0.12,
+                    "Input that Airglide sends is not taken for the person’s");
+            else Skip("Someone used the keyboard or mouse during the check");
+
+            var monitor = new HumanTakeoverMonitor(probe);
+            monitor.ResumeAssistantControl();
+            var rest = Center(pad, 0.5);
+            monitor.RecordSyntheticPointer(rest);
+            driver.PostMouseMove(rest);
+            Checks.Check(monitor.CheckTakeover(self, self) == null, "The pointer Airglide moved is still Airglide’s");
+            driver.PostMouseMove(new(rest.X + 60, rest.Y));
+            Checks.Check(monitor.CheckTakeover(self, self)?.Kind == HumanTakeoverKind.PointerMoved && monitor.IsHumanInControl,
+                "A pointer that leaves the place Airglide put it means the person took over");
+
+            var desktop = new Desktop { Screen = Forms.Screen.FromHandle(new System.Windows.Interop.WindowInteropHelper(window).Handle).Bounds };
+            try
+            {
+                await desktop.Perform(new DesktopInput.Key("a"), self, token: Within(5));
+                throw new Exception("Airglide sent input to itself");
+            }
+            catch (UserIssue e) when (e.Message.StartsWith("The active app or display changed"))
+            { Checks.Check(box.Text == "aAé苹😀", "Airglide never sends input to its own windows"); }
+        }
+        finally
+        {
+            window.Close();
+            SetCursorPos(cursor.X, cursor.Y);
+            if (front != 0) SetForegroundWindow(front);
+        }
+    }
+
+    [Check]
+    static async Task InputReachesAnotherAppOnceAndIsObserved()
+    {
+        string notepad = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "notepad.exe");
+        if (!File.Exists(notepad)) { Skip("Notepad is not installed"); return; }
+        var front = GetForegroundWindow();
+        var cursor = Forms.Cursor.Position;
+        var driver = new LiveDesktopDriver();
+        var started = new List<Process>();
+
+        async Task<(Process App, nint Window)?> Open()
+        {
+            var app = Process.Start(new ProcessStartInfo(notepad) { UseShellExecute = false });
+            if (app == null) return null;
+            started.Add(app);
+            nint window = 0;
+            bool ready = await Until(() =>
+            {
+                if (app.HasExited) return true;
+                app.Refresh();
+                window = app.MainWindowHandle;
+                return window != 0;
+            }, 8000);
+            if (!ready || window == 0) return null;
+            SetForegroundWindow(window);
+            if (!await Until(() => GetForegroundWindow() == window, 3000)) return null;
+            await Task.Delay(300);
+            return (app, window);
+        }
+
+        static string Text(nint window)
+        {
+            nint field = FindWindowExW(window, 0, "Edit", null);
+            var text = new StringBuilder(512);
+            if (field != 0) SendMessageTimeoutW(field, 0x000D, text.Capacity, text, 0x0002, 1000, out _);
+            return text.ToString();
+        }
+
+        try
+        {
+            if (await Open() is not var (first, firstWindow)) { Skip("Notepad did not open a window in front"); return; }
+            if (FindWindowExW(firstWindow, 0, "Edit", null) == 0) { Skip("This Notepad has no classic text field"); return; }
+            var desktop = new Desktop { Screen = Forms.Screen.FromHandle(firstWindow).Bounds };
+            var tracker = new ActionLatencyTracker();
+            var close = await desktop.ExecuteAndObserve(new DesktopInput.Key("f4", KeyModifiers.Alt), first.Id,
+                baseline: Array.Empty<byte>(), policy: ObservationPolicy.WindowClose(firstWindow, TimeSpan.FromSeconds(5)),
+                tracker: tracker, token: Within(20));
+            Checks.Check(close.Observation.Outcome == ObservationOutcome.WindowClosed && close.Attempts == 1 &&
+                !close.Observation.TargetWindowPresent && close.Metrics is { VerifiedActionCount: 1, DispatchedActionCount: 1 },
+                "Alt+F4 is sent once and the window is seen to close · " + close.Metrics?.Summary);
+            try
+            {
+                await desktop.Perform(new DesktopInput.Key("left"), first.Id, token: Within(5));
+                throw new Exception("A closed window accepted input");
+            }
+            catch (UserIssue e) when (e.Message.StartsWith("The active app or display changed"))
+            { Checks.Check(true, "A closed window takes no further input"); }
+
+            if (await Open() is not var (second, window)) { Skip("Notepad did not open a second window in front"); return; }
+            await desktop.Perform(new DesktopInput.Type("Airglide ✓"), second.Id, token: Within(10));
+            if (!await Until(() => Text(window) == "Airglide ✓", 2000)) throw new Exception("Inserted text arrived as “" + Text(window) + "”");
+            Checks.Check(true, "Text is inserted into the focused field of another app in one step");
+            await desktop.Perform(new DesktopInput.Key("a", KeyModifiers.None, 3), second.Id, token: Within(10));
+            if (!await Until(() => Text(window) == "Airglide ✓aaa", 2000)) throw new Exception("Repeated keys arrived as “" + Text(window) + "”");
+            Checks.Check(true, "A repeated key arrives the stated number of times");
+            await desktop.Perform(new DesktopInput.Key("a", KeyModifiers.Ctrl), second.Id, token: Within(10));
+            await Task.Delay(100);
+            await desktop.Perform(new DesktopInput.Type("Done"), second.Id, token: Within(10));
+            if (!await Until(() => Text(window) == "Done", 2000)) throw new Exception("Replacing the selection left “" + Text(window) + "”");
+            Checks.Check(true, "Ctrl+A then text replaces what was selected");
+
+            var baseline = (await desktop.Screenshot(Within(15))).Pixels;
+            var quiet = await desktop.ExecuteAndObserve(new DesktopInput.Key("end"), second.Id, baseline: baseline,
+                policy: new ObservationPolicy(TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(40), 12, 0.9, null, 2, false, window),
+                retry: ExecutionRetryPolicy.Safe(3), token: Within(20));
+            Checks.Check(quiet.Observation.Outcome == ObservationOutcome.Stalled && quiet.Attempts == 1 && Text(window) == "Done",
+                "An input with no visible effect is sent once, reported as stalled and not repeated");
+
+            second.Kill();
+            Checks.Check(await desktop.WaitForWindowDisappearance(second.Id, window, TimeSpan.FromSeconds(5), token: Within(15)),
+                "The window of an app that ended is seen to disappear");
+        }
+        finally
+        {
+            foreach (var app in started)
+            {
+                try { if (!app.HasExited) app.Kill(); }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                app.Dispose();
+            }
+            SetCursorPos(cursor.X, cursor.Y);
+            if (front != 0) SetForegroundWindow(front);
+        }
+    }
+
+    [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32")] static extern short GetAsyncKeyState(int key);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern nint FindWindowExW(nint parent, nint after, string? kind, string? title);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern nint SendMessageTimeoutW(nint window, uint message, nint w, StringBuilder l, uint flags, uint timeout, out nint result);
+}
+#endif

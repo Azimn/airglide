@@ -61,7 +61,7 @@ sealed class FakeDesktop : ISessionDesktop
 
     public bool CanControl { get; set; } = true;
     public bool CanCapture { get; set; }
-    public readonly Desktop Screen = new(1, new CGRect(0, 0, 1000, 800));
+    public Desktop Screen = new(1, new CGRect(0, 0, 1000, 800));
     public readonly List<FakeControl> Controls = new();
     public FakeSelection Field = new();
     public Desktop Display(Worker worker) => Screen;

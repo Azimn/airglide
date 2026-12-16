@@ -219,6 +219,60 @@ final class EditingToolsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(savedVerification.savedURL).path))
     }
 
+    // MARK: - Clock times as speech recognizers write them
+
+    @MainActor
+    func testClockTimesAreReadTheWaySpeechIsWritten() async throws {
+        let display = try testDesktop()
+        let tools = EditingTools(outputDirectory: tempDir)
+        _ = try await tools.perform("Make a new square document 600", display: display)
+        _ = try await tools.perform("Draw a clock", display: display)
+
+        for spoken in ["Set the clock to 10:10", "Set the clock to 10.10", "set the clock to 10 10", "Set the clock to 1010",
+                       "Set the clock to 10:10am", "Set the clock to 10.10 p.m.", "Set the clock to 1010 PM",
+                       "Set the clock to ten ten"] {
+            _ = try await tools.perform("Set clock to 3:00", display: display)
+            XCTAssertTrue(EditingTools.accepts(spoken), spoken)
+            _ = try await tools.perform(spoken, display: display)
+            let clock = tools.vector.inspectClock()
+            XCTAssertEqual(clock.minuteAngleDegrees ?? -1, 60.0, accuracy: 0.1, spoken)
+            XCTAssertEqual(clock.hourAngleDegrees ?? -1, 305.0, accuracy: 0.1, spoken)
+        }
+
+        let others: [(spoken: String, hour: Double, minute: Double)] = [
+            ("Set the clock to 905", 272.5, 30.0),
+            ("Set the clock to ten oh five", 302.5, 30.0),
+            ("Set the clock to eleven forty-five", 352.5, 270.0),
+            ("Set the clock to seven o'clock", 210.0, 0.0),
+            ("Set the clock to seven o’clock", 210.0, 0.0)
+        ]
+        for time in others {
+            _ = try await tools.perform("Set clock to 3:00", display: display)
+            _ = try await tools.perform(time.spoken, display: display)
+            let clock = tools.vector.inspectClock()
+            XCTAssertEqual(clock.minuteAngleDegrees ?? -1, time.minute, accuracy: 0.1, time.spoken)
+            XCTAssertEqual(clock.hourAngleDegrees ?? -1, time.hour, accuracy: 0.1, time.spoken)
+        }
+
+        // A typed time with seconds reads as before.
+        _ = try await tools.perform("Set clock to 10:10:30", display: display)
+        XCTAssertEqual(tools.vector.inspectClock().minuteAngleDegrees ?? -1, 63.0, accuracy: 0.1)
+
+        // Digits that are no time are not taken for one.
+        for spoken in ["Set the clock to 1075", "Set the clock to 10.75", "Set the clock to 10 75", "Set the clock to 2400",
+                       "Set the clock to ten"] {
+            XCTAssertFalse(EditingTools.accepts(spoken), spoken)
+        }
+
+        // An impossible typed time is still reported rather than passed on.
+        do {
+            _ = try await tools.perform("Set clock to 25:00", display: display)
+            XCTFail("Expected an invalid clock time")
+        } catch let issue as UserIssue {
+            XCTAssertTrue(issue.localizedDescription.contains("valid clock time"))
+        }
+    }
+
     // MARK: - SD-34 & SD-36: Vector clock, timed repeated edits, cancellation & reopen
 
     @MainActor

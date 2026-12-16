@@ -27,6 +27,15 @@ final class Actions: XCTestCase {
         XCTAssertThrowsError(try Action(action: .type, text: "hello", control: 1).validated())
     }
 
+    func testTypedTextLeadInTakesTheCommaSpeechWrites() {
+        XCTAssertEqual(FocusedEdit("could you type the following: x = 1")?.text, "x = 1")
+        XCTAssertEqual(FocusedEdit("Type the following, x = 1")?.text, "x = 1")
+        XCTAssertEqual(FocusedEdit("type the following , “Hello 世界”")?.text, "Hello 世界")
+        // Without a colon or comma the words are part of the text.
+        XCTAssertEqual(FocusedEdit("type the following day works")?.text, "the following day works")
+        XCTAssertEqual(FocusedEdit("type the following,")?.text, "the following,")
+    }
+
     func testBoundaries() throws {
         let size = CGSize(width: 1400, height: 900)
         let click = try Action(action: .click, x: 1, y: 0.5).validated()

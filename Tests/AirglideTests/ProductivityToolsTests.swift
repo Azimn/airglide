@@ -275,6 +275,46 @@ final class ProductivityToolsTests: XCTestCase {
         XCTAssertEqual(restoredCrit.startMinute, 9 * 60 + 30)
     }
 
+    func testRescheduleTimesAreReadTheWaySpeechIsWritten() {
+        for spoken in ["Move the crit to Friday at 10:30", "Move the crit to Friday at 10.30", "move the crit to friday at 10 30",
+                       "Move the crit to Friday at 1030", "Move the crit to Friday at 10.30am.", "Move the crit to Friday at 10:30 a.m."] {
+            XCTAssertEqual(ProductivityIntent.parse(spoken),
+                           .rescheduleCalendarEvent(title: "crit", targetDay: "friday", targetTimeMinute: 10 * 60 + 30), spoken)
+        }
+        XCTAssertEqual(ProductivityIntent.parse("Move the crit to Friday at 2.30 p.m."),
+                       .rescheduleCalendarEvent(title: "crit", targetDay: "friday", targetTimeMinute: 14 * 60 + 30))
+        XCTAssertEqual(ProductivityIntent.parse("Move the crit to Friday at 930"),
+                       .rescheduleCalendarEvent(title: "crit", targetDay: "friday", targetTimeMinute: 9 * 60 + 30))
+        // Typed hours read as before.
+        XCTAssertEqual(ProductivityIntent.parse("Move the crit to Friday at 3"),
+                       .rescheduleCalendarEvent(title: "crit", targetDay: "friday", targetTimeMinute: 3 * 60))
+        // Digits that are no time move nothing.
+        for spoken in ["Move the crit to Friday at 1075", "Move the crit to Friday at 10.75", "Move the crit to Friday at noon"] {
+            XCTAssertNil(ProductivityIntent.parse(spoken), spoken)
+        }
+    }
+
+    @MainActor
+    func testSpokenRescheduleTimesMoveTheEvent() async throws {
+        let desktop = try makeDesktop()
+        let tools = sampleProductivityTools(storageDirectory: tempDir, host: MockProductivityHost())
+        let moves: [(spoken: String, minute: Int)] = [
+            ("Move the crit to Friday at 2.30 pm", 14 * 60 + 30),
+            ("move the crit to friday at 1400", 14 * 60),
+            ("Move the crit to Friday at 3 15 pm", 15 * 60 + 15),
+            ("Move the crit to Friday at 4:45 p.m.", 16 * 60 + 45)
+        ]
+        for move in moves {
+            XCTAssertTrue(ProductivityTools.accepts(move.spoken), move.spoken)
+            _ = try await tools.perform(move.spoken, display: desktop)
+            let receipt = try XCTUnwrap(tools.lastCalendarMove, move.spoken)
+            XCTAssertEqual(receipt.newDay, .friday, move.spoken)
+            XCTAssertEqual(receipt.newStartMinute, move.minute, move.spoken)
+            XCTAssertEqual(receipt.resolvedConflictWith, [], move.spoken)
+        }
+        XCTAssertFalse(ProductivityTools.accepts("Move the crit to Friday at 1075"))
+    }
+
     @MainActor
     func testSD26RecipeExtractionIllegibleLinesAndFakeCheckoutStoppingAtReview() async throws {
         let desktop = try makeDesktop()

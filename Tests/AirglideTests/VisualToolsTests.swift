@@ -153,6 +153,42 @@ final class VisualToolsTests: XCTestCase {
         }
     }
 
+    func testDiagramTopicsAreHeardWithOrWithoutTheColon() {
+        for spoken in ["add to diagram: Model under Speed", "Add to Diagram, Model under Speed", "add to diagram Model under Speed"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Model", parent: "Speed", isSummary: false), spoken)
+        }
+        XCTAssertEqual(VisualIntent.parse("Diagram topic, Model"), .addDiagramTopic(label: "Model", parent: nil, isSummary: false))
+        for spoken in ["Add summary to diagram: Ship it", "Add summary to diagram, Ship it", "add summary to diagram Ship it",
+                       "Add red summary to diagram, Ship it"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addDiagramTopic(label: "Ship it", parent: nil, isSummary: true), spoken)
+        }
+        for spoken in ["add canvas note: Keep it", "Add canvas note, Keep it", "add canvas note Keep it"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addAnnotation(text: "Keep it", kind: .note), spoken)
+        }
+        for spoken in ["add canvas task: Check export", "Add canvas task, Check export", "add canvas task Check export"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addAnnotation(text: "Check export", kind: .task), spoken)
+        }
+        for spoken in ["Transcribe to canvas: Pose approved", "Transcribe to canvas, Pose approved", "transcribe to canvas Pose approved"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .addAnnotation(text: "Pose approved", kind: .transcript), spoken)
+        }
+        for spoken in ["Start live diagram: Roadmap", "Start live diagram, Roadmap", "Open live diagram, Roadmap"] {
+            XCTAssertEqual(VisualIntent.parse(spoken), .startLiveDiagram(title: "Roadmap"), spoken)
+        }
+        // Only the comma right after the lead-in names the diagram.
+        XCTAssertEqual(VisualIntent.parse("draw what we talk about in a graphical way, live"), .startLiveDiagram(title: nil))
+        XCTAssertEqual(VisualIntent.parse("Start live diagram"), .startLiveDiagram(title: nil))
+        for spoken in ["Annotate paused frame: Speaker", "Annotate paused frame, Speaker", "annotate paused frame Speaker"] {
+            XCTAssertEqual(PlaybackCommand.parse(spoken), .addFieldMarking(kind: "text", detail: "Speaker"), spoken)
+        }
+
+        // A lead-in with nothing after it, or inside a longer word, adds nothing.
+        for spoken in ["add to diagram", "add to diagram,", "add to diagrams Model", "add canvas notes Keep it", "transcribe to canvas,"] {
+            XCTAssertNil(VisualIntent.parse(spoken), spoken)
+        }
+        XCTAssertNil(PlaybackCommand.parse("annotate paused frame"))
+        XCTAssertNil(PlaybackCommand.parse("annotate paused frames Speaker"))
+    }
+
     // MARK: - SD-29 · Route, Terrain & Derived Chart Overlay
 
     func testSD29RouteOverlayValidationRecordsMismatchesAndRendersWithoutAccumulation() throws {
@@ -397,6 +433,33 @@ final class VisualToolsTests: XCTestCase {
             XCTAssertTrue(issue.localizedDescription.contains("stopped"))
             XCTAssertEqual(tools.diagram.nodes.count, 5)
         }
+    }
+
+    func testSpokenDiagramAndCanvasRequestsRunWithoutTheColon() async throws {
+        let display = try testDesktop()
+        let tools = makeTools()
+
+        _ = try await tools.perform("Start live diagram, Roadmap", display: display)
+        XCTAssertTrue(tools.diagram.isDrawing)
+        XCTAssertEqual(tools.diagram.title, "Roadmap")
+        _ = try await tools.perform("Add to Diagram, Model under Speed", display: display)
+        _ = try await tools.perform("add to diagram Network under Speed", display: display)
+        _ = try await tools.perform("Add summary to diagram, Latency budget", display: display)
+        XCTAssertEqual(tools.diagram.topicOrder, ["Speed", "Model", "Network", "Latency budget"])
+        XCTAssertEqual(tools.diagram.edges.count, 2)
+        XCTAssertEqual(tools.diagram.nodes.first(where: { $0.label == "Latency budget" })?.isSummary, true)
+
+        _ = try await tools.perform("Add canvas task, Keep task list visible", display: display)
+        _ = try await tools.perform("add canvas note Answers stay on right panel", display: display)
+        _ = try await tools.perform("Transcribe to canvas, Initial pose approved", display: display)
+        XCTAssertEqual(tools.portrait.annotations.map(\.kind), [.task, .note, .transcript])
+        XCTAssertEqual(tools.portrait.annotations.map(\.text),
+                       ["Keep task list visible", "Answers stay on right panel", "Initial pose approved"])
+
+        // A comma later in the request is no title.
+        let other = makeTools()
+        _ = try await other.perform("draw what we talk about in a graphical way, live", display: display)
+        XCTAssertEqual(other.diagram.title, "Live Discussion")
     }
 
     // MARK: - SD-58 · Countdown Reference, Portrait & Persistent Annotations

@@ -433,14 +433,15 @@ enum VisualIntent: Equatable, Sendable {
            lower.hasPrefix("start live diagram") ||
            lower.hasPrefix("start diagram in excalidraw") ||
            lower.hasPrefix("open live diagram") {
-            let title = extractAfterColon(trimmed)
+            let title = extractLiveDiagramTitle(trimmed)
             return .startLiveDiagram(title: title)
         }
-        if let prefix = trimmed.range(of: #"(?i)^(?:add red summary to diagram|add summary to diagram)\s*:\s*"#, options: .regularExpression) {
+        // Speech recognizers rarely write the colon after a lead-in: a comma or nothing counts too.
+        if let prefix = trimmed.range(of: #"(?i)^(?:add red summary to diagram|add summary to diagram)(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
             let label = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !label.isEmpty { return .addDiagramTopic(label: label, parent: nil, isSummary: true) }
         }
-        if let prefix = trimmed.range(of: #"(?i)^(?:add to diagram|diagram topic)\s*:\s*"#, options: .regularExpression) {
+        if let prefix = trimmed.range(of: #"(?i)^(?:add to diagram|diagram topic)(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
             let rest = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if let under = rest.range(of: #"(?i)\s+under\s+"#, options: .regularExpression) {
                 let label = String(rest[..<under.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -505,14 +506,14 @@ enum VisualIntent: Equatable, Sendable {
             }
         }
 
-        if let prefix = trimmed.range(of: #"(?i)^add canvas (note|task)\s*:\s*"#, options: .regularExpression) {
+        if let prefix = trimmed.range(of: #"(?i)^add canvas (note|task)(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
             let header = String(trimmed[prefix]).lowercased()
             let text = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
                 return .addAnnotation(text: text, kind: header.contains("task") ? .task : .note)
             }
         }
-        if let prefix = trimmed.range(of: #"(?i)^transcribe to canvas\s*:\s*"#, options: .regularExpression) {
+        if let prefix = trimmed.range(of: #"(?i)^transcribe to canvas(?:\s*[:,]\s*|\s+)"#, options: .regularExpression) {
             let text = String(trimmed[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
                 return .addAnnotation(text: text, kind: .transcript)
@@ -579,6 +580,17 @@ enum VisualIntent: Equatable, Sendable {
     private static func extractAfterColon(_ text: String) -> String? {
         guard let idx = text.firstIndex(of: ":") else { return nil }
         let tail = String(text[text.index(after: idx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return tail.isEmpty ? nil : tail
+    }
+
+    // A title follows the colon, or the comma a speech recognizer writes in its place right after
+    // the lead-in: "Start live diagram, Roadmap". Other commas stay part of the request, so
+    // "draw what we talk about in a graphical way, live" keeps the default title.
+    private static func extractLiveDiagramTitle(_ text: String) -> String? {
+        if text.contains(":") { return extractAfterColon(text) }
+        guard let lead = text.range(of: #"(?i)^(?:start live diagram|start diagram in excalidraw|open live diagram)\s*,"#,
+                                    options: .regularExpression) else { return nil }
+        let tail = String(text[lead.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         return tail.isEmpty ? nil : tail
     }
 

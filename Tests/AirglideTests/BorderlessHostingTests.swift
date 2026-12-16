@@ -36,29 +36,6 @@ final class BorderlessHostingTests: XCTestCase {
         }
     }
 
-    func testSideDeskFrameIsWholeOnThePixelGrid() {
-        let areas = [
-            CGRect(x: 0, y: 0, width: 1512, height: 944.5),
-            CGRect(x: -1920, y: 23.5, width: 1920, height: 1032.3),
-            CGRect(x: 1512, y: -1440, width: 2560, height: 1415),
-            CGRect(x: 0, y: 0, width: 1013.7, height: 701.1),
-            CGRect(x: 0, y: 0, width: 0, height: 0)
-        ]
-        for area in areas {
-            for scale in [CGFloat(1), 2, 3, 0, .nan] {
-                let frame = SideDesk.panelFrame(in: area, scale: scale)
-                let pixel = scale.isFinite && scale >= 1 ? scale : 1
-                for value in [frame.minX, frame.minY, frame.width, frame.height] {
-                    XCTAssertTrue(value.isFinite)
-                    XCTAssertEqual((value * pixel).rounded(), value * pixel, accuracy: 0.0001, "\(area) \(scale)")
-                }
-                XCTAssertLessThanOrEqual(frame.width, 960)
-                XCTAssertLessThanOrEqual(frame.height, 680)
-                XCTAssertEqual(frame.midX, area.midX, accuracy: 1)
-            }
-        }
-    }
-
     func testCommandPanelFrameIsWholeOnThePixelGrid() {
         for scale in [CGFloat(1), 2] {
             let frame = PanelPlacement.panelFrame(anchor: CGPoint(x: 756.25, y: 911.5),

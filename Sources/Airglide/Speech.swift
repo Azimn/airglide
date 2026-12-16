@@ -175,12 +175,19 @@ final class AppleSpeechBackend: SpeechBackend {
             sounds.append(rate: buffer.format.sampleRate) {
                 (0..<count).map { samples[$0 * buffer.stride] }
             }
-            var power: Float = 0
-            for index in 0..<count {
-                let sample = samples[index * buffer.stride]
-                power += sample * sample
+            // The voice can be on any channel of the input device, so meter the loudest one.
+            let channels = buffer.format.isInterleaved ? 1 : Int(buffer.format.channelCount)
+            var loudest: Float = 0
+            for channel in 0..<max(1, channels) {
+                guard let data = buffer.floatChannelData?[channel] else { continue }
+                var power: Float = 0
+                for index in 0..<count {
+                    let sample = data[index * buffer.stride]
+                    power += sample * sample
+                }
+                loudest = max(loudest, power)
             }
-            let level = min(1, Double(sqrt(power / Float(count))) * 10)
+            let level = min(1, Double(sqrt(loudest / Float(count))) * 10)
             Task { @MainActor in
                 if self?.capture == token { onLevel(level) }
             }

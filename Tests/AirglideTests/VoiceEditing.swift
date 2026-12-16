@@ -152,16 +152,24 @@ final class VoiceEditing: XCTestCase {
         let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)), speech: mic)
         session.launchSettings = Settings()
         session.toggleMic()
-        for (index, text) in ["", "Can you hear me?", "Meanwhile, can you hear me?", "stop listening"].enumerated() {
-            let deadline = ContinuousClock.now + .seconds(2)
-            while mic.turns <= index && ContinuousClock.now < deadline {
+        // A recognizer final starts a new task; each request runs once its words settle.
+        for (text, requests) in [("", 0), ("Can you hear me?", 1), ("Meanwhile, can you hear me?", 2)] {
+            let ready = ContinuousClock.now + .seconds(2)
+            while mic.turns == 0 && ContinuousClock.now < ready {
                 try await Task.sleep(for: .milliseconds(5))
             }
-            XCTAssertEqual(mic.turns, index + 1)
+            let turns = mic.turns
+            mic.transcript?(text, true)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while (session.workers.count < requests || mic.turns <= turns) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(session.workers.count, requests)
             XCTAssertTrue(session.listening)
             XCTAssertEqual(mic.stops, 0)
-            mic.transcript?(text, true)
         }
+        mic.transcript?("stop listening", true)
         await Task.yield()
         XCTAssertFalse(session.listening)
         XCTAssertEqual(mic.stops, 1)
@@ -210,10 +218,12 @@ final class VoiceEditing: XCTestCase {
     func testUtteranceUsesSilenceAndResets() {
         var detector = Utterance()
         let chunk = [Float](repeating: 0.08, count: 1600)
-        for level in [0.0, 0.8, 0.8, 0, 0, 0, 0.9, 0, 0, 0] {
+        // Half a second of quiet inside a sentence does not end it.
+        for level in [0.0, 0.8, 0.8, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0] {
             XCTAssertNil(detector.append(chunk, rate: 16000, level: level))
         }
-        XCTAssertNotNil(detector.append(chunk, rate: 16000, level: 0))
+        let ended = (0..<3).compactMap { _ in detector.append(chunk, rate: 16000, level: 0) }
+        XCTAssertEqual(ended.count, 1)
         XCTAssertNil(detector.append(chunk, rate: 16000, level: 0))
     }
 

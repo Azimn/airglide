@@ -414,7 +414,10 @@ final class ContinuousVoiceTests: XCTestCase {
 
         // First transient error retries automatically and recovers.
         backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 203))
-        try await Task.sleep(for: .milliseconds(60))
+        let recovery = ContinuousClock.now + .seconds(2)
+        while backend.recognitionStarts < 2 && ContinuousClock.now < recovery {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertEqual(backend.recognitionStarts, 2)
         XCTAssertTrue(states.contains(.recovering(attempt: 1)))
         XCTAssertEqual(errors, [])
@@ -429,13 +432,13 @@ final class ContinuousVoiceTests: XCTestCase {
             onLevel: { _ in },
             onError: { errors.append($0) }
         )
-        // Each error lands on a live recognition task: wait for the retry to restart one first,
-        // since an error sent while the retry is still backing off has nowhere to go.
         for _ in 0..<3 {
+            // Wait for each retry to start, however busy the machine is.
             let starts = backend.recognitionStarts
             backend.emitError(NSError(domain: "kAFAssistantErrorDomain", code: 1101))
-            for _ in 0..<100 where backend.recognitionStarts == starts && errors.isEmpty {
-                try await Task.sleep(for: .milliseconds(20))
+            let deadline = ContinuousClock.now + .seconds(2)
+            while backend.recognitionStarts == starts && errors.isEmpty && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
             }
         }
         XCTAssertEqual(errors.count, 1)
@@ -520,9 +523,9 @@ final class ContinuousVoiceTests: XCTestCase {
         let wavURL = try AudioFixture.writeWav(segments: [
             .init(durationSeconds: 0.15, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 1 (Mandarin)
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 2 (Duplicate Mandarin -> deduped)
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.35, amplitude: 0.35), // Utterance 3 (Revised Mandarin)
             .init(durationSeconds: 0.45, amplitude: 0)
         ])
@@ -696,9 +699,9 @@ final class ContinuousVoiceTests: XCTestCase {
         XCTAssertTrue(backend.audioMuted)
         XCTAssertEqual(speech.state, .pausedForPlayback(.assistantSpeech))
         speech.setHostPlayback(.inactive)
-        try await Task.sleep(for: .milliseconds(80))
-        for _ in 0..<100 where backend.audioMuted || speech.state != .listening {
-            try await Task.sleep(for: .milliseconds(20))
+        let resumed = ContinuousClock.now + .seconds(2)
+        while speech.state != .listening && ContinuousClock.now < resumed {
+            try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertFalse(backend.audioMuted)
         XCTAssertEqual(speech.state, .listening)
@@ -707,7 +710,7 @@ final class ContinuousVoiceTests: XCTestCase {
         let wavURL = try AudioFixture.writeWav(segments: [
             .init(durationSeconds: 0.1, amplitude: 0),
             .init(durationSeconds: 0.3, amplitude: 0.35), // Echo of host read-aloud -> suppressed
-            .init(durationSeconds: 0.45, amplitude: 0),
+            .init(durationSeconds: 0.9, amplitude: 0),
             .init(durationSeconds: 0.3, amplitude: 0.35), // Distinct new Mandarin command -> allowed
             .init(durationSeconds: 0.45, amplitude: 0)
         ])

@@ -10,7 +10,8 @@ extension CommandLine {
 // The mic and file reader feed the same detector, measured in samples, not UI ticks.
 struct Utterance {
     var voiceThreshold: Double = 0.065
-    var silenceSeconds: Double = 0.38
+    // The same pause ends a sentence in both speech engines.
+    var silenceSeconds: Double = VoiceEndpoint.Timing().pause.inSeconds
     var maxSeconds: Double = 18
     var minVoicedSeconds: Double = 0.12
     var leadInSeconds: Double = 0.18
@@ -217,7 +218,7 @@ final class LocalSpeech {
                     await Task.yield()
                 }
             }
-            consume(Array(repeating: 0, count: Int(format.sampleRate * 0.4)), format.sampleRate)
+            consume(Array(repeating: 0, count: Int(format.sampleRate * (detector.silenceSeconds + 0.05))), format.sampleRate)
             await decode?.value
             if generation == token {
                 active = false

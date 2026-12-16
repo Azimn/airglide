@@ -89,9 +89,9 @@ final class Workers: XCTestCase {
         second.fly(Action(action: .point, x: 0.8, y: 0.7), in: size)
         XCTAssertEqual(first.flight?.target.x, 200)
         XCTAssertEqual(second.flight?.target.x, 800)
-        // The cursor expires after 10 ms; a busy runner can take much longer to get there.
-        for _ in 0..<100 where first.flight != nil {
-            try await Task.sleep(for: .milliseconds(20))
+        let expired = ContinuousClock.now + .seconds(2)
+        while first.flight != nil && ContinuousClock.now < expired {
+            try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertNil(first.flight)
         XCTAssertNotNil(second.flight)

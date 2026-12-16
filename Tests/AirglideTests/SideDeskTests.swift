@@ -449,4 +449,23 @@ final class SideDeskTests: XCTestCase {
         XCTAssertEqual(metrics.dedicatedStopLatency, .milliseconds(5))
         XCTAssertEqual(metrics.dedicatedStopWasFaster, true)
     }
+
+    @MainActor
+    func testSidePanelFrameUsesWholePointsInsideTheVisibleArea() {
+        let areas = [CGRect(x: 0, y: 25, width: 1440, height: 875),
+                     CGRect(x: 1440.5, y: 0, width: 1511.3, height: 944.7),
+                     CGRect(x: -1920, y: 23, width: 1920, height: 1057),
+                     CGRect(x: 0, y: 0, width: 1000.4, height: 700.6)]
+        for area in areas {
+            let frame = SideDesk.panelFrame(in: area)
+            for value in [frame.minX, frame.minY, frame.width, frame.height] {
+                XCTAssertEqual(value, value.rounded(), "\(frame) on \(area)")
+            }
+            XCTAssertLessThanOrEqual(frame.width, 960)
+            XCTAssertLessThanOrEqual(frame.height, 680)
+            XCTAssertTrue(area.insetBy(dx: -1, dy: -1).contains(frame), "\(frame) on \(area)")
+            XCTAssertLessThanOrEqual(abs(frame.midX - area.midX), 1)
+            XCTAssertLessThanOrEqual(abs(frame.midY - area.midY), 1)
+        }
+    }
 }

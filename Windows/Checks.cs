@@ -19,6 +19,8 @@ static class Checks
         if (!condition) throw new Exception(message);
         File.AppendAllText(path,"PASS  "+message+"\n");
     }
+    /// Records that a check could not run here, for example without a microphone or a second display.
+    public static void Skip(string reason) => File.AppendAllText(path,"SKIP  "+reason+"\n");
     static void Reject(Action test,string name)
     {
         try { test(); }

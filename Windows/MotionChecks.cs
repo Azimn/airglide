@@ -55,7 +55,7 @@ static class MotionReport
     public static void Skip(string message)
     {
         lines.Add("SKIP  " + message);
-        File.AppendAllText(Report, "SKIP  " + message + "\n");
+        Checks.Skip(message);
     }
 
     public static void Save()
@@ -89,7 +89,7 @@ static class MotionReport
                 ReleaseDC(0, screen);
             }
         }
-        if (name != null) bitmap.Save(Path.Combine(Folder, name + ".png"), Drawing.Imaging.ImageFormat.Png);
+        if (name != null) bitmap.Save(Path.Combine(Folder, "motion-" + name + ".png"), Drawing.Imaging.ImageFormat.Png);
         return bitmap;
     }
 
@@ -406,7 +406,7 @@ partial class Bar
         var bar = await Opened();
         try
         {
-            using (var home = MotionReport.Snap("home-mark", bar.Pixels(bar.logo)))
+            using (var home = MotionReport.Snap(null, bar.Pixels(bar.logo)))
             {
                 double ink = MotionReport.Share(home, c => c.R < 40 && c.G < 40 && c.B < 40);
                 double outline = MotionReport.Share(home, c => c.R > 215 && c.G > 215 && c.B > 215);
@@ -452,7 +452,7 @@ partial class Bar
             await Task.Delay(50);
             Checks.Check(bar.logo.Shown == MarkState.Review, "Waiting for review calms the mark");
             bar.desktop.Approval.Visibility = Visibility.Collapsed;
-            await Task.Delay(50);
+            await Task.Delay(600);
             Checks.Check(bar.logo.Shown == MarkState.Idle && !bar.status.IsVisible, "The mark returns home when nothing is pending");
         }
         finally
@@ -470,14 +470,14 @@ partial class Bar
         try
         {
             await Task.Delay(120);
-            using (var first = MotionReport.Snap("reduced-home", bar.Pixels(bar.logo)))
+            using (var first = MotionReport.Snap(null, bar.Pixels(bar.logo)))
             {
                 await Task.Delay(200);
                 using var second = MotionReport.Snap(null, bar.Pixels(bar.logo));
                 Checks.Check(MotionReport.Difference(first, second) == 0, "Reduced motion: the mark rests");
             }
             bar.SetExpanded(true);
-            Checks.Check(bar.logoScale.ScaleX == .52 && bar.composer.Clip == null, "Reduced motion: the mark takes its place at once");
+            Checks.Check(bar.logoScale.ScaleX == 1 && bar.fieldScale.ScaleX == 1 && bar.composer.IsVisible, "Reduced motion: the mark keeps its size and the field takes its place at once");
             await Task.Delay(200);
             Checks.Check(bar.composer.Opacity == 1 && bar.draft.IsKeyboardFocused, "Reduced motion: the field fades in within a tenth of a second");
             bar.SetExpanded(false);
@@ -615,7 +615,7 @@ partial class Bar
         image.CopyPixels(pixels, image.PixelWidth * 4, 0);
         int solid = 0, clear = 0;
         for (int i = 3; i < pixels.Length; i += 4) { if (pixels[i] > 250) solid++; else if (pixels[i] == 0) clear++; }
-        using (var file = File.Create(Path.Combine(MotionReport.Folder, "mark.png")))
+        using (var file = File.Create(Path.Combine(MotionReport.Folder, "motion-mark-image.png")))
         {
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(image));

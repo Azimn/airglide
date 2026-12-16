@@ -23,7 +23,7 @@ file sealed class StubCaptureProvider : ScreenCaptureProvider
 
     public bool HasPermission() => Permitted;
 
-    public async Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DisplayTarget display, CancellationToken token)
+    public async Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         Attempts++;
@@ -52,7 +52,7 @@ file sealed class StubVideoRecorder : RegionVideoRecorder
         Delay = delay;
     }
 
-    public async Task<RecordedClip> RecordRegion(CGRect normalizedRect, double duration, DisplayTarget display, string destination, CancellationToken token)
+    public async Task<RecordedClip> RecordRegion(CGRect normalizedRect, double duration, DesktopDisplay display, string destination, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (Delay is TimeSpan delay)
@@ -88,7 +88,7 @@ public sealed class VisualToolsTests : IDisposable
         try { Directory.Delete(tempDir, true); } catch (IOException) { }
     }
 
-    static DisplayTarget TestDesktop() => new(@"\\.\DISPLAY1", new CGRect(0, 0, 1920, 1080));
+    static DesktopDisplay TestDesktop() => new(1, new CGRect(0, 0, 1920, 1080));
 
     VisualTools MakeTools(ScreenCaptureProvider? capture = null, RegionVideoRecorder? recorder = null,
         Func<TimeSpan, CancellationToken, Task>? sleep = null) =>

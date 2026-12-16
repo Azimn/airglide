@@ -3,10 +3,7 @@ using System.Security.Cryptography;
 
 namespace Airglide;
 
-/// The display a capture is taken from: its device name and its bounds in desktop pixels.
-readonly record struct DisplayTarget(string Id, CGRect Bounds);
-
-sealed record CapturedRegion(string Url, CGRect NormalizedRect, CGSize PixelSize, string DisplayID, string Sha256Hex, DateTimeOffset CapturedAt);
+sealed record CapturedRegion(string Url, CGRect NormalizedRect, CGSize PixelSize, uint DisplayID, string Sha256Hex, DateTimeOffset CapturedAt);
 
 sealed record RecordedClip(string Url, CGRect NormalizedRect, double RequestedDuration, double MeasuredDuration,
     int FileSizeBytes, int FrameCount, string Sha256Hex, bool IsNewFile);
@@ -17,12 +14,12 @@ sealed record DraftTransfer(string DraftURL, string Recipient, string Subject, s
 interface ScreenCaptureProvider
 {
     bool HasPermission();
-    Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DisplayTarget display, CancellationToken token);
+    Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DesktopDisplay display, CancellationToken token);
 }
 
 interface RegionVideoRecorder
 {
-    Task<RecordedClip> RecordRegion(CGRect normalizedRect, double duration, DisplayTarget display, string destination, CancellationToken token);
+    Task<RecordedClip> RecordRegion(CGRect normalizedRect, double duration, DesktopDisplay display, string destination, CancellationToken token);
 }
 
 static class VisualGeometry
@@ -49,7 +46,7 @@ static class VisualGeometry
 sealed class MissingScreenCaptureProvider : ScreenCaptureProvider
 {
     public bool HasPermission() => false;
-    public Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DisplayTarget display, CancellationToken token) =>
+    public Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DesktopDisplay display, CancellationToken token) =>
         throw new UserIssue("Allow screen capture in Settings before capturing a screen region.");
 }
 
@@ -67,7 +64,7 @@ sealed class LiveRegionVideoRecorder : RegionVideoRecorder
         this.sleep = sleep ?? Task.Delay;
     }
 
-    public async Task<RecordedClip> RecordRegion(CGRect normalizedRect, double duration, DisplayTarget display, string destination, CancellationToken token)
+    public async Task<RecordedClip> RecordRegion(CGRect normalizedRect, double duration, DesktopDisplay display, string destination, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!(duration >= 0.5 && duration <= 30.0)) throw new UserIssue("Region recording duration must be between 0.5 and 30 seconds.");
@@ -426,7 +423,7 @@ sealed partial class VisualTools
 
     public void RegisterQuotedAttachmentHash(string sha256Hex) => quotedAttachmentHashes.Add(sha256Hex);
 
-    public async Task<string> Perform(string input, DisplayTarget display, CancellationToken token = default)
+    public async Task<string> Perform(string input, DesktopDisplay display, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         switch (VisualIntent.Parse(input))
@@ -561,7 +558,7 @@ sealed partial class VisualTools
 
     // Region capture, recording and controlled transfer to a draft
 
-    public async Task<CapturedRegion> CaptureRegion(CGRect normalizedRect, DisplayTarget display, int retries = 1, CancellationToken token = default)
+    public async Task<CapturedRegion> CaptureRegion(CGRect normalizedRect, DesktopDisplay display, int retries = 1, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var region = VisualGeometry.ValidateNormalizedRect(normalizedRect);
@@ -604,7 +601,7 @@ sealed partial class VisualTools
         return draft;
     }
 
-    public async Task<(RecordedClip Clip, DraftTransfer? Draft)> RecordRegionVideo(CGRect normalizedRect, double duration, DisplayTarget display,
+    public async Task<(RecordedClip Clip, DraftTransfer? Draft)> RecordRegionVideo(CGRect normalizedRect, double duration, DesktopDisplay display,
         string? recipient = null, string? subject = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -662,7 +659,7 @@ sealed partial class VisualTools
 
     // Countdown reference, freehand drawing and annotations that stay put
 
-    public async Task<ReferenceSnapshot> RunCountdownAndCaptureReference(string subject, int seconds, CGRect region, DisplayTarget display,
+    public async Task<ReferenceSnapshot> RunCountdownAndCaptureReference(string subject, int seconds, CGRect region, DesktopDisplay display,
         Action<int>? onTick = null, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();

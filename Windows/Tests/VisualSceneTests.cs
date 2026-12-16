@@ -98,7 +98,7 @@ public class VisualSceneTests
     public async Task RecorderRefusesBadDurationsFramesAndCaptureAccess()
     {
         var denied = new LiveRegionVideoRecorder(new MissingScreenCaptureProvider());
-        var display = new DisplayTarget("display", new CGRect(0, 0, 100, 100));
+        var display = new DesktopDisplay(1, new CGRect(0, 0, 100, 100));
         var half = new CGRect(0.1, 0.1, 0.5, 0.5);
         string file = Path.Combine(Path.GetTempPath(), "airglide-clip-" + Guid.NewGuid().ToString("N")[..8] + ".avi");
         Assert.Contains("between 0.5 and 30", (await Assert.ThrowsAsync<UserIssue>(() => denied.RecordRegion(half, 0.2, display, file, default))).Message);

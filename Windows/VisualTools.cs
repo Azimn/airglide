@@ -10,17 +10,10 @@ sealed class LiveScreenCaptureProvider : ScreenCaptureProvider
     /// A locked or non-interactive session has no desktop to capture.
     public bool HasPermission() => Forms.SystemInformation.UserInteractive;
 
-    public static DisplayTarget Display(Forms.Screen screen) =>
-        new(screen.DeviceName, new(screen.Bounds.X, screen.Bounds.Y, screen.Bounds.Width, screen.Bounds.Height));
-
-    public static DisplayTarget Display(Drawing.Rectangle bounds) =>
-        Display(Forms.Screen.AllScreens.FirstOrDefault(s => s.Bounds == bounds) ?? throw new UserIssue("Target display is no longer available."));
-
-    static Forms.Screen Find(DisplayTarget display, string changed)
+    static Forms.Screen Find(DesktopDisplay display, string changed)
     {
-        var screen = Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName == display.Id)
-            ?? throw new UserIssue("Target display is no longer available.");
-        if (Display(screen).Bounds != display.Bounds) throw new UserIssue(changed);
+        var screen = SystemDisplays.Screen(display) ?? throw new UserIssue("Target display is no longer available.");
+        if (SystemDisplays.Area(screen.Bounds) != display.Bounds) throw new UserIssue(changed);
         return screen;
     }
 
@@ -36,7 +29,7 @@ sealed class LiveScreenCaptureProvider : ScreenCaptureProvider
         }
     }
 
-    public Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DisplayTarget display, CancellationToken token)
+    public Task<(byte[] PngData, CGSize PixelSize)> CaptureRegion(CGRect normalizedRect, DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!HasPermission()) throw new UserIssue("Allow screen capture in Settings before capturing a screen region.");
@@ -70,5 +63,5 @@ partial class VisualTools
 {
     /// Runs a visual request on the display an Airglide window works on.
     public Task<string> Perform(string input, Desktop display, CancellationToken token = default) =>
-        Perform(input, LiveScreenCaptureProvider.Display(display.Screen), token);
+        Perform(input, SystemDisplays.Host(display.Screen), token);
 }

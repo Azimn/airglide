@@ -126,11 +126,9 @@ sealed record Rule
     {
         if (defaults.Data(StorageKey) is byte[] data)
         {
-            List<Rule> decoded;
-            try { decoded = JsonSerializer.Deserialize<List<Rule>>(data, Json.Options) ?? new(); }
-            catch (Exception e) when (e is JsonException or InvalidOperationException or NotSupportedException or FormatException)
-            { decoded = new(); }
-            return decoded.Where(rule => rule.Scope.IsPersistent).ToList();
+            // Damaged rules of any kind load as none, as on the Mac: one bad entry empties the whole list.
+            try { return (JsonSerializer.Deserialize<List<Rule>>(data, Json.Options) ?? new()).Where(rule => rule.Scope.IsPersistent).ToList(); }
+            catch (Exception) { return new(); }
         }
         var migrated = new List<Rule>();
         foreach (var cue in SoundCue.AllCases)

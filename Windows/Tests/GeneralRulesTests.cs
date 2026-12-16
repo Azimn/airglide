@@ -395,6 +395,16 @@ public class RuleStorageTests
         var defaults = new UserDefaults();
         defaults.Set(Encoding.UTF8.GetBytes("""[{"trigger":{"gesture":{}},"task":"x"}]"""), Rule.StorageKey);
         Assert.Empty(Rule.Load(defaults));
+        string good = Json.Encode(new Rule(new RuleTrigger.Phrase("a"), "x"));
+        Assert.Single(JsonSerializer.Deserialize<List<Rule>>("[" + good + "]", Json.Options)!);
+        string repeated = good.Insert(good.IndexOf("\"task\"", StringComparison.Ordinal), "\"task\":\"y\",");
+        foreach (string damaged in new[] { "[null]", "[" + repeated + "]", "[" + good + ",null]" })
+        {
+            defaults.Set(Encoding.UTF8.GetBytes(damaged), Rule.StorageKey);
+            Assert.Empty(Rule.Load(defaults));
+            Assert.Empty(new RuleStore(defaults).Rules);
+            defaults.Set(Encoding.UTF8.GetBytes("""[{"trigger":{"gesture":{}},"task":"x"}]"""), Rule.StorageKey);
+        }
         defaults.Set("Exit full screen", SoundCue.Snap.LegacyKey);
         Assert.Empty(Rule.Load(defaults));
     }

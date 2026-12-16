@@ -342,7 +342,14 @@ sealed partial class Provider
         return action.Validate(tools);
     }
 
+    // A byte order mark is skipped, and a reply whose objects repeat a key reads as incomplete instead of failing.
     string Payload(byte[] data)
+    {
+        try { return Reply(data.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }) ? data[3..] : data); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { throw new UserIssue(Incomplete); }
+    }
+
+    string Reply(byte[] data)
     {
         JsonNode? root;
         try { root = JsonNode.Parse(data); }

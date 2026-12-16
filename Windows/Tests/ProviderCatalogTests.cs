@@ -174,6 +174,17 @@ public class ProviderCatalogTests
         var listed = await ProviderCatalog.Discover(Chat("my-model"), "key", session: Session(), maxRetries: 0);
         Assert.Contains("Configured model “my-model” was not listed for this key.", listed.Gaps);
 
+        // A byte order mark is read past, and a page that repeats a key is no page rather than a crash.
+        fixture.Handler = _ => (200, "\uFEFF{\"data\":[{\"id\":\"gpt-4o\"}]}");
+        var marked = await ProviderCatalog.Discover(Chat("gpt-4o"), "key", session: Session(), maxRetries: 0);
+        Assert.Contains(marked.Candidates, candidate => candidate.Id == "gpt-4o");
+        fixture.Handler = _ => (200, """{"data":[{"id":"a"}],"data":[{"id":"b"}]}""");
+        await ProviderCatalog.Discover(Chat("a"), "key", session: Session(), maxRetries: 0);
+        var chat = Chat("gpt-4o");
+        Assert.Equal("ok", Provider.Decode(chat, "\uFEFF" + """{"choices":[{"message":{"content":"{\"action\":\"done\",\"message\":\"ok\"}"}}]}""").Message);
+        Assert.Equal("Expected a complete JSON action. Check model or response path.", Assert.Throws<UserIssue>(() =>
+            Provider.Decode(chat, """{"choices":[{"message":{"content":"a"}}],"choices":[]}""")).Message);
+
         fixture.Handler = _ => (404, "");
         var blank = await ProviderCatalog.Discover(Chat(), "key", probeIfUnlisted: true, session: Session(), maxRetries: 0);
         Assert.Empty(blank.Candidates);

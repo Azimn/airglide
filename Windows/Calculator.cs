@@ -52,6 +52,9 @@ static partial class Calculator
     /// The window Calculator opened, once its buttons can be found.
     static async Task<(nint Window, Dictionary<char, Element> Buttons)?> Open(string needed, CancellationToken token)
     {
+        // A Calculator opened for an earlier request is used again instead of opening another.
+        if (opened != 0 && IsWindow(opened) && await Bounded(() => FindButtons(opened, needed), 1500, token) is { } ready)
+            return (opened, ready);
         string app = Path.Combine(Environment.SystemDirectory, "calc.exe");
         if (!File.Exists(app)) return null;
         nint before = GetForegroundWindow();

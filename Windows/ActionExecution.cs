@@ -437,7 +437,7 @@ static class ActionExecutionSetup
 static class ActionExecutionChecks
 {
     static readonly int self = Environment.ProcessId;
-    internal static void Skip(string reason) => Checks.Check(true, "SKIP  " + reason);
+    internal static void Skip(string reason) => Checks.Skip(reason);
 
     static CancellationToken Within(int seconds) => new CancellationTokenSource(TimeSpan.FromSeconds(seconds)).Token;
 

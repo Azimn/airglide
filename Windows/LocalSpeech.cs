@@ -309,7 +309,7 @@ static partial class VoiceChecks
     {
         if (LocalSpeech.Model() is not { } model || !File.Exists(model) || LocalProcess.Whisper.Executable() == null)
         {
-            Checks.Check(true, "SKIP  Whisper is not installed here, so no real decode ran");
+            Checks.Skip("Whisper is not installed here, so no real decode ran");
             return;
         }
         var decode = LocalSpeech.Transcribe(new float[WindowsMicrophone.Rate], WindowsMicrophone.Rate, model);
@@ -328,7 +328,7 @@ static partial class VoiceChecks
             catch (UserIssue issue) { message = issue.Message; }
             Checks.Check(message is "No microphone available." or "Enable Microphone in Airglide → Permissions." &&
                 speech.State is VoiceChannelState.Failed, "Without a microphone the listener says so and stays stopped");
-            Checks.Check(true, "SKIP  No usable microphone here, so live capture did not run");
+            Checks.Skip("No usable microphone here, so live capture did not run");
             return;
         }
         int chunks = 0;

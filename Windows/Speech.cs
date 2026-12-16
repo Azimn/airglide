@@ -628,7 +628,7 @@ static partial class VoiceChecks
                 catch (UserIssue issue) { message = issue.Message; }
                 Checks.Check(message.Contains("speech recognition language") && speech.State is VoiceChannelState.Idle,
                     "Without a Windows recognizer the streaming listener declines with a way forward");
-                Checks.Check(true, "SKIP  No Windows speech recognizer is installed here, so live recognition did not run");
+                Checks.Skip("No Windows speech recognizer is installed here, so live recognition did not run");
                 return;
             }
             // Windows reads two requests aloud into a recording, and its recognizer hears them back.
@@ -636,7 +636,7 @@ static partial class VoiceChecks
             try { spoken = Spoken("Can you hear me?", "Write that in red."); }
             catch (Exception)
             {
-                Checks.Check(true, "SKIP  Windows has no voice to speak a recording here, so live recognition did not run");
+                Checks.Skip("Windows has no voice to speak a recording here, so live recognition did not run");
                 return;
             }
             try

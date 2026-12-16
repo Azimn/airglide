@@ -96,7 +96,7 @@ static partial class PlaybackChecks
             string link = Path.Combine(folder, "Escape.png");
             try { File.CreateSymbolicLink(link, secret); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { link = ""; }
-            if (link == "") Checks.Check(true, "SKIP  A link out of the selected folder (this account may not create links)");
+            if (link == "") Checks.Skip("A link out of the selected folder (this account may not create links)");
             else
             {
                 denied = "";
@@ -138,7 +138,7 @@ static partial class PlaybackChecks
                 try { await bare.Perform($"Open local video {clip}", desktop); }
                 catch (UserIssue issue) { missing = issue.Message; }
                 Checks.Check(missing.StartsWith("Install ffprobe to use this feature."), "Without the media tools, opening a video says what to install");
-                Checks.Check(true, "SKIP  Video sampling, search and playback (ffmpeg and ffprobe are not installed here)");
+                Checks.Skip("Video sampling, search and playback (ffmpeg and ffprobe are not installed here)");
                 return;
             }
 
@@ -150,7 +150,7 @@ static partial class PlaybackChecks
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", clip);
             if (!made)
             {
-                Checks.Check(true, "SKIP  Video sampling, search and playback (this ffmpeg cannot make the test clip)");
+                Checks.Skip("Video sampling, search and playback (this ffmpeg cannot make the test clip)");
                 return;
             }
 
@@ -201,7 +201,7 @@ static partial class PlaybackChecks
             Checks.Check(reply.EndsWith("0 aligned, 1 stale marking(s)."), reply);
 
             if (!transport.Rendering)
-                Checks.Check(true, "SKIP  Audible playback through Windows (" + (transport.Failure ?? "the file did not open") + ")");
+                Checks.Skip("Audible playback through Windows (" + (transport.Failure ?? "the file did not open") + ")");
             else
             {
                 await tools.Perform("Mute the video", desktop);
@@ -214,7 +214,7 @@ static partial class PlaybackChecks
                 await Task.Delay(250);
                 var later = await tools.InspectPlaybackState();
                 if (!verification.PositionAdvanced)
-                    Checks.Check(true, "SKIP  Audible playback through Windows (the clip opened but did not advance, as happens without an audio output)");
+                    Checks.Skip("Audible playback through Windows (the clip opened but did not advance, as happens without an audio output)");
                 else
                     Checks.Check(verification.Verified && !verification.AudibleConfirmed && rested.PositionSeconds > 0.5 &&
                         later.PositionSeconds == rested.PositionSeconds && later.Transport == PlaybackTransportState.Paused,
@@ -285,7 +285,10 @@ static partial class PlaybackChecks
                 Checks.Skip("Playing through Windows (" + (transport.Failure ?? "the file did not open") + ")");
             }
             else if (!verification.PositionAdvanced)
-                Checks.Check(!verification.Verified, "SKIP  Playing through Windows (it opened the file but did not advance it, as happens without an audio output), and playback is reported as unverified");
+            {
+                Checks.Check(!verification.Verified, "Playback that does not advance is reported as unverified");
+                Checks.Skip("Playing through Windows (it opened the file but did not advance it, as happens without an audio output)");
+            }
             else
             {
                 Checks.Check(refused == null && verification.Verified && later.PositionSeconds > 0.3, "Playback advances while it plays");
@@ -323,7 +326,7 @@ static partial class PlaybackChecks
             catch (UserIssue issue) { missing = issue.Message; }
             Checks.Check(missing == "No audio output is available to observe playback." && !new PlaybackTools().RefreshAudioAttribution(),
                 "Without an audio output, playback in other apps is reported as unobservable");
-            Checks.Check(true, "SKIP  Measuring audio sessions (this computer has no audio output)");
+            Checks.Skip("Measuring audio sessions (this computer has no audio output)");
             return;
         }
         var tools = new PlaybackTools();

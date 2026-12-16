@@ -159,7 +159,7 @@ static class SelectionImportChecks
             }
             if (notepad.HasExited || notepad.MainWindowHandle == 0)
             {
-                Checks.Check(true, "SKIP  Notepad did not stay open as its own process on this system");
+                Checks.Skip("Notepad did not stay open as its own process on this system");
                 return;
             }
             nint window = notepad.MainWindowHandle;
@@ -174,7 +174,7 @@ static class SelectionImportChecks
             }).WaitAsync(TimeSpan.FromSeconds(5));
             if (!selected)
             {
-                Checks.Check(true, "SKIP  Notepad does not expose its text on this system");
+                Checks.Skip("Notepad does not expose its text on this system");
                 return;
             }
             string selection = (await new FocusedSelection(window).SelectedText(default)).ReplaceLineEndings("\n");

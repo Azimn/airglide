@@ -25,7 +25,7 @@ sealed class WindowsMediaTransport : MediaTransport
     readonly Dispatcher dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
     readonly ClockMediaTransport clock = new();
     MediaPlayer? player;
-    bool playing, muted;
+    bool playing, muted, attempted;
     double duration, restingAt;
 
     /// How long Windows gets to open a file before the clock takes over.
@@ -59,6 +59,7 @@ sealed class WindowsMediaTransport : MediaTransport
         }
         catch (Exception e) when (e is not OperationCanceledException) { Failure = e.Message; }
         Rendering = Failure == null;
+        attempted = true;
         if (!Rendering) Close();
     }
 
@@ -94,7 +95,8 @@ sealed class WindowsMediaTransport : MediaTransport
 
     public bool IsMuted
     {
-        get => muted;
+        // A file Windows cannot play makes no sound, so it is never reported as audible.
+        get => muted || (attempted && !Rendering);
         set
         {
             muted = clock.IsMuted = value;

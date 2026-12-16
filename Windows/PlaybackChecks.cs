@@ -292,6 +292,12 @@ static partial class PlaybackChecks
             reply = await tools.Perform("Seek player to 1.5 and pause", desktop);
             var sought = await tools.InspectPlaybackState();
             Checks.Check(sought.PositionSeconds == 1.5 && reply == "Seeked 'Tone.wav' to 0:01.5 [paused].", reply);
+            if (!transport.Rendering)
+            {
+                await tools.Perform("Resume playback", desktop);
+                reply = await tools.Perform("Unmute audio", desktop);
+                Checks.Check(reply.EndsWith("audible=false)."), "A file Windows cannot play is never called audible → " + reply);
+            }
             string outside = "";
             try { await tools.Perform("Seek player to 9", desktop); }
             catch (UserIssue issue) { outside = issue.Message; }

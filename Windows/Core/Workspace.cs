@@ -28,7 +28,7 @@ sealed partial class Workspace
         FrontBundle = frontBundle;
         Windows = windows;
         Summary = summary.Length == 0
-            ? $"Front app: {frontName} ({frontBundle ?? "unknown"}). Visible windows: {windows.Count}."
+            ? $"Front app: {frontName} ({AppIdentity.Label(frontBundle)}). Visible windows: {windows.Count}."
             : summary;
     }
 
@@ -77,7 +77,7 @@ sealed partial class Workspace
                 $" [{(rect.MinX - bounds.MinX) / bounds.Width:F3},{(rect.MinY - bounds.MinY) / bounds.Height:F3},{rect.Width / bounds.Width:F3},{rect.Height / bounds.Height:F3}]"));
         }
         var running = names.Values.Distinct().OrderBy(name => name, StringComparer.Ordinal).Take(40);
-        return $"Front app: {frontName} ({frontBundle ?? "unknown"}). Visible windows front to back [x,y,w,h]: " +
+        return $"Front app: {frontName} ({AppIdentity.Label(frontBundle)}). Visible windows front to back [x,y,w,h]: " +
             $"[{string.Join(", ", stack)}]. Running apps: [{string.Join(", ", running)}].";
     }
 }

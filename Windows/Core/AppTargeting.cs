@@ -412,6 +412,11 @@ static class AppIdentity
         return dot > 0 ? name[..dot] : name;
     }
 
+    /// How an identity is written where others read it, such as a model: a packaged app's
+    /// identifier or the executable's name. Folders stay out, since they can name the user.
+    public static string Label(string? bundle) =>
+        bundle == null ? "unknown" : IsPackaged(bundle) ? bundle : FileName(bundle);
+
     static string Key(string bundle) =>
         (IsPackaged(bundle) ? bundle : FileName(bundle)).ToLowerInvariant();
 

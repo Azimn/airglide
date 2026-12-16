@@ -444,6 +444,13 @@ public class WorkspaceTargetingTests
         var moved = new Workspace(303, "Photo Booth", PhotoBooth, new[] { w1Moved });
         var switched = new Workspace(101, "Photos", Photos, new[] { photosWin, w1 });
 
+        // What the model reads names the app and its executable, never the folder it is in
+        Assert.Equal("Front app: Photo Booth (PhotoBooth.exe). Visible windows: 1.", before.Summary);
+        Assert.Equal("Front app: Photos (" + Photos + "). Visible windows front to back [x,y,w,h]: " +
+            "[Photos \"Photos\" [0.028,0.044,0.694,0.778], Photo Booth \"Photo Booth\" [0.069,0.111,0.694,0.778]]. " +
+            "Running apps: [Photo Booth, Photos].",
+            Workspace.Describe("Photos", Photos, switched.Windows, new Dictionary<int, string> { [101] = "Photos", [303] = "Photo Booth" }, screenBounds));
+
         Assert.True(before.Matches(retitled, click, screenBounds));
         Assert.False(before.Matches(moved, click, screenBounds));
         Assert.False(before.Matches(switched, click, screenBounds));

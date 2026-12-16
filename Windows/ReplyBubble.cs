@@ -169,6 +169,7 @@ sealed partial class Bubble : Grid
         thumb.Margin = new(0, 0, -9 * size, 0);
         thumb.Background = new SolidColorBrush(Tint(style.Ink, 0.5));
         body.Background = new SolidColorBrush(fill);
+        body.Effect ??= CoachingShadow.Make(0.14, 12, 3);
         body.CornerRadius = new(21 * size);
         body.Padding = new(15 * size, 9 * size, 15 * size, 9 * size);
         double diameter = 16 * Math.Min(1.6, size);

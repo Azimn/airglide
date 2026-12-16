@@ -88,7 +88,7 @@ abstract record ConversationTool
                 message = await worker.Visual.Perform(prompt, host, token);
                 break;
             case Editing:
-                message = await worker.Editor.Perform(prompt, display.Bounds, token);
+                message = await worker.Editor.Perform(prompt, host, token);
                 break;
             case Playback { Command: var command }:
                 string? media = command switch

@@ -21,6 +21,9 @@ sealed partial class Desktop
             return new(label, app, click);
         }
 
+        /// The same request in the grammar shared with the Mac app, when it is a click.
+        public NamedClick? Named => Click ? new NamedClick(Label, App.Length == 0 ? null : App) : null;
+
         public void CheckApp(string process)
         {
             if (App.Length == 0) return;
@@ -45,9 +48,9 @@ sealed partial class Desktop
 
     // Cache only control metadata. Reading editable values or document text
     // would add unrelated content and a cross-process call per element.
-    static readonly ControlType[] roles = {ControlType.Button, ControlType.CheckBox, ControlType.ComboBox,
+    internal static readonly ControlType[] roles = {ControlType.Button, ControlType.CheckBox, ControlType.ComboBox,
         ControlType.Hyperlink, ControlType.ListItem, ControlType.MenuItem, ControlType.RadioButton,
-        ControlType.TabItem, ControlType.TreeItem, ControlType.SplitButton};
+        ControlType.TabItem, ControlType.TreeItem, ControlType.SplitButton, ControlType.DataItem};
     static readonly UICondition eligible = new AndCondition(
         new PropertyCondition(Element.IsEnabledProperty,true),
         new PropertyCondition(Element.IsOffscreenProperty,false),
@@ -81,15 +84,23 @@ sealed partial class Desktop
     static readonly SemaphoreSlim readers = new(3);
     static async Task<T> Inspect<T>(Func<T> read,CancellationToken token,int milliseconds)
     {
-        if (!readers.Wait(0)) throw new Exception("Windows controls are busy. Try again.");
+        try { return await Bounded(read,token,milliseconds); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (UserIssue) { throw; }
+        catch (Exception e) { throw new Exception("Windows couldn't verify this control. Ask again.",e); }
+    }
+
+    /// Runs one UI Automation read off the interface thread. A caller that gives up after
+    /// the time limit leaves the read to finish alone, and at most three may be outstanding.
+    internal static async Task<T> Bounded<T>(Func<T> read,CancellationToken token,int milliseconds)
+    {
+        if (!readers.Wait(0)) throw new UserIssue("Windows controls are busy. Try again.");
         var work = Task.Run(()=>
         {
             try { return read(); }
             finally { readers.Release(); }
         });
-        try { return await work.WaitAsync(TimeSpan.FromMilliseconds(milliseconds),token); }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception e) { throw new Exception("Windows couldn't verify this control. Ask again.",e); }
+        return await work.WaitAsync(TimeSpan.FromMilliseconds(milliseconds),token);
     }
 
     internal static async Task<List<Landmark>> Landmarks(Target target,bool required,CancellationToken token)

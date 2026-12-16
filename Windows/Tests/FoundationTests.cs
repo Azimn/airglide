@@ -121,6 +121,25 @@ public class FoundationTests
     }
 
     [Fact]
+    public void RectanglesPrintWithoutRecursing()
+    {
+        Assert.Equal("(1, 2.5, 3, 4)", new CGRect(1, 2.5, 3, 4).ToString());
+        Assert.Contains("(1, 2.5, 3, 4)", $"{new CGRect(1, 2.5, 3, 4)}");
+        Assert.False(string.IsNullOrEmpty(CGRect.Null.ToString()));
+    }
+
+    [Fact]
+    public void RectanglesEncodeOnlyTheirFourNumbers()
+    {
+        var r = new CGRect(-200, 10.5, 300, 40);
+        Assert.Equal("{\"x\":-200,\"y\":10.5,\"width\":300,\"height\":40}", Json.Encode(r));
+        Assert.Equal(r, Json.Decode<CGRect>(Json.Encode(r)));
+        Assert.True(Json.Decode<CGRect>(Json.Encode(CGRect.Null)).IsNull);
+        Assert.Equal(new CGPoint(1, 2), Json.Decode<CGPoint>(Json.Encode(new CGPoint(1, 2))));
+        Assert.Equal(new CGSize(3, 4), Json.Decode<CGSize>(Json.Encode(new CGSize(3, 4))));
+    }
+
+    [Fact]
     public void JsonUsesWebNamesAndTextEnums()
     {
         Assert.Equal("{\"day\":\"friday\"}", Json.Encode(new { Day = DayOfWeek.Friday }));

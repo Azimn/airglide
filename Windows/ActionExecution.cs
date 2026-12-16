@@ -545,12 +545,14 @@ static class ActionExecutionChecks
             WindowStartupLocation = WindowStartupLocation.CenterScreen, Title = "Airglide input check" };
         window.Show();
         window.Activate();
+        bool watchStarted = false;
         try
         {
             var driver = new LiveDesktopDriver();
             if (!await Until(() => driver.FrontmostPID() == self, 2000)) { Skip("Windows did not bring the fixture forward"); return; }
             await Task.Delay(300);
             bool watching = HumanInput.Start();
+            watchStarted = true;
             var probe = LiveHumanInputProbe.Shared;
             long human = HumanInput.HumanEvents, own = HumanInput.OwnEvents;
 
@@ -634,6 +636,7 @@ static class ActionExecutionChecks
         }
         finally
         {
+            if (watchStarted) HumanInput.Stop();
             window.Close();
             SetCursorPos(cursor.X, cursor.Y);
             if (front != 0) SetForegroundWindow(front);

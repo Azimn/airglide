@@ -35,6 +35,7 @@ static class HumanInput
     public static long OwnEvents => Interlocked.Read(ref ownEvents);
 
     static readonly object gate = new();
+    static int users;
     static readonly Stopwatch clock = Stopwatch.StartNew();
     static Thread? thread;
     static uint threadId;
@@ -46,22 +47,20 @@ static class HumanInput
     /// Seconds since the person last pressed a key, pressed a mouse button or turned the wheel.
     public static double? SecondsSinceLastHardwareInput()
     {
-        if (!hooksInstalled)
-        {
-            // Without the watch, the time Windows last saw any input is the nearest answer.
-            // It cannot tell injected events apart, so the monitor's grace window covers Airglide's own.
-            var info = new LastInput { Size = Marshal.SizeOf<LastInput>() };
-            return GetLastInputInfo(ref info) ? unchecked((uint)Environment.TickCount - info.Time) / 1000.0 : null;
-        }
+        // Without the watch there is no telling the person's keys and clicks from pointer moves or Airglide's
+        // own input, so the answer is unknown, as on the Mac.
+        if (!hooksInstalled) return null;
         long last = Interlocked.Read(ref lastHardwareTicks);
         return last < 0 ? null : Math.Max(0, (clock.ElapsedTicks - last) / (double)Stopwatch.Frequency);
     }
 
     /// Starts watching on a thread of its own, so a busy interface never delays the person's input.
+    /// Each Start is matched by a Stop; the hooks come off when the last user stops.
     public static bool Start()
     {
         lock (gate)
         {
+            users++;
             if (thread != null) return hooksInstalled;
             using var ready = new ManualResetEventSlim();
             thread = new Thread(() => Pump(ready)) { IsBackground = true, Name = "Airglide input watch" };
@@ -71,11 +70,19 @@ static class HumanInput
         }
     }
 
+    /// Removes the hooks whoever still uses them, for when Airglide closes.
+    public static void StopAll()
+    {
+        lock (gate) users = 0;
+        Stop();
+    }
+
     public static void Stop()
     {
         lock (gate)
         {
-            if (thread == null) return;
+            if (users > 0) users--;
+            if (users > 0 || thread == null) return;
             if (threadId != 0) PostThreadMessageW(threadId, 0x0012, 0, 0);
             thread.Join(1000);
             thread = null;
@@ -192,7 +199,7 @@ static class HumanInput
             else dispatcher.BeginInvoke(() => Deliver(seen));
         }
         Observed += Handle;
-        return new Detach(() => Observed -= Handle);
+        return new Detach(() => { Observed -= Handle; Stop(); });
     }
 
     /// Lets a takeover monitor learn at once that the person touched the mouse or keyboard.
@@ -212,7 +219,7 @@ static class HumanInput
             });
         }
         Observed += Handle;
-        return new Detach(() => Observed -= Handle);
+        return new Detach(() => { Observed -= Handle; Stop(); });
     }
 
     public static CGPoint? Pointer() => GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : null;
@@ -231,7 +238,6 @@ static class HumanInput
     }
 
     [StructLayout(LayoutKind.Sequential)] struct Spot { public int X, Y; }
-    [StructLayout(LayoutKind.Sequential)] struct LastInput { public int Size; public uint Time; }
     [StructLayout(LayoutKind.Sequential)] struct Message { public nint Window; public uint Id; public nint W, L; public uint Time; public Spot At; public uint Extra; }
     delegate nint HookProc(int code, nint message, nint data);
     [DllImport("user32")] static extern nint SetWindowsHookExW(int kind, HookProc proc, nint module, uint thread);
@@ -241,7 +247,6 @@ static class HumanInput
     [DllImport("user32")] static extern bool PeekMessageW(out Message message, nint window, uint first, uint last, uint remove);
     [DllImport("user32")] static extern bool PostThreadMessageW(uint thread, uint message, nint w, nint l);
     [DllImport("user32")] static extern bool GetCursorPos(out Spot point);
-    [DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput info);
     [DllImport("user32")] static extern nint WindowFromPoint(Spot point);
     [DllImport("user32")] static extern nint GetForegroundWindow();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
@@ -339,6 +344,9 @@ static class HumanInput
                 "Secure input is read without waiting long on another app");
         }
         finally { Stop(); }
+        LiveHumanInputProbe.Shared.SecondsSinceLastHardwareInput();
+        Checks.Check(!Running && LiveHumanInputProbe.Shared.SecondsSinceLastHardwareInput() == null,
+            "The input watch comes off with its last user, and asking for idle time never installs it");
     }
 #endif
 }
@@ -350,11 +358,8 @@ sealed class LiveHumanInputProbe : HumanInputProbe
 
     public CGPoint? CurrentPointerLocation() => HumanInput.Pointer();
 
-    public double? SecondsSinceLastHardwareInput()
-    {
-        HumanInput.Start();
-        return HumanInput.SecondsSinceLastHardwareInput();
-    }
+    // A query never installs the hooks; whoever shares control attaches the watch for as long as it lasts.
+    public double? SecondsSinceLastHardwareInput() => HumanInput.SecondsSinceLastHardwareInput();
 }
 
 /// The nearest thing Windows has to secure keyboard entry: the secure desktop that

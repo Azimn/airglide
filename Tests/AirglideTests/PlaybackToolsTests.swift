@@ -5,6 +5,7 @@ import XCTest
 @MainActor
 private final class MockMediaPlayer: MediaPlayerBridge {
     var currentTargetID: String = "mock-player"
+    var isPlaying: Bool { state.transport == .playing }
     var state: PlaybackTrackState
     var playlists: [String: PlaybackTrackState] = [:]
     var transientFailuresRemaining: Int = 0

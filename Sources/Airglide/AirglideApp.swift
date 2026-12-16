@@ -191,6 +191,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             }
         }
         session.updatePanels = { [weak self] in self?.layoutPanels() }
+        session.pointerOver = { [weak self] worker in
+            guard let panel = self?.panels[worker.id], panel.isVisible else { return nil }
+            return panel.frame.contains(NSEvent.mouseLocation)
+        }
         // Keep the window full size even when SwiftUI has no annotation to draw.
         let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
         let overlay = BorderlessHosting.view(Annotations(session: session))

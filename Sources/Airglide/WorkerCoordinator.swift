@@ -302,6 +302,12 @@ enum WorkerRouteDecision {
     case queryTasks(TaskListQuery, keepRunning: Bool)
     case correctWorker(Worker, correction: WorkerCorrection)
     case runOnWorker(Worker, prompt: String, spawned: Bool)
+    /// The assistant is busy, so the request waits its turn on it. Positions count from 1.
+    case queueOnWorker(Worker, prompt: String, position: Int)
+    /// A hearing check while the assistant is busy, answered at once without another assistant.
+    case answerOnWorker(Worker)
+    /// Nothing runs: the queue is full or three assistants are working. The message says which.
+    case refuse(String)
 }
 
 @MainActor
@@ -313,6 +319,15 @@ final class WorkerCoordinator: ObservableObject {
     @Published private(set) var overviewNote: String?
     @Published private(set) var historyReconstructionPending = false
     private(set) var standby = Worker()
+
+    /// The primary assistant and at most two more.
+    static let assistantLimit = 3
+    static let queueFullMessage = "Already 3 requests waiting. Wait or say stop."
+    static let assistantsBusyMessage = "Three assistants are already working. Wait for one to finish or stop one."
+
+    static func isBusy(_ worker: Worker) -> Bool {
+        worker.running || worker.status.isActive
+    }
 
     var selected: Worker? {
         guard let selectedID else { return nil }
@@ -360,6 +375,33 @@ final class WorkerCoordinator: ObservableObject {
         return worker
     }
 
+    /// An extra assistant that may take an unrelated request at the limit: finished, with nothing waiting,
+    /// not under the pointer, not selected with words in its field, and showing nothing outside its panel.
+    func isFree(_ worker: Worker) -> Bool {
+        !Self.isBusy(worker) && worker.queue.isEmpty && !worker.hovered && !worker.hasLiveOutput
+            && !(worker.id == selectedID && !worker.draft.isEmpty)
+    }
+
+    /// An assistant for a request with an explicit parallel cue: a new one while fewer than three
+    /// are open, otherwise the free extra one used longest ago that the caller does not count as
+    /// in use either. Nil when none is free, so nothing the person still uses is wiped.
+    func parallelWorker(forking source: Worker? = nil, select: Bool = true,
+                        inUse: (Worker) -> Bool = { _ in false }) -> (worker: Worker, spawned: Bool)? {
+        if workers.count < Self.assistantLimit {
+            return (worker: spawnWorker(forking: source, select: select), spawned: true)
+        }
+        let free = workers.dropFirst().filter { isFree($0) && !inUse($0) }
+        guard let idle = free.min(by: { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }) else {
+            return nil
+        }
+        // A reused assistant starts with the same state as a new one forked from the same source.
+        idle.startOver(forking: source, focusMode: focusMode)
+        if select {
+            selectedID = idle.id
+        }
+        return (worker: idle, spawned: false)
+    }
+
     func select(_ worker: Worker) {
         guard workers.contains(where: { $0.id == worker.id }) else { return }
         selectedID = worker.id
@@ -395,12 +437,25 @@ final class WorkerCoordinator: ObservableObject {
             }
         }
 
-        if !assignment.parallel, let selected, !selected.running && !selected.status.isActive {
-            return .runOnWorker(selected, prompt: assignment.prompt, spawned: false)
+        if !assignment.parallel, let selected {
+            guard Self.isBusy(selected) else {
+                return .runOnWorker(selected, prompt: assignment.prompt, spawned: false)
+            }
+            // A busy assistant answers a hearing check at once and keeps anything else for later.
+            if HearingCheck.matches(assignment.prompt, parallel: false) {
+                return .answerOnWorker(selected)
+            }
+            guard selected.enqueue(QueuedRequest(input: input, spoken: source == .spoken)) else {
+                return .refuse(Self.queueFullMessage)
+            }
+            return .queueOnWorker(selected, prompt: assignment.prompt, position: selected.queue.count)
         }
 
-        let spawned = spawnWorker(forking: selected, select: true)
-        return .runOnWorker(spawned, prompt: assignment.prompt, spawned: true)
+        // The first assistant, or a request with an explicit parallel cue.
+        guard let opened = parallelWorker(forking: selected, select: true) else {
+            return .refuse(Self.assistantsBusyMessage)
+        }
+        return .runOnWorker(opened.worker, prompt: assignment.prompt, spawned: opened.spawned)
     }
 
     func cancelWorker(
@@ -429,6 +484,7 @@ final class WorkerCoordinator: ObservableObject {
     ) {
         cancelWorker(workerID, reason: reason, inputLane: inputLane, editorLane: editorLane, at: now)
         if let target = worker(id: workerID) {
+            target.clearQueue()
             archiveEntries(from: target)
         }
         workers.removeAll { $0.id == workerID }
@@ -451,6 +507,7 @@ final class WorkerCoordinator: ObservableObject {
             } else {
                 worker.cancel()
             }
+            worker.clearQueue()
             archiveEntries(from: worker)
         }
         workers.removeAll()
@@ -516,6 +573,18 @@ final class WorkerCoordinator: ObservableObject {
                         lastConfirmedChange: worker.lastConfirmedChange,
                         lastConfirmedAt: worker.lastConfirmedAt,
                         startedAt: worker.updatedAt ?? now
+                    )
+                )
+            }
+            for request in worker.queue {
+                pendingEntries.append(
+                    WorkerHistoryEntry(
+                        workerID: worker.id,
+                        prompt: "Next: \(request.input)",
+                        status: .queued,
+                        kind: .pending,
+                        target: worker.correctionTarget,
+                        startedAt: request.queuedAt
                     )
                 )
             }

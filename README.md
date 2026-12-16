@@ -2,6 +2,8 @@
 
 airglide is an open-source version of skydive, the desktop assistant chatgpt launched. it is a native mac app that lives in the menu bar. you talk or type, and it answers out loud, points at things on your screen and works in your apps. you pick the model: a cloud one, a local one or your own endpoint.
 
+site: [getairglide.pages.dev](https://getairglide.pages.dev)
+
 https://github.com/user-attachments/assets/db482a0a-c138-4742-be3a-e120964447fd
 
 ## clips
@@ -29,6 +31,10 @@ https://github.com/user-attachments/assets/b290af98-03f5-4491-a446-9144837bf02b
 tell it to switch apps. it opens a chrome tab, then calculator, and presses 7, 8, 9.
 
 https://github.com/user-attachments/assets/65cf0de7-9e23-48e2-8612-95cf951802ec
+
+## parallel assistants
+
+ask while airglide is busy and the request waits its turn on the same assistant. say "meanwhile…" or "in parallel…" to run something alongside in another assistant, up to three at once. a finished extra assistant closes by itself after a few seconds, unless it still shows or plays something, like a panel on the other screen, the movie editor or music. hover over it to keep it open, or close it sooner with ×.
 
 ## download
 

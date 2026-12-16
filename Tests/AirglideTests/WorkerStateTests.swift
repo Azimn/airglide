@@ -393,4 +393,130 @@ final class WorkerStateTests: XCTestCase {
         XCTAssertEqual(result, "ok")
         XCTAssertFalse(lane.occupied)
     }
+
+    @MainActor
+    func testRoutingQueuesOnABusyAssistantAndCapsParallelWork() throws {
+        let coordinator = WorkerCoordinator()
+        guard case let .runOnWorker(first, _, true) = coordinator.route("Draw a portrait") else {
+            return XCTFail("Expected the first assistant")
+        }
+        first.beginTask(prompt: "Draw a portrait")
+
+        // A busy assistant keeps a plain request for later and answers a hearing check at once.
+        guard case let .queueOnWorker(queued, prompt, 1) = coordinator.route("Open Notes") else {
+            return XCTFail("Expected the request to wait on the busy assistant")
+        }
+        XCTAssertTrue(queued === first)
+        XCTAssertEqual(prompt, "Open Notes")
+        guard case let .answerOnWorker(answering) = coordinator.route("Can you hear me?") else {
+            return XCTFail("Expected a hearing check to be answered at once")
+        }
+        XCTAssertTrue(answering === first)
+        for request in ["Open Safari", "Open Mail"] { _ = coordinator.route(request) }
+        guard case let .refuse(full) = coordinator.route("Open Maps") else {
+            return XCTFail("Expected a full queue")
+        }
+        XCTAssertEqual(full, "Already 3 requests waiting. Wait or say stop.")
+        XCTAssertEqual(first.queue.map(\.input), ["Open Notes", "Open Safari", "Open Mail"])
+        XCTAssertEqual(coordinator.workers.count, 1)
+
+        // Explicit parallel cues open at most three assistants.
+        guard case let .runOnWorker(second, _, true) = coordinator.route("Meanwhile, check the weather"),
+              case let .runOnWorker(third, _, true) = coordinator.route("In parallel, open Calculator") else {
+            return XCTFail("Expected two more assistants")
+        }
+        second.beginTask(prompt: "check the weather")
+        third.beginTask(prompt: "open Calculator")
+        guard case let .refuse(busy) = coordinator.route("Meanwhile, play music") else {
+            return XCTFail("Expected the limit of three assistants")
+        }
+        XCTAssertEqual(busy, "Three assistants are already working. Wait for one to finish or stop one.")
+        XCTAssertEqual(coordinator.workers.count, 3)
+
+        // At the limit, a finished extra assistant takes the next parallel request. It starts like a new
+        // assistant forked from the selected one: without its old target, reply, diagram, plan or draft.
+        third.markHostTaskActive(appName: "Calculator")
+        XCTAssertTrue(third.complete(result: Reply(text: "Opened Calculator"), generation: third.generation))
+        _ = third.visual.startLiveDiagram(title: "Earlier talk")
+        _ = try third.visual.ingestDiscussionTopic("Audio")
+        third.plan.draftOnly = true
+        third.plan.constraints["recipient"] = "the team"
+        third.draft = "unsent words"
+        third.previous = ["Email the team", "Drafted the email"]
+        second.previous = ["check the weather", "Sunny"]
+        coordinator.focusMode = .keepFocusInAirglide
+        coordinator.select(second)
+        guard case let .runOnWorker(reused, music, false) = coordinator.route("Meanwhile, play music") else {
+            return XCTFail("Expected a finished assistant to be reused")
+        }
+        XCTAssertTrue(reused === third)
+        XCTAssertEqual(music, "play music")
+        XCTAssertNil(reused.correctionTarget)
+        XCTAssertNil(reused.result)
+        XCTAssertTrue(reused.visual.diagram.nodes.isEmpty)
+        XCTAssertEqual(reused.plan, PlanContext())
+        XCTAssertEqual(reused.draft, "")
+        XCTAssertEqual(reused.previous, second.previous)
+        XCTAssertEqual(reused.focusMode, .keepFocusInAirglide)
+        XCTAssertEqual(reused.history.count, 1, "Its history stays for the task list.")
+        XCTAssertEqual(coordinator.workers.count, 3)
+
+        // That is the state a new assistant forked from the same source gets below the limit.
+        let fork = WorkerCoordinator().spawnWorker(forking: second, select: false)
+        XCTAssertEqual(reused.plan, fork.plan)
+        XCTAssertEqual(reused.previous, fork.previous)
+        XCTAssertEqual(reused.visual.diagram, fork.visual.diagram)
+    }
+
+    @MainActor
+    func testRoutingAtTheLimitReusesOnlyAFreeAssistant() throws {
+        let coordinator = WorkerCoordinator()
+        guard case let .runOnWorker(first, _, true) = coordinator.route("Draw a portrait"),
+              case let .runOnWorker(second, _, true) = coordinator.route("Meanwhile, check the weather"),
+              case let .runOnWorker(third, _, true) = coordinator.route("In parallel, open Calculator") else {
+            return XCTFail("Expected three assistants")
+        }
+        first.beginTask(prompt: "Draw a portrait")
+        let start = Date()
+        let calculator = third.beginTask(prompt: "open Calculator", at: start)
+        XCTAssertTrue(third.complete(result: Reply(text: "Opened Calculator"), generation: calculator, at: start + 1))
+        let weather = second.beginTask(prompt: "check the weather", at: start)
+        XCTAssertTrue(second.complete(result: Reply(text: "Sunny"), generation: weather, at: start + 2))
+
+        // One is under the pointer and the other is selected with words in its field, so neither is wiped.
+        third.hovered = true
+        coordinator.select(second)
+        second.draft = "and tomorrow"
+        guard case let .refuse(message) = coordinator.route("Meanwhile, play music") else {
+            return XCTFail("Expected no free assistant")
+        }
+        XCTAssertEqual(message, "Three assistants are already working. Wait for one to finish or stop one.")
+        XCTAssertEqual(second.draft, "and tomorrow")
+        XCTAssertEqual(third.result?.text, "Opened Calculator")
+
+        // Output that lasts outside its panel counts too, here live translation of what the person says.
+        third.hovered = false
+        third.translation.apply(.enable(targetLanguage: "French"))
+        XCTAssertTrue(third.hasLiveOutput)
+        XCTAssertFalse(coordinator.isFree(third))
+        guard case .refuse = coordinator.route("Meanwhile, play music") else {
+            return XCTFail("Expected an assistant with live output to be spared")
+        }
+        XCTAssertEqual(third.result?.text, "Opened Calculator")
+
+        // Once both are free, the one used longest ago takes the request, not the one opened first.
+        third.translation.apply(.disable)
+        second.draft = ""
+        XCTAssertTrue(coordinator.isFree(second))
+        XCTAssertTrue(coordinator.isFree(third))
+        guard case let .runOnWorker(reused, music, false) = coordinator.route("Meanwhile, play music") else {
+            return XCTFail("Expected a free assistant to be reused")
+        }
+        XCTAssertTrue(reused === third)
+        XCTAssertEqual(music, "play music")
+        XCTAssertNil(reused.result)
+        XCTAssertTrue(coordinator.selected === third)
+        XCTAssertEqual(second.result?.text, "Sunny")
+        XCTAssertEqual(coordinator.workers.count, 3)
+    }
 }

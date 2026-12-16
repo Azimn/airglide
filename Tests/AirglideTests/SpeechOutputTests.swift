@@ -188,6 +188,37 @@ final class SpeechOutputTests: XCTestCase {
     }
 
     @MainActor
+    func testReadsForTellsWhoseReplyIsReadOrWaits() async throws {
+        let synth = MockSynthesizer()
+        let player = MockAudioPlayer(holdPlayback: true)
+        let output = SpeechOutput(
+            settings: VoiceSettings(enabled: true, voiceID: "voice_a"),
+            synthesizerLoader: { synth },
+            audioPlayer: player,
+            cooldown: .zero
+        )
+        let first = UUID()
+        let second = UUID()
+
+        XCTAssertTrue(output.speakReply("The first assistant's reply", owner: first))
+        XCTAssertTrue(output.speakReply("The second assistant's reply", owner: second))
+        await player.waitUntilPlaying()
+        XCTAssertTrue(output.reads(for: first))
+        XCTAssertTrue(output.reads(for: second), "A reply waiting its turn counts too.")
+        XCTAssertFalse(output.reads(for: UUID()))
+
+        player.finishCurrent()
+        await player.waitUntilPlaying(expectedCount: 2)
+        XCTAssertFalse(output.reads(for: first))
+        XCTAssertTrue(output.reads(for: second))
+
+        player.finishCurrent()
+        await output.waitUntilIdle()
+        XCTAssertFalse(output.reads(for: second))
+        XCTAssertEqual(synth.requests.map(\.text), ["The first assistant's reply", "The second assistant's reply"])
+    }
+
+    @MainActor
     func testChangedTargetReplacesInFlightPlaybackWithoutStaleLeak() async throws {
         let synth = MockSynthesizer()
         let player = MockAudioPlayer(holdPlayback: true)

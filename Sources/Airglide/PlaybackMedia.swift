@@ -423,6 +423,11 @@ final class LocalAVMediaPlayer: MediaPlayerBridge {
         currentURL?.path ?? state.playerName
     }
 
+    /// The player's own rate, which drops to zero when it pauses or reaches the end.
+    var isPlaying: Bool {
+        (player?.rate ?? 0) > 0
+    }
+
     init(vault: LocalMediaVault) {
         self.vault = vault
         self.state = PlaybackTrackState(

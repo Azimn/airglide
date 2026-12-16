@@ -67,6 +67,7 @@ struct Controls: View {
             workerRunning: worker.running,
             workerCancelled: worker.status == .cancelled,
             workerError: worker.error,
+            workerQueue: worker.queueCaption,
             sessionStatus: session.status,
             selected: selected,
             team: team,
@@ -126,6 +127,7 @@ struct Controls: View {
         VStack(spacing: 4) {
             Button {
                 guard !isDragging else { return }
+                session.keepOpen(worker)
                 if folded {
                     session.select(worker)
                     session.expand()
@@ -283,6 +285,8 @@ struct Controls: View {
             .allowsHitTesting(!folded)
             .animation(reduce ? .linear(duration: 0.1) : .smooth(duration: 0.19), value: folded)
         }
+        // A finished extra assistant never closes by itself under the pointer.
+        .onHover { hovering in session.hover(worker, hovering) }
     }
 
     private var field: some View {
@@ -364,8 +368,12 @@ struct Controls: View {
     }
 
     private var captionWidth: CGFloat {
-        let attributes = [NSAttributedString.Key.font: NSFont.systemFont(ofSize: 14, weight: .medium)]
-        return min(340, max(120, worker.availableSize.width - 100), ceil((caption as NSString).size(withAttributes: attributes).width) + 5)
+        func width(_ text: String, size: CGFloat) -> CGFloat {
+            let attributes = [NSAttributedString.Key.font: NSFont.systemFont(ofSize: size, weight: .medium)]
+            return ceil((text as NSString).size(withAttributes: attributes).width)
+        }
+        let queue = presentation.queue.map { width($0, size: StatusPresentation.queueFontSize) } ?? 0
+        return min(340, max(120, worker.availableSize.width - 100), max(width(caption, size: 14), queue) + 5)
     }
 
     @ViewBuilder
@@ -373,10 +381,18 @@ struct Controls: View {
         let width = captionWidth
         let text = Text(caption).textSelection(.enabled)
             .frame(width: width, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-        if !folded && (caption.count > 240 || caption.filter({ $0 == "\n" }).count >= 6) {
-            ScrollView { text }.frame(width: width + 10, height: 140)
-        } else {
-            text.lineLimit(folded ? 2 : nil)
+        VStack(alignment: .leading, spacing: 2) {
+            if !folded && (caption.count > 240 || caption.filter({ $0 == "\n" }).count >= 6) {
+                ScrollView { text }.frame(width: width + 10, height: 140)
+            } else {
+                text.lineLimit(folded ? 2 : nil)
+            }
+            // Requests waiting their turn keep a line of their own, so a caption cut at two lines never hides them.
+            if let queue = presentation.queue {
+                Text(queue).font(.system(size: StatusPresentation.queueFontSize, weight: .medium))
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(width: width, alignment: .leading)
+            }
         }
     }
 
@@ -394,6 +410,13 @@ struct Controls: View {
                     Text(presentation.reviewHeading ?? caption).fontWeight(.semibold)
                     if let target = presentation.reviewTarget {
                         Text(target).font(.caption)
+                    }
+                    // A hearing check answered meanwhile, and what waits its turn, stay visible during the review.
+                    if selected && !session.status.isEmpty {
+                        Text(session.status).font(.caption).lineLimit(2)
+                    }
+                    if let queue = self.worker.queueCaption {
+                        Text(queue).font(.caption).lineLimit(1).truncationMode(.middle)
                     }
                 }.frame(width: min(260, max(140, worker.availableSize.width - 234)), alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 Button("Allow once", action: session.approve)

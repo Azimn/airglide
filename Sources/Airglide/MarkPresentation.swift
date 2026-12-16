@@ -118,6 +118,12 @@ struct StatusPresentation: Equatable, Sendable {
     let showReview: Bool
     let reviewHeading: String?
     let reviewTarget: String?
+    /// What waits on a running assistant. It shows on a line of its own under the caption,
+    /// so a caption that wraps never hides it.
+    let queue: String?
+
+    /// The queue line's font size: smaller than the caption's, so the line fits the widest badge.
+    static let queueFontSize: CGFloat = 12
 
     static func resolve(
         workerTitle: String,
@@ -125,6 +131,7 @@ struct StatusPresentation: Equatable, Sendable {
         workerRunning: Bool,
         workerCancelled: Bool = false,
         workerError: String?,
+        workerQueue: String? = nil,
         sessionStatus: String,
         selected: Bool,
         team: Bool,
@@ -157,7 +164,8 @@ struct StatusPresentation: Equatable, Sendable {
                 showDismiss: false,
                 showReview: true,
                 reviewHeading: heading,
-                reviewTarget: target
+                reviewTarget: target,
+                queue: nil
             )
         }
 
@@ -170,7 +178,8 @@ struct StatusPresentation: Equatable, Sendable {
                 showDismiss: true,
                 showReview: false,
                 reviewHeading: nil,
-                reviewTarget: nil
+                reviewTarget: nil,
+                queue: nil
             )
         }
 
@@ -179,6 +188,8 @@ struct StatusPresentation: Equatable, Sendable {
 
         let caption: String
         let state: MarkState
+        // What waits shows while the assistant runs, under its task or under a status such as a hearing check.
+        let queue = workerRunning ? workerQueue : nil
         if selected && !trimmedStatus.isEmpty {
             caption = trimmedStatus
             state = inferState(from: trimmedStatus, busy: busy, listening: listening, speaking: speaking)
@@ -221,7 +232,8 @@ struct StatusPresentation: Equatable, Sendable {
             showDismiss: showDismiss,
             showReview: false,
             reviewHeading: nil,
-            reviewTarget: nil
+            reviewTarget: nil,
+            queue: queue
         )
     }
 

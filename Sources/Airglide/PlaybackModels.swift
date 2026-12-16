@@ -309,6 +309,8 @@ struct PlaybackTargetContext: Equatable, Sendable {
 @MainActor
 protocol MediaPlayerBridge: AnyObject {
     var currentTargetID: String { get }
+    /// Whether the player is playing right now, read without waiting.
+    var isPlaying: Bool { get }
     func currentState() async throws -> PlaybackTrackState
     func startPlaylist(_ name: String) async throws -> PlaybackTrackState
     func openMedia(_ url: URL) async throws -> PlaybackTrackState

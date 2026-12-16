@@ -164,7 +164,9 @@ sealed record ControlNode(
     bool IsVisible = true,
     bool IsCalculatorDigit = false)
 {
-    static readonly HashSet<string> itemRoles = new() { "DataItem", "ListItem", "MenuItem", "TreeItem" };
+    // A menu item counts through its open Menu. The items of a menu bar are always on screen
+    // and are not a list anyone means by "the first one".
+    static readonly HashSet<string> itemRoles = new() { "DataItem", "ListItem", "TreeItem" };
     static readonly HashSet<string> orderedContainers = new() { "List", "Menu", "DataGrid", "Table", "Tree" };
     static readonly HashSet<string> transientContainers = new() { "Menu", "List" };
 

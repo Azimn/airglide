@@ -351,8 +351,9 @@ sealed partial class CoachingOverlayView : IDisposable
         try
         {
             OverlayWindow.GetWindowThreadProcessId(window, out int owner);
+            // The window is already chosen, so nothing inside it is left out.
             var found = await NativeControl.Scan(owner, new CGRect(bounds.X, bounds.Y, bounds.Width, bounds.Height), null, window,
-                token: life.Token);
+                new OverlayExclusionPolicy(Array.Empty<int>(), Array.Empty<string>()), life.Token);
             controls = found.Select(control => control.Landmark).ToList();
         }
         catch (OperationCanceledException) { return; }

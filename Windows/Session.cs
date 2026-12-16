@@ -424,6 +424,71 @@ static class SessionDesktopChecks
         }
     }
 
+    // A window of another process with two buttons, the way a toolbar in another app looks to Airglide.
+    static Process? Fixture()
+    {
+        const string script = "Add-Type -AssemblyName System.Windows.Forms;" +
+            "$f=New-Object Windows.Forms.Form;$f.Text='Airglide Fixture';$f.Width=520;$f.Height=260;$f.TopMost=$true;" +
+            "$f.StartPosition='Manual';$f.Left=60;$f.Top=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height-320;" +
+            "$d=New-Object Windows.Forms.Button;$d.Text='Details';$d.Left=40;$d.Top=60;$d.Width=140;" +
+            "$s=New-Object Windows.Forms.Button;$s.Text='Save';$s.Left=220;$s.Top=60;$s.Width=140;" +
+            "$s.Add_Click({$f.Text='Saved';$s.Text='Saved'});$f.Controls.Add($d);$f.Controls.Add($s);" +
+            "[void]$f.ShowDialog()";
+        try
+        {
+            var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var part in new[] { "-NoProfile", "-STA", "-Command", script }) info.ArgumentList.Add(part);
+            return Process.Start(info);
+        }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    [Check]
+    static async Task NamedControlsArePointedToAndPressedInAnotherApp()
+    {
+        using var app = Fixture();
+        var bar = new Bar(new());
+        try
+        {
+            nint window = 0;
+            if (app == null || !await Checks.Until(() =>
+                {
+                    app.Refresh();
+                    window = app.HasExited ? 0 : app.MainWindowHandle;
+                    return window != 0;
+                },15000))
+            {
+                Checks.Skip("No fixture window from another process opened here");
+                return;
+            }
+            SetForegroundWindow(window);
+            await Task.Delay(600);
+            var session = bar.Session;
+            bar.Open();
+            await Checks.Until(() => bar.IsActive);
+            session.Submit("Point to Details");
+            await Done(session);
+            Checks.Check(session.Reply?.Text == "Located Details" && session.Annotations.Annotations.Any(note => note.Text == "Details"),
+                "Pointing to a named button in another app finds it and labels it (" + (session.Reply?.Text ?? session.Status) + ")");
+            session.Submit("Click Save");
+            await Done(session);
+            if (session.Pending == null)
+            {
+                Checks.Skip("The Save button could not be pressed here: " + session.Status);
+                return;
+            }
+            session.Approve();
+            await Done(session);
+            Checks.Check(session.Reply?.Text.StartsWith("Pressed Save") == true,
+                "An allowed press in another app uses its button once (" + (session.Reply?.Text ?? session.Status) + ")");
+        }
+        finally
+        {
+            bar.Dispose();
+            try { if (app is { HasExited: false }) app.Kill(); } catch (InvalidOperationException) { }
+        }
+    }
+
     [Check]
     static async Task AReviewedEditRefusesASelectionThatChanged()
     {

@@ -35,7 +35,9 @@ class Program
     }
 }
 
-sealed partial class Bar : Window, IDisposable
+// One bar window draws one assistant. The session behind it owns the requests,
+// the team, the models and the microphone.
+sealed partial class Bar : Window, IDisposable, ISessionView
 {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(nint h, int id, uint mod, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint h, int id);
@@ -64,29 +66,38 @@ sealed partial class Bar : Window, IDisposable
         Margin = new(7,0,6,0), VerticalAlignment = VerticalAlignment.Center };
     readonly Border composer, status;
     readonly Button speak;
+    readonly Session session;
+    readonly Session.Assistant assistant;
     readonly Preferences prefs;
     readonly Voice voice;
     readonly Studio studio;
     readonly Desktop desktop;
+    readonly BarDesktop work;
     readonly Bar primary;
     readonly List<Bar> agents;
-    Worker worker;
-    Profile? profile;
-    CancellationTokenSource? mic;
-    string notice = "";
+    Worker worker => ((BarWorker)assistant.Worker).State;
+    Profile? profile => assistant.Profile;
+    CancellationTokenSource? mic => assistant.Mic;
+    string notice { get => assistant.Notice; set => assistant.Notice = value; }
     Settings? settings;
     nint handle;
     bool registered;
-    public Bar(Preferences prefs, Profile? launch = null, Bar? source = null)
+    public Session Session => session;
+
+    public Bar(Preferences prefs, Profile? launch = null) :
+        this(new Session(prefs,new BarSpeech(new Voice()),launch),null,null) { }
+
+    Bar(Session session, Bar? source, Session.Assistant? forked)
     {
-        this.prefs = prefs;
+        this.session = session;
+        prefs = session.Models;
         primary = source?.primary ?? this;
         agents = source?.agents ?? new();
-        voice = source?.voice ?? new();
+        voice = ((BarSpeech)session.Speech).Voice;
         studio = source?.studio ?? new();
         desktop = source?.desktop.Fork() ?? new();
-        worker = source?.worker.Fork() ?? new();
-        profile = source == null ? launch ?? prefs.Active : source.profile;
+        work = new(desktop,studio);
+        assistant = forked ?? session.Attach(this);
         ShowActivated = source == null;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -167,8 +178,8 @@ sealed partial class Bar : Window, IDisposable
             Closed += (_,_) =>
             {
                 agents.Remove(this);
-                Reset();
-                if (!primary.resetting) primary.ArrangeAgents();
+                session.Remove(assistant);
+                if (!session.Resetting) primary.ArrangeAgents();
             };
             return;
         }
@@ -241,7 +252,11 @@ sealed partial class Bar : Window, IDisposable
         settings = new Settings(prefs,voice,audio);
         settings.Closed += (_,_) =>
         {
-            if (settings.ModelChanged) { ResetSession(); profile = prefs.Active; }
+            if (settings.ModelChanged)
+            {
+                session.ApplyModels();
+                if (IsVisible) ArrangeAgents();
+            }
             settings = null;
             foreach (var agent in agents) agent.Refresh();
         };
@@ -252,229 +267,44 @@ sealed partial class Bar : Window, IDisposable
     {
         try
         {
-            if (this == primary) prefs.Select(p);
-            Reset();
-            profile = p == Profile.Offline ? null : p;
+            session.SwitchModel(assistant,p);
             if (!IsVisible) Open();
             Refresh();
         }
         catch (Exception e) { MessageBox.Show(e.Message); }
     }
 
-    void ToggleVoice()
-    {
-        if (Vault.Read(Voice.Account).Length == 0) { Configure(true); return; }
-        try
-        {
-            prefs.Voice.Enabled = !prefs.Voice.Enabled;
-            if (!prefs.Voice.Enabled) voice.Stop();
-            prefs.Save();
-        }
-        catch (Exception e) { notice=e.Message; }
-        foreach (var agent in agents) agent.Refresh();
-    }
+    void ToggleVoice() => session.ToggleOutput(assistant);
+    void Listen() => session.ToggleMic(assistant);
+    void StopSelected() => session.StopSelected(assistant);
+    void Reset() => session.Reset(assistant);
 
-    async void Listen()
-    {
-        if (mic != null) { StopMic(); return; }
-        foreach (var agent in agents)
-            if (agent.mic != null) agent.StopMic();
-        voice.Stop();
-        var run = mic = new();
-        notice = "";
-        SetExpanded(false);
-        Refresh();
-        try
-        {
-            await Speech.Listen(Program.Option("--voice-file"), () => voice.Playing,
-                level => logo.Level = level, words => Submit(words,true),run.Token);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception e) { if (mic == run) notice = e.Message; }
-        finally { if (mic == run) StopMic(); }
-    }
-    void StopMic() { mic?.Cancel(); mic = null; logo.Level = 0; Refresh(); }
-
-    void StopSelected()
-    {
-        if (worker.Busy)
-        {
-            worker.Job!.Cancel();
-            worker.Job = null;
-            worker.Status = "Stopped";
-            desktop.Clear();
-        }
-        else if (mic != null) StopMic();
-        else if (this != primary) { Close(); return; }
-        else
-        {
-            notice = worker.Status = worker.Reply = worker.Prompt = "";
-            StopReply();
-            answer.Write("");
-            desktop.Clear();
-        }
-        Refresh();
-    }
-
-    void Reset()
-    {
-        StopReply();
-        worker.Job?.Cancel();
-        worker.Side?.Close();
-        worker = new();
-        notice = draft.Text = "";
-        desktop.Clear();
-        answer.Write("");
-        StopMic();
-    }
-
-    bool resetting;
     void ResetSession()
     {
-        resetting = true;
-        try
-        {
-            foreach (var clone in agents.Skip(1).ToArray()) clone.Close();
-            voice.Stop();
-            Reset();
-        }
-        finally { resetting = false; }
+        session.Stop();
         if (IsVisible) ArrangeAgents();
     }
 
-    public static (bool parallel,string text) Assignment(string request)
-    {
-        var clean = Regex.Replace(request, @"(?i)^(?:(?:hey|okay|ok|and)[,.\s]+)*(?:while (?:you(?:['’]re| are) (?:doing|working on)|you do|you work on) (?:that|this)|in parallel|meanwhile|also|at the same time|another task|new task|/parallel)\b[,.\s:–—-]*(?:(?:can|could|would) (?:you|u) (?:also )?)?", "");
-        return clean.Length != 0 && clean != request ? (true,Regex.Replace(clean,@"(?i)[, ]+too[?!.]*$","")) : (false,request);
-    }
+    public static (bool parallel,string text) Assignment(string request) => Session.Assignment(request);
 
-    public void Submit(string input, bool spoken = false)
-    {
-        var (parallel,prompt) = Assignment(input.Trim());
-        if (prompt.Length == 0) return;
-        if (!spoken)
-        {
-            draft.Clear();
-            SetExpanded(false);
-        }
-        notice = "";
-        string words = Regex.Replace(prompt.ToLowerInvariant(),@"[,!?]","").Trim(' ','.');
-        if (spoken && words is "stop" or "stop listening" or "disconnect") { StopMic(); return; }
-        if (parallel || worker.Busy)
-        {
-            var clone = new Bar(prefs,source:this);
-            primary.ArrangeAgents();
-            clone.Show();
-            clone.Appear();
-            clone.RunPrompt(prompt,words,spoken,parallel);
-            return;
-        }
-        if (worker is { Reply.Length: >0 } current)
-        {
-            if (Regex.IsMatch(words,@"^(?:(?:okay|ok|nice|um|please)[. ]+)*(get rid of that|dismiss( it| that)?|clear( it| that)?|remove (it|that))$"))
-            {
-                current.Reply = "";
-                answer.Write("");
-                StopReply();
-                desktop.Clear();
-                Refresh();
-                return;
-            }
-            if (ReplyStyle.Edit(words) is ReplyStyle edit)
-            {
-                current.Style = current.Style.Apply(edit);
-                answer.Write(current.Reply,current.Style);
-                Refresh();
-                return;
-            }
-        }
+    public void Submit(string input, bool spoken = false) => session.Submit(assistant,input,spoken);
 
-        RunPrompt(prompt,words,spoken,parallel);
-    }
-
-    CancellationTokenSource? narration;
-    void StopReply()
+    ISessionDesktop ISessionView.Desktop => work;
+    ISessionWorker ISessionView.NewWorker() => new BarWorker(new Worker());
+    ISessionView ISessionView.Spawn(Session.Assistant forked)
     {
-        narration?.Cancel();
-        narration = null;
+        var clone = new Bar(session,this,forked);
+        primary.ArrangeAgents();
+        clone.Show();
+        clone.Appear();
+        return clone;
     }
-
-    async void RunPrompt(string prompt,string words,bool spoken,bool parallel)
-    {
-        StopReply();
-        desktop.Clear();
-        var w = worker;
-        string lastReply = w.Reply;
-        string context = w.Reply + " " + Provider.Json(w.Style);
-        var run = w.Job = new();
-        var token = run.Token;
-        w.Prompt = prompt;
-        w.Reply = "";
-        w.Status = "Working";
-        answer.Write("");
-        Refresh();
-        try
-        {
-            Result result;
-            var edit = Edit.Parse(words);
-            if (SideDesk.Request(prompt) is string sidePrompt)
-            {
-                var other = desktop.Other();
-                desktop.ReleaseBar();
-                w.Side ??= new SideDesk(other);
-                w.Status = "Working on other screen";
-                Refresh();
-                result = await w.Tools.OnSide(sidePrompt,lastReply,profile,w.Side,desktop,token);
-            }
-            else if (words is "can you hear me" or "hey airglide can you hear me" || parallel && words=="hear me")
-                result = new(spoken ? "Yes, I can hear you" : "I can read your message");
-            else if (words == "/demo")
-            {
-                await Task.Delay(550,token);
-                desktop.Show(new("highlight","Start menu",.005,.948,.052,.05));
-                await Task.Delay(3200,token);
-                result = new("Ready when you are");
-            }
-            else if ((profile == null || profile.Kind == Profile.Tools) && Desktop.App(prompt) is string app)
-                result = await desktop.OpenApp(app,token);
-            else if (Desktop.NamedRequest.Parse(prompt) is { } named)
-                result = await desktop.Named(profile,named,prompt,token);
-            else if (edit != null)
-            {
-                w.Status = edit.Name == "export" ? "Exporting movie" : "Editing";
-                Refresh();
-                result = new(await studio.Run(edit,token));
-            }
-            else if (Tools.Direct(prompt) is Step direct)
-                result = await w.Tools.Perform(direct,desktop,token);
-            else if (profile == null)
-                result = new("Choose a model, or try “calculate 84 × 36”.");
-            else
-            {
-                string history = string.Join("\n",w.History.TakeLast(3));
-                result = await desktop.Run(profile, w.Tools, prompt, history, context, token);
-            }
-            token.ThrowIfCancellationRequested();
-            w.Reply = result.Message;
-            w.Style = new ReplyStyle().Apply(result.Style ?? new());
-            w.Status = "";
-            w.History.Add(prompt+"\n"+w.Reply);
-            if (w.History.Count > 3) w.History.RemoveAt(0);
-            answer.Write(w.Reply,w.Style);
-            if (prefs.Voice.Enabled && w.Reply != "")
-            {
-                narration = new();
-                voice.Queue(w.Reply,prefs.Voice,cancel:narration.Token);
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception e) { if (!token.IsCancellationRequested) w.Status = e.Message; }
-        finally
-        {
-            if (worker == w && w.Job == run) { w.Job = null; Refresh(); }
-            run.Dispose();
-        }
-    }
+    void ISessionView.ClearDraft() => draft.Clear();
+    void ISessionView.Fold() => SetExpanded(false);
+    void ISessionView.Write(string words, ReplyStyle? style) => answer.Write(words,style);
+    void ISessionView.Level(double level) => logo.Level = level;
+    void ISessionView.Refresh() => Refresh();
+    void ISessionView.OpenVoice() => Configure(true);
 
     public void Dispose()
     {

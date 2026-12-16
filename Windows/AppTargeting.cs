@@ -997,10 +997,9 @@ static class AppTargetingChecks
             $"{scan.AppPaths} App Paths entries and {scan.System} system apps{(scan.Problems.Length > 0 ? " · " + scan.Problems : "")}");
         Checks.Check(installed.Any(e => e.Url is { IsFile: true } url && url.LocalPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)),
             "Start Menu shortcuts resolve to the executables they start");
-        Checks.Check(scan.Packaged > 0 || !installed.Any(e => AppIdentity.IsPackaged(e.Bundle)),
-            scan.Packaged > 0
-                ? "Packaged apps are indexed by AppUserModelID: " + string.Join(", ", installed.Where(e => AppIdentity.IsPackaged(e.Bundle)).Take(4).Select(e => e.Name))
-                : "SKIP  No packaged apps on this system");
+        if (scan.Packaged == 0) Checks.Skip("No packaged apps on this system");
+        else Checks.Check(installed.Any(e => AppIdentity.IsPackaged(e.Bundle)), "Packaged apps are indexed by AppUserModelID: " +
+            string.Join(", ", installed.Where(e => AppIdentity.IsPackaged(e.Bundle)).Take(4).Select(e => e.Name)));
 
         var notepad = AppTarget.Resolve("open Notepad");
         Checks.Check(notepad != null && AppIdentity.Family(notepad.Bundle) == "notepad.exe" && notepad.Url != null,
@@ -1032,7 +1031,7 @@ static class AppTargetingChecks
         var bounds = Display();
         if (new LiveWorkspaceDriver().RunningApps(target.Bundle).Count > 0)
         {
-            Checks.Check(true, "SKIP  Notepad is already open, so the launch checks leave it alone");
+            Checks.Skip("Notepad is already open, so the launch checks leave it alone");
             return;
         }
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(90));
@@ -1169,13 +1168,13 @@ static class AppTargetingChecks
             string found = resolution.Target is { } app ? $"{app.Name} is {AppIdentity.Label(app.Bundle)}"
                 : resolution is AppResolution.Ambiguous several ? "one of " + string.Join(", ", several.Candidates.Select(c => AppIdentity.Label(c.Bundle) + " " + c.Url?.Scheme))
                 : resolution.FailureIssue?.Message ?? resolution.GetType().Name;
-            Checks.Check(true, $"SKIP  {what} is not on this system ({found})");
+            Checks.Skip($"{what} is not on this system ({found})");
             return;
         }
         List<int> Pids() => new LiveWorkspaceDriver().RunningApps(target.Bundle).Select(app => app.Pid).ToList();
         if (Pids().Count > 0)
         {
-            Checks.Check(true, $"SKIP  {target.Name} is already open, so the launch checks leave it alone");
+            Checks.Skip($"{target.Name} is already open, so the launch checks leave it alone");
             return;
         }
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -1215,7 +1214,7 @@ static class AppTargetingChecks
         var real = AppTarget.Resolve("open WordPad")?.Canonical();
         if (!File.Exists(host) || !File.Exists(write) || real == null || new LiveWorkspaceDriver().RunningApps(real.Bundle).Count > 0)
         {
-            Checks.Check(true, "SKIP  No script host or WordPad to stand in for a launcher");
+            Checks.Skip("No script host or WordPad to stand in for a launcher");
             return;
         }
         string folder = Path.Combine(Path.GetTempPath(), "airglide-launcher-" + Guid.NewGuid().ToString("N"));

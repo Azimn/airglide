@@ -197,12 +197,24 @@ abstract record ProductivityIntent
         return value.Length == 0 ? null : value;
     }
 
+    const string RescheduleLead =
+        @"(?i)^(?:please |can you |could you )?(?:move|reschedule)\s+(?:the\s+)?[""']?(.+?)[""']?\s+to\s+(tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)";
+
+    // Speech recognizers rarely write the colon in a time, so "at 10.30", "at 10 30", "at 1030" and
+    // "at 10.30 p.m." move the event too, when the digits make a valid time.
+    static ProductivityIntent? ParseSpokenReschedule(string text)
+    {
+        var match = Regex.Match(text, RescheduleLead + @"\s+at\s+(.+?)[.!?]?$", RegexOptions.CultureInvariant);
+        if (!match.Success || SpokenTime.Digits(match.Groups[3].Value) is not { } time) return null;
+        string title = match.Groups[1].Value.Trim();
+        if (title.Length == 0) return null;
+        return new RescheduleCalendarEvent(title, match.Groups[2].Value.Trim().ToLowerInvariant(), time.Hour * 60 + time.Minute);
+    }
+
     static ProductivityIntent? ParseReschedule(string text)
     {
-        var match = Regex.Match(text,
-            @"(?i)^(?:please |can you |could you )?(?:move|reschedule)\s+(?:the\s+)?[""']?(.+?)[""']?\s+to\s+(tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+at\s+(\d{1,2})(?::(\d{2}))?)?[.!?]?$",
-            RegexOptions.CultureInvariant);
-        if (!match.Success) return null;
+        var match = Regex.Match(text, RescheduleLead + @"(?:\s+at\s+(\d{1,2})(?::(\d{2}))?)?[.!?]?$", RegexOptions.CultureInvariant);
+        if (!match.Success) return ParseSpokenReschedule(text);
         string title = match.Groups[1].Value.Trim();
         string day = match.Groups[2].Value.Trim().ToLowerInvariant();
         int? targetMinute = null;

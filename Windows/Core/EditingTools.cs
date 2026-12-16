@@ -481,27 +481,53 @@ sealed class EditingTools
         return match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int limit) ? limit : null;
     }
 
-    // Speech recognizers rarely write the colon: "10:10", "10.10", "10 10", "1010", "10:10 pm" and "ten ten" all count.
-    static (int, int, int?)? ExtractClockTime(string lower)
+    static (int, int, int?)? ExtractClockTime(string lower) =>
+        SpokenTime.First(lower) is { } time ? (time.Hour, time.Minute, time.Second) : null;
+}
+
+/// A clock time the way speech recognizers write one. Neither Whisper nor Windows speech reliably writes
+/// the colon: "10:10", "10.10", "10 10", "1010", "10.10 p.m." and "ten ten" all count. Digits without a
+/// separator, such as "905", count only when they make a valid time.
+static class SpokenTime
+{
+    const string Half = @"(?:\s*([ap])\.?\s?m\.?)?";
+    const string Separated = @"([0-9]{1,2})[:.\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])" + Half;
+    const string Joined = @"([0-9]{1,2})([0-9]{2})(?![0-9])" + Half;
+
+    /// The first time in the text: digits with or without a separator, then number words.
+    public static (int Hour, int Minute, int? Second)? First(string text)
+    {
+        string lower = text.ToLowerInvariant();
+        var match = Regex.Match(lower, @"\b" + Separated, RegexOptions.CultureInvariant);
+        if (match.Success && Valid(match, 3, 4) is { } separated) return separated;
+        var joined = Regex.Match(lower, @"\b" + Joined, RegexOptions.CultureInvariant);
+        if (joined.Success && Valid(joined, null, 3) is { } together) return together;
+        return Spoken(lower);
+    }
+
+    /// Text that holds one time written in digits and nothing else, such as "10.30", "1030" or "10:30 p.m.".
+    public static (int Hour, int Minute, int? Second)? Digits(string text)
+    {
+        string lower = text.ToLowerInvariant().Trim();
+        var match = Regex.Match(lower, "^" + Separated + "$", RegexOptions.CultureInvariant);
+        if (match.Success) return Valid(match, 3, 4);
+        var joined = Regex.Match(lower, "^" + Joined + "$", RegexOptions.CultureInvariant);
+        return joined.Success ? Valid(joined, null, 3) : null;
+    }
+
+    static (int, int, int?)? Valid(Match match, int? secondAt, int halfAt)
     {
         static int Int(Group group) => int.Parse(group.Value, CultureInfo.InvariantCulture);
-        static (int, int, int?)? Valid(int hour, int minute, int? second, string? half)
+        int hour = Int(match.Groups[1]), minute = Int(match.Groups[2]);
+        int? second = secondAt is int at && match.Groups[at].Success ? Int(match.Groups[at]) : null;
+        string half = match.Groups[halfAt].Value;
+        if (half.Length > 0)
         {
-            if (half is { Length: > 0 })
-            {
-                if (hour is < 1 or > 12) return null;
-                hour = half.StartsWith('p') ? hour % 12 + 12 : hour % 12;
-            }
-            return hour is >= 0 and <= 23 && minute is >= 0 and <= 59 && second is null or (>= 0 and <= 59)
-                ? (hour, minute, second) : null;
+            if (hour is < 1 or > 12) return null;
+            hour = half == "p" ? hour % 12 + 12 : hour % 12;
         }
-        const string Half = @"(?:\s*([ap])\.?\s?m\.?)?";
-        var match = Regex.Match(lower, @"\b([0-9]{1,2})[:.\s]([0-9]{2})(?:[:.]([0-9]{2}))?(?![0-9])" + Half, RegexOptions.CultureInvariant);
-        if (match.Success && Valid(Int(match.Groups[1]), Int(match.Groups[2]), match.Groups[3].Success ? Int(match.Groups[3]) : null,
-                match.Groups[4].Value) is { } separated) return separated;
-        var joined = Regex.Match(lower, @"\b([0-9]{1,2})([0-9]{2})(?![0-9])" + Half, RegexOptions.CultureInvariant);
-        if (joined.Success && Valid(Int(joined.Groups[1]), Int(joined.Groups[2]), null, joined.Groups[3].Value) is { } together) return together;
-        return SpokenClockTime(lower);
+        return hour is >= 0 and <= 23 && minute is >= 0 and <= 59 && second is null or (>= 0 and <= 59)
+            ? (hour, minute, second) : null;
     }
 
     static readonly string[] hourWords = { "twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven" };
@@ -513,7 +539,7 @@ sealed class EditingTools
     };
 
     // "ten ten", "ten oh five", "eleven forty-five", "seven o'clock".
-    static (int, int, int?)? SpokenClockTime(string lower)
+    static (int, int, int?)? Spoken(string lower)
     {
         var words = Regex.Split(lower.Replace('-', ' '), @"[^a-z']+", RegexOptions.CultureInvariant).Where(word => word.Length > 0).ToArray();
         for (int i = 0; i + 1 < words.Length; i++)

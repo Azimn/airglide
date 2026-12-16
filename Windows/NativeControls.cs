@@ -871,6 +871,24 @@ sealed partial class NativeControl
 
 #if DEBUG
     /// What the desktop checks print when a named control is not offered: each test it passes or fails.
+    static string HitChain(Drawing.Point point)
+    {
+        var links = new List<string>();
+        try
+        {
+            var hit = Element.FromPoint(new Point(point.X, point.Y)).GetUpdatedCache(hitRequest);
+            for (int depth = 0; hit != null && depth < 8; depth++)
+            {
+                var info = hit.Cached;
+                links.Add($"{info.ControlType.ProgrammaticName.Split('.').Last()} '{info.Name}' {info.BoundingRectangle} " +
+                    string.Join(".", (int[])hit.GetCachedPropertyValue(Element.RuntimeIdProperty)));
+                hit = TreeWalker.RawViewWalker.GetParent(hit, hitRequest);
+            }
+        }
+        catch (Exception e) { links.Add(e.GetType().Name); }
+        return string.Join(" < ", links);
+    }
+
     internal static string Explain(int pid, nint window, CGRect display, string name)
     {
         var notes = new List<string> { $"trusted={IsTrusted(pid)} front={IsFront(window, pid)}" };
@@ -897,7 +915,8 @@ sealed partial class NativeControl
                         $"pressable={Desktop.roles.Any(type => type.ProgrammaticName.EndsWith("." + role, StringComparison.Ordinal))} " +
                         $"hidden={hidden.Contains(info.ControlType)} onDisplay={display.Contains(new CGPoint(point.X, point.Y))} display={display} " +
                         $"root={GetAncestor(WindowFromPoint(point), 2) == window} " +
-                        $"hit={(described != null && HitMatches(point, described.Runtime, role, described.Name, described.Bounds))}");
+                        $"hit={(described != null && HitMatches(point, described.Runtime, role, described.Name, described.Bounds))} " +
+                        $"runtime={described?.Runtime} bounds={info.BoundingRectangle} point={point.X},{point.Y} chain=" + HitChain(point));
                 }
                 for (var child = walker.GetFirstChild(node, request); child != null; child = walker.GetNextSibling(child, request))
                     queue.Enqueue(child);

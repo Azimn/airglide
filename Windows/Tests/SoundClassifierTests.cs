@@ -201,7 +201,7 @@ public class SoundClassifierTests
     }
 
     [Fact]
-    public async Task LiveBuffersReachTheHandlerOnceAndSuppressionHolds()
+    public void LiveBuffersReachTheHandlerOnceAndSuppressionHolds() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         var events = new List<AudioTriggerEvent>();
@@ -234,10 +234,10 @@ public class SoundClassifierTests
         await monitor.Drain();
         Assert.Equal(2, events.Count);
         Assert.Equal(0, failures);
-    }
+    });
 
     [Fact]
-    public async Task ReentrantHandlersDoNotFireTwice()
+    public void ReentrantHandlersDoNotFireTwice() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         var engine = new EventTriggerEngine();
@@ -259,7 +259,7 @@ public class SoundClassifierTests
         Assert.Equal(1, fired);
         Assert.True(monitor.IsMonitoring);
         monitor.Stop();
-    }
+    });
 
     [Fact]
     public async Task UnmeasurableConfidenceNeverCounts()
@@ -306,7 +306,7 @@ public class SoundClassifierTests
     }
 
     [Fact]
-    public async Task BrokenAudioFailsOnceAndAllowsARetry()
+    public void BrokenAudioFailsOnceAndAllowsARetry() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         int failures = 0;
@@ -331,7 +331,7 @@ public class SoundClassifierTests
         Assert.Equal("Sound classification failed on the supplied audio.", failed.Message);
         var unsupported = await Assert.ThrowsAsync<UserIssue>(() => SoundMonitor.ClassifySamples(new float[100], 4000, Sharp));
         Assert.Equal("Unsupported audio sample rate (4000.0 Hz).", unsupported.Message);
-    }
+    });
 
     [Fact]
     public async Task WaveFilesOfEveryCommonLayoutAreRead()
@@ -380,7 +380,7 @@ public class SoundClassifierTests
     }
 
     [Fact]
-    public async Task CaptureBuffersOfSixteenBitSamplesAreAccepted()
+    public void CaptureBuffersOfSixteenBitSamplesAreAccepted() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         var events = new List<AudioTriggerEvent>();
@@ -396,7 +396,7 @@ public class SoundClassifierTests
         await monitor.Drain();
         Assert.Single(events);
         monitor.Stop();
-    }
+    });
 
     [Fact]
     public async Task FilesAreReadOffTheCallersThread()

@@ -530,7 +530,8 @@ sealed partial class SoundMonitor
         });
     }
 
-    /// Completes once every buffer appended so far has been analyzed and its results delivered.
+    /// Completes once every buffer appended so far has been analyzed and its results delivered,
+    /// on a context that runs posts in order, as the interface thread does.
     public Task Drain()
     {
         if (stream is not SoundStream active) return Task.CompletedTask;

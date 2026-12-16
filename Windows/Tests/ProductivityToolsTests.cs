@@ -13,14 +13,14 @@ file sealed class MockProductivityHost : ProductivityHost
             throw new UserIssue($"Access denied for {domain}. Grant permission in Settings.");
     }
 
-    public void VerifyTarget(string? expectedApp, object display)
+    public void VerifyTarget(string? expectedApp, DesktopDisplay display)
     {
         if (expectedApp != null && SimulatedActiveApp is string actual &&
             !string.Equals(expectedApp, actual, StringComparison.OrdinalIgnoreCase))
             throw new UserIssue($"Target app changed from {expectedApp} to {actual}. Draft preserved.");
     }
 
-    public Task<string> OpenDocument(string path, string? preferredApp, object display, CancellationToken token)
+    public Task<string> OpenDocument(string path, string? preferredApp, DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!File.Exists(path)) throw new UserIssue($"Missing document {Path.GetFileName(path)}");
@@ -28,7 +28,7 @@ file sealed class MockProductivityHost : ProductivityHost
         return Task.FromResult($"Opened {Path.GetFileName(path)}");
     }
 
-    public Task<string> OpenLink(Uri url, object display, CancellationToken token)
+    public Task<string> OpenLink(Uri url, DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (url.Scheme.ToLowerInvariant() is not ("https" or "http" or "file"))
@@ -41,8 +41,7 @@ file sealed class MockProductivityHost : ProductivityHost
 public sealed class ProductivityToolsTests : IDisposable
 {
     readonly string tempDir = Path.Combine(Path.GetTempPath(), "AirglideProductivityTests-" + Guid.NewGuid());
-    // The display is only handed through to the host, so any value stands in for it here.
-    readonly object desktop = new();
+    readonly DesktopDisplay desktop = new(1, new CGRect(0, 0, 1920, 1080));
 
     public ProductivityToolsTests() => Directory.CreateDirectory(tempDir);
 

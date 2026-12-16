@@ -18,10 +18,10 @@ sealed class WindowsProductivityHost : LocalProductivityHost
     // One window per document for the whole app, so two conversations never show the same file twice.
     static readonly Dictionary<string, ProductivityDocument> views = new(StringComparer.OrdinalIgnoreCase);
 
-    public override void VerifyTarget(string? expectedApp, object display)
+    public override void VerifyTarget(string? expectedApp, DesktopDisplay display)
     {
-        if (display is Desktop { Screen.IsEmpty: false } desktop &&
-            !Forms.Screen.AllScreens.Any(screen => screen.Bounds == desktop.Screen))
+        if (!display.Bounds.IsEmpty && (SystemDisplays.Screen(display) is not Forms.Screen screen ||
+            SystemDisplays.Area(screen.Bounds) != display.Bounds))
             throw new UserIssue("The active display changed. Retry your request.");
         if (string.IsNullOrEmpty(expectedApp)) return;
         GetWindowThreadProcessId(GetForegroundWindow(), out int front);
@@ -37,7 +37,7 @@ sealed class WindowsProductivityHost : LocalProductivityHost
             throw new UserIssue($"Target app changed from {expectedApp} to {frontName}. Draft preserved; retry when ready.");
     }
 
-    protected override Task<string> Show(string path, string? preferredApp, object display, CancellationToken token)
+    protected override Task<string> Show(string path, string? preferredApp, DesktopDisplay display, CancellationToken token)
     {
         string name = Path.GetFileName(path);
         string full = Path.GetFullPath(path);
@@ -49,7 +49,7 @@ sealed class WindowsProductivityHost : LocalProductivityHost
             }
             else
             {
-                var view = new ProductivityDocument(full, (display as Desktop)?.Screen ?? default);
+                var view = new ProductivityDocument(full, SystemDisplays.Screen(display)?.Bounds ?? default);
                 view.Closed += (_, _) => views.Remove(full);
                 views[full] = view;
                 view.Show();
@@ -59,7 +59,7 @@ sealed class WindowsProductivityHost : LocalProductivityHost
         return Task.FromResult(OpenOrReveal(full));
     }
 
-    protected override Task Browse(Uri url, object display, CancellationToken token)
+    protected override Task Browse(Uri url, DesktopDisplay display, CancellationToken token)
     {
         // A local link is shown, never run: opening it could start a program.
         if (url.IsFile) Reveal(url.LocalPath);
@@ -249,7 +249,7 @@ static class ProductivityChecks
     static async Task DraftsFollowEveryChangeInOneWindowAndStayUnsent()
     {
         string folder = Scratch();
-        var desktop = new Desktop { Screen = Forms.Screen.PrimaryScreen!.Bounds };
+        var desktop = SystemDisplays.Host();
         Checks.Check(ProductivityTools.DefaultHost() is WindowsProductivityHost, "The plain constructor uses the Windows host");
         var tools = new ProductivityTools(folder, new WindowsProductivityHost());
         tools.ConfigureContacts(new[] { new MailContact("Leah Brooks", "leah.brooks@example.test", null),
@@ -302,8 +302,7 @@ static class ProductivityChecks
     static async Task HostRefusesMissingFilesUnsafeLinksAndAChangedDisplay()
     {
         var host = new WindowsProductivityHost();
-        var screen = Forms.Screen.PrimaryScreen!.Bounds;
-        var desktop = new Desktop { Screen = screen };
+        var desktop = SystemDisplays.Host();
         string folder = Scratch();
         Checks.Check((await Issue(() => host.OpenDocument(Path.Combine(folder, "absent.rtf"), LocalProductivityHost.DocumentViewer, desktop, default)))
             .Contains("missing"), "A missing document is reported instead of opened");
@@ -311,9 +310,9 @@ static class ProductivityChecks
             (await Issue(() => host.OpenLink(new Uri(Path.Combine(folder, "absent.html")), desktop, default))).Contains("not found"),
             "Script links and missing local links are refused");
         host.VerifyTarget(null, desktop);
-        host.VerifyTarget("", new Desktop());
+        host.VerifyTarget("", default);
         string moved = "";
-        try { host.VerifyTarget(null, new Desktop { Screen = new(screen.X + 7, screen.Y, screen.Width, screen.Height) }); }
+        try { host.VerifyTarget(null, desktop with { Bounds = desktop.Bounds.OffsetBy(7, 0) }); }
         catch (UserIssue issue) { moved = issue.Message; }
         Checks.Check(moved == "The active display changed. Retry your request.", "A display that changed stops the request");
         Checks.Check(WindowsProductivityHost.Handler(".airglide-no-such-type") == null, "An unknown file type has no default app");

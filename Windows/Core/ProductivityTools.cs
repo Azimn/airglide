@@ -359,7 +359,7 @@ sealed class ProductivityTools
 
     // Main entry point
 
-    public async Task<string> Perform(string input, object display, CancellationToken token = default)
+    public async Task<string> Perform(string input, DesktopDisplay display, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var intent = ProductivityIntent.Parse(input) ?? throw new UserIssue("Unsupported productivity request.");
@@ -441,7 +441,7 @@ sealed class ProductivityTools
     // Mail drafting and recipient choice
 
     /// Saves the draft, makes it the active one and shows it without sending anything.
-    async Task<EmailDraft> Keep(EmailDraft draft, object display, CancellationToken token)
+    async Task<EmailDraft> Keep(EmailDraft draft, DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var saved = PersistDraft(ref draft);
@@ -452,7 +452,7 @@ sealed class ProductivityTools
     }
 
     async Task<string> HandleDraftEmail(string? recipientQuery, string? subject, string? bodyText, bool includeHaiku,
-        object display, CancellationToken token)
+        DesktopDisplay display, CancellationToken token)
     {
         var draft = (ActiveDraft ?? new EmailDraft()) with { Status = EmailDraftStatus.Draft, DraftOnlyLocked = true };
 
@@ -495,7 +495,7 @@ sealed class ProductivityTools
         return $"Email draft updated for {toLabel}, subject “{subjectLabel}”. Left unsent for review.";
     }
 
-    async Task<string> HandleResolveRecipient(string query, object display, CancellationToken token)
+    async Task<string> HandleResolveRecipient(string query, DesktopDisplay display, CancellationToken token)
     {
         var draft = ActiveDraft ?? new EmailDraft();
         switch (ResolveContact(query))
@@ -515,21 +515,21 @@ sealed class ProductivityTools
         }
     }
 
-    async Task<string> HandleSetSubject(string subject, object display, CancellationToken token)
+    async Task<string> HandleSetSubject(string subject, DesktopDisplay display, CancellationToken token)
     {
         var draft = (ActiveDraft ?? new EmailDraft()) with { Subject = subject, Status = EmailDraftStatus.Draft };
         await Keep(draft, display, token);
         return $"Updated subject to “{subject}”. Draft remains unsent.";
     }
 
-    async Task<string> HandleDictateBody(string text, bool includeHaiku, object display, CancellationToken token)
+    async Task<string> HandleDictateBody(string text, bool includeHaiku, DesktopDisplay display, CancellationToken token)
     {
         var draft = (ActiveDraft ?? new EmailDraft()) with { Status = EmailDraftStatus.Draft };
         draft = await Keep(ApplyDictatedContent(text, includeHaiku, draft), display, token);
         return $"Updated email draft body ({draft.Paragraphs.Count} paragraph(s), {draft.HaikuLines.Count} haiku line(s)). Left unsent for review.";
     }
 
-    async Task<string> HandleReviseHaiku(string requiredWord, object display, CancellationToken token)
+    async Task<string> HandleReviseHaiku(string requiredWord, DesktopDisplay display, CancellationToken token)
     {
         var draft = ActiveDraft ?? throw new UserIssue("Start an email draft before revising the haiku.");
         draft = draft with
@@ -629,7 +629,7 @@ sealed class ProductivityTools
 
     // Rich text, suggestions and draft recovery
 
-    async Task<string> HandleUnderlineTerm(string term, object display, CancellationToken token)
+    async Task<string> HandleUnderlineTerm(string term, DesktopDisplay display, CancellationToken token)
     {
         var draft = ActiveDraft ?? throw new UserIssue("Open or create an email draft before applying formatting.");
         string cleanTerm = term.Trim();
@@ -661,7 +661,7 @@ sealed class ProductivityTools
         return $"Underlined “{cleanTerm}” across {matchedBodyCount} body section(s). {subjectRestriction}";
     }
 
-    async Task<string> HandleSuggestAdditions(object display, CancellationToken token)
+    async Task<string> HandleSuggestAdditions(DesktopDisplay display, CancellationToken token)
     {
         var draft = ActiveDraft ?? throw new UserIssue("Open an email draft first to generate suggestions.");
         const string suggestion = "Ask about availability for a quick follow-up this week.";
@@ -675,7 +675,7 @@ sealed class ProductivityTools
         return $"Suggestion: {suggestion} Added question to draft body (unsent).";
     }
 
-    async Task<string> HandleDistinctParagraphFonts(object display, CancellationToken token)
+    async Task<string> HandleDistinctParagraphFonts(DesktopDisplay display, CancellationToken token)
     {
         var draft = ActiveDraft ?? throw new UserIssue("Open an email draft before changing paragraph fonts.");
         if (draft.Paragraphs.Count == 0) throw new UserIssue("The draft has no body paragraphs to format.");
@@ -695,7 +695,7 @@ sealed class ProductivityTools
         return $"Assigned distinct fonts per paragraph ({assigned}) and kept signature in small Garamond.";
     }
 
-    async Task<string> HandleApplyOxfordComma(object display, CancellationToken token)
+    async Task<string> HandleApplyOxfordComma(DesktopDisplay display, CancellationToken token)
     {
         var draft = ActiveDraft ?? throw new UserIssue("Open an email draft before applying Oxford commas.");
         int updatedCount = 0;
@@ -741,7 +741,7 @@ sealed class ProductivityTools
         return $"Closed compose. Draft “{(draft.Subject.Length == 0 ? draft.Id : draft.Subject)}” saved in Drafts for recovery.";
     }
 
-    async Task<string> HandleRecoverDraft(object display, CancellationToken token)
+    async Task<string> HandleRecoverDraft(DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (LoadLatestPersistedDraft() is EmailDraft loaded)
@@ -784,7 +784,7 @@ sealed class ProductivityTools
     }
 
     async Task<string> HandleRescheduleCalendarEvent(string title, string targetDay, int? targetTimeMinute,
-        object display, CancellationToken token)
+        DesktopDisplay display, CancellationToken token)
     {
         int eventIndex = MatchCalendarEventIndex(title);
         if (eventIndex < 0) throw new UserIssue($"No calendar event matched “{title}”.");
@@ -885,7 +885,7 @@ sealed class ProductivityTools
         return $"Extracted {extraction.VerifiedItems.Count} ingredient(s) from {extraction.Title}. {illegibleNote}";
     }
 
-    async Task<string> HandleRequestOrderReview(string? storeName, object display, CancellationToken token)
+    async Task<string> HandleRequestOrderReview(string? storeName, DesktopDisplay display, CancellationToken token)
     {
         if (LastRecipeExtraction is not { VerifiedItems.Count: > 0 } extraction)
             throw new UserIssue("Extract and verify recipe ingredients before requesting an order.");
@@ -1009,7 +1009,7 @@ sealed class ProductivityTools
         return $"Opened {message.SenderName}’s email “{message.Subject}”. {linkNote}";
     }
 
-    async Task<string> HandleOpenEmailLink(object display, CancellationToken token)
+    async Task<string> HandleOpenEmailLink(DesktopDisplay display, CancellationToken token)
     {
         var message = ActiveReaderMessageID == null ? null : InboxMessages.FirstOrDefault(candidate => candidate.Id == ActiveReaderMessageID);
         if (message == null) throw new UserIssue("Open an email before following a link.");
@@ -1040,7 +1040,7 @@ sealed class ProductivityTools
     }
 
     async Task<string> HandleExportAnalyticsCSV(string? rangeStart, string? rangeEnd, string? targetDocument,
-        object display, CancellationToken token)
+        DesktopDisplay display, CancellationToken token)
     {
         if (AnalyticsRows.Count == 0) throw new UserIssue("No analytics rows loaded to export.");
 
@@ -1092,7 +1092,7 @@ sealed class ProductivityTools
     }
 
     async Task<string> HandleDraftSocialPost(string platform, string? text, bool enforceDraftOnly,
-        object display, CancellationToken token)
+        DesktopDisplay display, CancellationToken token)
     {
         var state = SocialDraft ?? new SocialDraftState(platform, "", true, false, true, null);
         if (!string.IsNullOrEmpty(text)) state = state with { Text = text };

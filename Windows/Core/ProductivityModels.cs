@@ -25,14 +25,13 @@ sealed record ProductivityReviewDescriptor(
 
 // Host bridge
 
-/// What the productivity tasks need from the desktop. The display is handed through
-/// untouched: on Windows it is the Desktop the request belongs to.
+/// What the productivity tasks need from the desktop.
 interface ProductivityHost
 {
     void VerifyAccess(ProductivityDomain domain);
-    void VerifyTarget(string? expectedApp, object display);
-    Task<string> OpenDocument(string path, string? preferredApp, object display, CancellationToken token);
-    Task<string> OpenLink(Uri url, object display, CancellationToken token);
+    void VerifyTarget(string? expectedApp, DesktopDisplay display);
+    Task<string> OpenDocument(string path, string? preferredApp, DesktopDisplay display, CancellationToken token);
+    Task<string> OpenLink(Uri url, DesktopDisplay display, CancellationToken token);
 }
 
 /// The guards every host shares: local files must exist and only web and file links
@@ -48,9 +47,9 @@ class LocalProductivityHost : ProductivityHost
         // Local file-backed drafts and read-only inspection need no permission.
     }
 
-    public virtual void VerifyTarget(string? expectedApp, object display) { }
+    public virtual void VerifyTarget(string? expectedApp, DesktopDisplay display) { }
 
-    public async Task<string> OpenDocument(string path, string? preferredApp, object display, CancellationToken token)
+    public async Task<string> OpenDocument(string path, string? preferredApp, DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (!File.Exists(path))
@@ -58,7 +57,7 @@ class LocalProductivityHost : ProductivityHost
         return await Show(path, preferredApp, display, token);
     }
 
-    public async Task<string> OpenLink(Uri url, object display, CancellationToken token)
+    public async Task<string> OpenLink(Uri url, DesktopDisplay display, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         string scheme = url.IsAbsoluteUri ? url.Scheme.ToLowerInvariant() : "";
@@ -70,10 +69,10 @@ class LocalProductivityHost : ProductivityHost
         return url.OriginalString;
     }
 
-    protected virtual Task<string> Show(string path, string? preferredApp, object display, CancellationToken token) =>
+    protected virtual Task<string> Show(string path, string? preferredApp, DesktopDisplay display, CancellationToken token) =>
         Task.FromResult($"Saved {Path.GetFileName(path)}");
 
-    protected virtual Task Browse(Uri url, object display, CancellationToken token) => Task.CompletedTask;
+    protected virtual Task Browse(Uri url, DesktopDisplay display, CancellationToken token) => Task.CompletedTask;
 }
 
 // Mail contacts, drafts and rich text

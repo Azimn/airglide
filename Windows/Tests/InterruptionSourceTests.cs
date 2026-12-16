@@ -81,6 +81,19 @@ public class InterruptionSourceTests
     }
 
     [Fact]
+    public void AMissedReleaseDoesNotDisableTheDetector()
+    {
+        var (keys, _, count) = Watch();
+        keys.Down(5.0);
+
+        // The release was lost. Much later the person taps twice.
+        keys.Down(60.0);
+        keys.Up(60.05);
+        keys.Tap(60.3);
+        Assert.Equal(1, count());
+    }
+
+    [Fact]
     public void ShortcutsAndAirglideKeysNeverCount()
     {
         var (keys, _, count) = Watch();

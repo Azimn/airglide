@@ -579,7 +579,12 @@ sealed class EmergencyEscape : IDisposable
     readonly IEscapeKeySource source;
     readonly EscapeKeyHandler handler;
     bool held;
+    double lastDown;
     bool started;
+
+    // Key repeat starts within a second of the press. A longer silence while the key
+    // counts as held means its release was never seen, for example behind the lock screen.
+    const double MissedRelease = 1.5;
 
     public double DoubleTapWindow => handler.DoubleTapWindow;
     public int TriggerCount { get; private set; }
@@ -610,7 +615,9 @@ sealed class EmergencyEscape : IDisposable
     {
         if (key.FromAirglide) return;
         if (!key.IsDown) { held = false; return; }
-        if (held) return;
+        bool repeat = held && key.Time >= lastDown && key.Time - lastDown < MissedRelease;
+        lastDown = key.Time;
+        if (repeat) return;
         held = true;
         if (key.Modified) { handler.Reset(); return; }
         if (handler.HandleEscape(key.Time, new EscapeKeyHandler.Context(Compact: true)) is EscapeKeyHandler.Decision.EmergencyStop)

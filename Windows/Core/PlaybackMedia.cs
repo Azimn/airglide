@@ -704,7 +704,8 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
         token.ThrowIfCancellationRequested();
         if (!opened) throw new UserIssue("No active media player session to mute or unmute.");
         transport.IsMuted = muted;
-        state = state with { IsMuted = muted };
+        // Read it back: a transport that cannot make sound stays muted whatever was asked.
+        state = state with { IsMuted = transport.IsMuted };
         return Observed();
     }
 

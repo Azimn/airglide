@@ -14,8 +14,8 @@ status=0
 swiftc -O -o "$out/sweep" scripts/pointer-sweep.swift || exit 1
 
 run() {
-    local name=$1 finished=$2
-    shift 2
+    local name=$1 finished=$2 mode=$3
+    shift 3
     echo "::group::Pointer sweep: $name"
     defaults write io.github.castor639.airglide finishedAccessSetup -bool "$finished"
     mkdir -p "$out/$name"
@@ -26,7 +26,7 @@ run() {
         echo "The app did not stay up after launch."
         status=1
     else
-        "$out/sweep" "$pid" "$out/$name" || status=1
+        "$out/sweep" "$pid" "$out/$name" "$mode" || status=1
     fi
     if kill -0 "$pid" 2>/dev/null; then
         kill "$pid"
@@ -41,9 +41,13 @@ run() {
     echo "::endgroup::"
 }
 
-run overlay true
-run preview true --demo
-run first-launch false
+run overlay true idle
+run preview true idle --demo
+run first-launch false idle
+# Work in progress while the pointer moves: previews, replies, two assistants,
+# an app opening, coaching, a pending review and listening without a microphone.
+run tasks true tasks
+osascript -e 'tell application "Calculator" to quit' 2>/dev/null
 
 sleep 12
 found=$(find "$reports" -newer "$marker" \( -name 'Airglide*' -o -name 'sweep*' \) 2>/dev/null)

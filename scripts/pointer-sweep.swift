@@ -13,6 +13,7 @@ guard arguments.count >= 2, let pid = pid_t(arguments[1]) else {
     exit(2)
 }
 let shots = arguments.count >= 3 ? arguments[2] : nil
+let mode = arguments.count >= 4 ? arguments[3] : "idle"
 
 guard let screen = NSScreen.main else {
     print("sweep: no display attached")
@@ -61,6 +62,27 @@ func check(_ stage: String) {
         exit(1)
     }
     print("sweep: alive after \(stage)")
+}
+
+// The app's command panels float at the pop-up menu level; Quartz bounds, top left origin.
+func panels() -> [CGRect] {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.compactMap { entry in
+        guard entry[kCGWindowOwnerPID as String] as? pid_t == pid,
+              entry[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)),
+              let dict = entry[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: dict) else { return nil }
+        return bounds
+    }.sorted { $0.minX < $1.minX }
+}
+
+func markCenters() -> [CGPoint] {
+    panels().map { CGPoint(x: $0.midX, y: $0.minY + 14 + 31) }
+}
+
+func describePanels(_ stage: String) {
+    let list = panels().map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }
+    print("sweep: panels after \(stage): \(list.joined(separator: " | "))")
 }
 
 // Quartz measures from the top left of the primary display.
@@ -157,13 +179,21 @@ for (index, stop) in stops.enumerated() {
     usleep(700_000)
     check("drag \(index + 1)")
     // The mark sits under the pointer unless the display edge held it back.
-    grip = CGPoint(x: min(frame.width - 60, max(60, stop.x)),
-                   y: min(frame.height - 60, max(top + 2 + 14 + 31, stop.y)))
+    let predicted = CGPoint(x: min(frame.width - 60, max(60, stop.x)),
+                            y: min(frame.height - 60, max(top + 2 + 14 + 31, stop.y)))
+    if let actual = markCenters().first {
+        print("sweep: drag \(index + 1) dropped at \(Int(stop.x)),\(Int(stop.y)); mark at \(Int(actual.x)),\(Int(actual.y)), \(Int(hypot(actual.x - stop.x, actual.y - stop.y))) pt from the pointer")
+        grip = actual
+    } else {
+        grip = predicted
+    }
     glide(from: stop, to: CGPoint(x: frame.width / 2, y: frame.height / 2), steps: 20)
     glide(from: pointer(), to: grip, steps: 20)
     usleep(300_000)
 }
 capture("4-dragged")
+
+if mode == "tasks" { runTasks() }
 
 // Leave the pointer wandering for a while.
 for step in 0..<300 {
@@ -175,3 +205,173 @@ usleep(1_500_000)
 capture("5-end")
 check("the whole sweep")
 print("sweep: finished")
+
+// MARK: - Work in progress while the pointer moves
+
+func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+        usleep(12_000)
+    }
+}
+
+func typeText(_ text: String) {
+    for unit in text.utf16 {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
+            var character = unit
+            event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
+            event.post(tap: .cghidEventTap)
+            usleep(10_000)
+        }
+    }
+}
+
+func click(_ point: CGPoint) {
+    glide(from: pointer(), to: point, steps: 16)
+    post(.leftMouseDown, point)
+    usleep(60_000)
+    post(.leftMouseUp, point)
+}
+
+func openField() {
+    key(53)  // Escape folds an open field first.
+    usleep(300_000)
+    let center = markCenters().first ?? mark
+    click(center)
+    usleep(900_000)
+}
+
+func command(_ text: String) {
+    openField()
+    typeText(text)
+    key(36)
+    print("sweep: sent \"\(text)\"")
+}
+
+func wander(_ seconds: Double, around center: CGPoint? = nil, radius: CGFloat = 0) {
+    let end = Date().addingTimeInterval(seconds)
+    var step = 0.0
+    while Date() < end {
+        step += 1
+        let t = CGFloat(step) / 9
+        let point: CGPoint
+        if let center {
+            point = CGPoint(x: center.x + cos(t) * radius, y: max(inset, center.y + sin(t * 1.7) * radius * 0.6))
+        } else {
+            point = CGPoint(x: frame.width / 2 + cos(t) * frame.width * 0.45,
+                            y: frame.height / 2 + sin(t * 1.3) * frame.height * 0.45)
+        }
+        move(to: CGPoint(x: min(frame.width - 2, max(2, point.x)), y: min(frame.height - 2, max(2, point.y))))
+    }
+}
+
+func hoverMarks() {
+    for center in markCenters() {
+        glide(from: pointer(), to: center, steps: 12)
+        usleep(400_000)
+        for _ in 0..<15 {
+            for offset in [-58, -52, -33, -29, 0, 29, 33, 52, 58] as [CGFloat] {
+                move(to: CGPoint(x: center.x + offset, y: center.y))
+            }
+        }
+    }
+}
+
+func dragMark(by offset: CGSize) {
+    guard let grip = markCenters().first else { return }
+    let drop = CGPoint(x: min(frame.width - 10, max(10, grip.x + offset.width)),
+                       y: min(frame.height - 10, max(10, grip.y + offset.height)))
+    glide(from: pointer(), to: grip, steps: 12)
+    usleep(120_000)
+    post(.leftMouseDown, grip)
+    usleep(80_000)
+    glide(from: grip, to: drop, steps: 50, type: .leftMouseDragged)
+    post(.leftMouseUp, drop)
+    usleep(400_000)
+    if let landed = markCenters().first {
+        print("sweep: dragged mark to \(Int(drop.x)),\(Int(drop.y)); it sits at \(Int(landed.x)),\(Int(landed.y))")
+    }
+}
+
+func runTasks() {
+    // An offline preview flies the worker pointer; move the real one and drag the mark meanwhile.
+    command("/demo")
+    usleep(1_000_000)
+    wander(1.2)
+    dragMark(by: CGSize(width: 220, height: 160))
+    hoverMarks()
+    dragMark(by: CGSize(width: -220, height: -160))
+    wander(1.5)
+    capture("t1-demo")
+    check("pointer moves during the offline preview")
+    describePanels("the offline preview")
+
+    // A reply under the mark: hover it, skim its edges, rest on the dismiss corner.
+    command("can you hear me")
+    usleep(1_200_000)
+    describePanels("a reply")
+    let reply = markCenters().first ?? mark
+    for row in stride(from: CGFloat(40), through: 220, by: 12) {
+        glide(from: CGPoint(x: reply.x - 260, y: reply.y + row), to: CGPoint(x: reply.x + 260, y: reply.y + row), steps: 30)
+    }
+    wander(2, around: CGPoint(x: reply.x, y: reply.y + 90), radius: 200)
+    capture("t2-reply")
+    check("hovering a reply")
+
+    // Two assistants at once.
+    command("in parallel can you hear me")
+    usleep(1_500_000)
+    describePanels("a second assistant")
+    hoverMarks()
+    for center in markCenters() {
+        wander(1, around: CGPoint(x: center.x, y: center.y + 80), radius: 160)
+    }
+    capture("t3-team")
+    check("two assistants")
+
+    // A native task that opens an app while the pointer moves.
+    command("Open Calculator")
+    wander(3)
+    check("pointer moves while an app opens")
+    command("where is the 7 button")
+    wander(3)
+    capture("t4-coaching")
+    check("a coaching overlay")
+    command("click 7")
+    usleep(1_200_000)
+    describePanels("a click that may need review")
+    hoverMarks()
+    if let center = markCenters().first {
+        wander(2, around: CGPoint(x: center.x, y: center.y + 70), radius: 220)
+    }
+    capture("t5-review")
+    check("a pending review")
+    key(53)
+    usleep(400_000)
+
+    // Listening without a microphone.
+    openField()
+    key(2, flags: .maskCommand)
+    usleep(800_000)
+    wander(2)
+    hoverMarks()
+    capture("t6-listening")
+    check("listening switched on")
+    openField()
+    key(2, flags: .maskCommand)
+    usleep(400_000)
+    check("listening switched off")
+
+    // A second preview, stopped while the pointer moves.
+    command("/demo")
+    usleep(1_400_000)
+    wander(0.8)
+    key(53)
+    key(53)
+    wander(1.5)
+    describePanels("the task scenes")
+    check("the task scenes")
+}

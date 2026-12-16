@@ -602,11 +602,14 @@ sealed partial class NativeControl
         ControlSurface surface = nestedRegionID != null ? new ControlSurface.NestedCopy(nestedRegionID) : new ControlSurface.LiveOuter();
         // The items of an open drop-down belong to the window but are drawn in its popup.
         nint hit = GetAncestor(WindowFromPoint(point), 2);
-        if (hit != root && !(popups.Contains(hit) && HitMatches(point, info.Runtime, role, info.Name, info.Bounds)))
+        if (hit != root && !popups.Contains(hit))
         {
             if (!keepCovered || hit == 0) return null;
             surface = new ControlSurface.Occluded(ProcessName(Pid(hit)) ?? "another window", hit);
         }
+        // Inside its own window, the element under the center must be this control, as on the Mac,
+        // so a control behind an in-window overlay is not offered.
+        else if (!HitMatches(point, info.Runtime, role, info.Name, info.Bounds)) return null;
         return new(node, info.Name, role, info.Bounds, windowFrame, displayID, info.Action, surface, info.Subrole,
             info.Identifier, ancestorRoles, containerID, containerRole, orderIndex, window, root, display, calculator,
             info.Runtime, info.Process, policy);
@@ -753,10 +756,21 @@ sealed partial class NativeControl
         EnumWindows((handle, _) =>
         {
             if (handle == window || !IsWindowVisible(handle) || Pid(handle) != pid || Cloaked(handle)) return true;
-            if (GetWindow(handle, 4) == window || ClassName(handle) == "#32768") list.Add(handle);
+            if (IsPopup(handle, window)) list.Add(handle);
             return list.Count < 4;
         }, 0);
         return list;
+    }
+
+    // A menu, a drop-down list, or a bare popup the window owns, such as a WPF popup. An owned
+    // dialog with a title bar, like a Find dialog, is a window of its own and not a transient list.
+    static bool IsPopup(nint handle, nint window)
+    {
+        if (ClassName(handle) is "#32768" or "ComboLBox") return true;
+        if (GetWindow(handle, 4) != window) return false;
+        long style = GetWindowLongPtrW(handle, -16);
+        const long popup = 0x80000000, caption = 0x00C00000;
+        return (style & popup) != 0 && (style & caption) != caption;
     }
 
 #if DEBUG
@@ -837,6 +851,7 @@ sealed partial class NativeControl
     [DllImport("user32")] static extern nint GetAncestor(nint window, int mode);
     [DllImport("user32")] static extern nint GetWindow(nint window, int relation);
     [DllImport("user32")] static extern bool EnumWindows(Visit visit, nint argument);
+    [DllImport("user32")] static extern nint GetWindowLongPtrW(nint window, int index);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(nint window, [Out] char[] text, int count);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, [Out] char[] text, int count);
     [DllImport("user32")] static extern nint MonitorFromRect(ref NativeRect rect, int flags);
@@ -1135,6 +1150,61 @@ static class NativeControlChecks
         Checks.Check(context.Contains("Nested video/screen-share regions (do not click copies inside these):\n- videoPlayer (stream-preview) [")
             && context.Split('\n').Count(line => line.Contains("\"Subscribe\"")) == 1 && context.Contains("[Invoke]"),
             "Model context lists the live control once and warns about the preview region");
+    }
+
+    [Check]
+    static async Task AControlBehindAnInWindowOverlayIsNotOffered()
+    {
+        var hidden = new Button { Content = "Hidden", Width = 120, Height = 40, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new(20) };
+        var shown = new Button { Content = "Shown", Width = 120, Height = 40, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new(20, 90, 20, 20) };
+        // An opaque sheet drawn inside the same window, as a dialog overlay in a web page is.
+        var sheet = new Border { Background = Brushes.White, Width = 200, Height = 70, HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new(5) };
+        var grid = new Grid();
+        grid.Children.Add(hidden);
+        grid.Children.Add(shown);
+        grid.Children.Add(sheet);
+        var window = new Window { Title = "Overlay fixture", Content = grid, Width = 320, Height = 240, Left = 90, Top = 70,
+            WindowStartupLocation = WindowStartupLocation.Manual, Topmost = true };
+        window.Show();
+        window.Activate();
+        try
+        {
+            await Task.Delay(350);
+            nint handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            var screen = Forms.Screen.FromHandle(handle).Bounds;
+            var display = new CGRect(screen.X, screen.Y, screen.Width, screen.Height);
+            var all = await NativeControl.Scan(pid, display, null, handle, open);
+            var located = await NativeControl.Resolve("Where is the Hidden button?", display, pid, handle, open);
+            Checks.Check(all.Any(control => control.Name == "Shown") && all.All(control => control.Name != "Hidden")
+                && (await NativeControl.Scan(pid, display, "Hidden", handle, open)).Count == 0 && located.Control == null,
+                "A control behind an overlay inside its own window is neither listed nor located");
+        }
+        finally { window.Close(); }
+    }
+
+    [Check]
+    static async Task AnOwnedDialogIsNotAPopupList()
+    {
+        using var fixture = new Fixture();
+        await fixture.Show();
+        var dialog = new Window { Title = "Find", Owner = fixture.Window, Width = 220, Height = 140, ShowActivated = false,
+            ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = fixture.Window.Left + fixture.Window.Width + 20, Top = fixture.Window.Top,
+            Content = new Button { Content = "Find Next", Margin = new(12) } };
+        dialog.Show();
+        try
+        {
+            fixture.Window.Activate();
+            await Task.Delay(300);
+            var first = await fixture.Scan("the first one");
+            var controls = await fixture.Scan();
+            Checks.Check(first.Count == 1 && first[0].Name == "Alex Rivera" && controls.All(control => control.Name != "Find Next"),
+                "An owned dialog with a title bar is not read as the window's popup list");
+        }
+        finally { dialog.Close(); }
     }
 
     [Check]

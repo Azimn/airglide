@@ -1035,13 +1035,13 @@ static class IntentPlanner
         if (!capabilities.CanObserveScreen && !capabilities.AvailableTools.Contains(ToolSurface.CanvasPaint))
         {
             return new PlanDecision.DenyAccess(
-                Requirement: "Allow Screen Recording and enable a canvas or vision tool to paint.",
+                Requirement: "Allow Screen Capture and enable a canvas or vision tool to paint.",
                 Fallback: new FallbackHint(ExecutionMode.Guidance, "Open a browser paint canvas manually while waiting."));
         }
         if (!capabilities.CanExecuteDesktopActions && !capabilities.AvailableTools.Contains(ToolSurface.CanvasPaint))
         {
             return new PlanDecision.DenyAccess(
-                Requirement: "Enable Accessibility and allow actions to paint on the canvas.",
+                Requirement: "Enable Desktop Control and allow actions to paint on the canvas.",
                 Fallback: new FallbackHint(ExecutionMode.Guidance, "Guide-only mode cannot draw strokes."));
         }
 
@@ -1271,7 +1271,7 @@ static class IntentPlanner
               || capabilities.AvailableTools.Contains(ToolSurface.Tools)))
         {
             return new PlanDecision.DenyAccess(
-                Requirement: "Enable Accessibility and allow actions to apply the revised constraints.",
+                Requirement: "Enable Desktop Control and allow actions to apply the revised constraints.",
                 Fallback: new FallbackHint(ExecutionMode.Guidance, "I can point to the legend and chart controls instead."));
         }
 
@@ -1335,7 +1335,7 @@ static class IntentPlanner
         if (!capabilities.CanObserveScreen && !capabilities.HasModel)
         {
             return new PlanDecision.DenyAccess(
-                Requirement: "Enable Screen Recording and screen context to show where controls are.",
+                Requirement: "Enable Screen Capture and screen context to show where controls are.",
                 Fallback: null);
         }
 
@@ -1405,7 +1405,7 @@ static class IntentPlanner
             if (!hasLocalFallback)
             {
                 return new PlanDecision.DenyAccess(
-                    Requirement: "Enable Accessibility and allow actions in Airglide settings to perform this edit.",
+                    Requirement: "Enable Desktop Control and allow actions in Airglide settings to perform this edit.",
                     Fallback: capabilities.CanObserveScreen
                         ? new FallbackHint(ExecutionMode.Guidance, "Switch to guidance mode to point at the control.")
                         : null);
@@ -1757,7 +1757,7 @@ sealed class PlanLoopGuard
                     guided,
                     context.Mode == ExecutionMode.Guidance
                         ? "Guidance mode does not perform input actions."
-                        : "Actions are disabled or Accessibility permission is not granted.");
+                        : "Actions are disabled or Desktop Control is not available.");
             }
             return new LoopGuardVerdict.Pause($"Cannot execute “{Label(proposed)}” without action permission.");
         }

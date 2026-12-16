@@ -173,7 +173,7 @@ public class IntentPlannerTests
 
         var decision = IntentPlanner.Plan("Paint a night sky in the browser", context, deniedCaps);
         var denied = Assert.IsType<PlanDecision.DenyAccess>(decision);
-        Assert.Contains("Screen Recording", denied.Requirement);
+        Assert.Contains("Screen Capture", denied.Requirement);
         Assert.NotNull(denied.Fallback);
     }
 
@@ -234,7 +234,7 @@ public class IntentPlannerTests
 
         var decision = IntentPlanner.Plan("Turn this into a bar chart and move the legend below it.", context, readOnlyCaps);
         var denied = Assert.IsType<PlanDecision.DenyAccess>(decision);
-        Assert.Contains("Accessibility", denied.Requirement);
+        Assert.Contains("Desktop Control", denied.Requirement);
         Assert.Equal(ExecutionMode.Guidance, denied.Fallback?.Mode);
     }
 
@@ -578,7 +578,7 @@ public class IntentPlannerTests
         var guided = Assert.IsType<LoopGuardVerdict.DowngradeToGuidance>(
             new PlanLoopGuard().Evaluate(new Step("click", X: 0.25, Y: 0.75), snap, new PlanContext(), noActions));
         Assert.Equal(new Step("point", Message: "Guide only · Click at the pointer", X: 0.25, Y: 0.75), guided.Step);
-        Assert.Equal("Actions are disabled or Accessibility permission is not granted.", guided.Reason);
+        Assert.Equal("Actions are disabled or Desktop Control is not available.", guided.Reason);
         var typed = Assert.IsType<LoopGuardVerdict.Pause>(
             new PlanLoopGuard().Evaluate(new Step("type", Text: "hello"), snap, new PlanContext(), noActions));
         Assert.Equal("Cannot execute “Type “hello”” without action permission.", typed.Reason);
@@ -730,11 +730,11 @@ public class IntentPlannerTests
         Assert.Equal(ToolSurface.Tools,
             Assert.IsType<PlanDecision.Execute>(IntentPlanner.Plan("Make it a pie chart", new PlanContext(), readOnly)).Plan.Tool);
         var denied = Assert.IsType<PlanDecision.DenyAccess>(IntentPlanner.Plan("Rename the file", new PlanContext(), readOnly));
-        Assert.Equal("Enable Accessibility and allow actions in Airglide settings to perform this edit.", denied.Requirement);
+        Assert.Equal("Enable Desktop Control and allow actions in Airglide settings to perform this edit.", denied.Requirement);
         Assert.Equal(new FallbackHint(ExecutionMode.Guidance, "Switch to guidance mode to point at the control."), denied.Fallback);
 
         var blind = new PlannerCapabilities(hasModel: false, usesScreen: false, availableTools: Array.Empty<ToolSurface>());
-        Assert.Equal("Enable Screen Recording and screen context to show where controls are.",
+        Assert.Equal("Enable Screen Capture and screen context to show where controls are.",
             Assert.IsType<PlanDecision.DenyAccess>(IntentPlanner.Plan("Point to the menu", new PlanContext(), blind)).Requirement);
         Assert.Equal("Enable a model or browser search access to consult sources.",
             Assert.IsType<PlanDecision.DenyAccess>(IntentPlanner.Plan("Check the EU price", new PlanContext(), blind)).Requirement);

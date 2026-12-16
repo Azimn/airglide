@@ -469,7 +469,8 @@ static class ActionExecutionChecks
     {
         var screen = Forms.Screen.PrimaryScreen!.Bounds;
         var desktop = new Desktop { Screen = screen };
-        double dpi = VisualTreeHelper.GetDpi(desktop.Approval).DpiScaleX;
+        double dpi;
+        using (var g = Drawing.Graphics.FromHwnd(0)) dpi = g.DpiX / 96.0;
         var before = (await desktop.Screenshot()).Pixels;
         // A transparent-capable window, as WPF drop-downs and menus of other apps are.
         var layered = new Window { WindowStyle = WindowStyle.None, AllowsTransparency = true, Topmost = true, ShowActivated = false,

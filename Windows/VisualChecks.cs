@@ -16,8 +16,36 @@ static class VisualChecks
             string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
             Directory.CreateDirectory(folder);
             File.WriteAllBytes(Path.Combine(folder, "visual-" + name), data);
+            if (name.EndsWith(".png")) kept.Add((name, data));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    static readonly List<(string Name, byte[] Data)> kept = new();
+
+    /// Runs last: every picture the checks saved must open in Windows' own image reader at the size Core reads.
+    [Check(Order = 1)]
+    static void SavedPicturesOpenInWindowsImageReaders()
+    {
+        bool same = kept.Count > 0;
+        foreach (var (name, data) in kept)
+        {
+            using var stream = new MemoryStream(data);
+            var frame = System.Windows.Media.Imaging.BitmapDecoder.Create(stream, System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+                System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames[0];
+            using var drawn = System.Drawing.Image.FromStream(new MemoryStream(data));
+            var core = Png.Size(data);
+            Note($"visual-{name}: {frame.PixelWidth}x{frame.PixelHeight} pixels, {data.Length} bytes");
+            same &= core == (frame.PixelWidth, frame.PixelHeight) && core == (drawn.Width, drawn.Height) && frame.PixelWidth > 100;
+        }
+        byte[] plain = Png.Encode(new ChartArt(Sample("bar")).Scene().Paint(1).Rgba, 1040, 620);
+        using var memory = new MemoryStream(plain);
+        var decoded = System.Windows.Media.Imaging.BitmapDecoder.Create(memory, System.Windows.Media.Imaging.BitmapCreateOptions.None,
+            System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames[0];
+        using var gdi = System.Drawing.Image.FromStream(new MemoryStream(plain));
+        Checks.Check(same && kept.Count >= 7, $"All {kept.Count} saved pictures open in the Windows image readers at their full size");
+        Checks.Check((decoded.PixelWidth, decoded.PixelHeight) == (1040, 620) && (gdi.Width, gdi.Height) == (1040, 620),
+            "A PNG written without the Windows renderer opens in the Windows image readers too");
     }
 
     /// Measurements a reviewer may want to read, one per line.

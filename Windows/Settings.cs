@@ -288,6 +288,8 @@ sealed class Settings : Window
         heading.FontSize=22; heading.FontWeight=FontWeights.Bold; heading.Foreground=Ink("#28303C");
         subheading.Foreground=Ink("#5C6573"); subheading.TextWrapping=TextWrapping.Wrap;
         var titles=new StackPanel();
+        Detach(heading);
+        Detach(subheading);
         titles.Children.Add(heading);
         titles.Children.Add(subheading);
         var top=new DockPanel { LastChildFill=true };

@@ -345,6 +345,16 @@ sealed class ShellAppIndex : AppIndex
         return raw.Length == 0 ? "" : Canonical(raw, Description(AppWindows.ProcessPath(pid)));
     }
 
+    /// True when a window belongs to an app: by its identity in the catalog, or because the
+    /// window was adopted for that app after a launch.
+    public static bool WindowIs(nint window, int pid, string bundle)
+    {
+        if (window == 0 || bundle.Length == 0) return false;
+        if (string.Equals(WindowIdentity(window, pid), bundle, StringComparison.OrdinalIgnoreCase)) return true;
+        string raw = AppWindows.RawIdentity(window, pid);
+        return raw.Length > 0 && string.Equals(Canonical(raw, Description(AppWindows.ProcessPath(pid))), bundle, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// After a launch, a process the catalog has never seen can turn out to be the app that
     /// was asked for. From then on it counts as that app.
     public static void Adopt(string identity, string bundle)
@@ -671,6 +681,7 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
     TimeSpan launchAt;
     DateTime launchWall;
     HashSet<nint> windowsBeforeLaunch = new();
+    int launchedPid;
 
     public IReadOnlyList<RunningAppHandle> RunningApps(string bundle)
     {
@@ -688,7 +699,7 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
         var seen = new HashSet<int>();
         foreach (var window in AppWindows.All())
         {
-            if (seen.Contains(window.Pid) || !Same(ShellAppIndex.WindowIdentity(window.Handle, window.Pid), bundle)) continue;
+            if (seen.Contains(window.Pid) || !ShellAppIndex.WindowIs(window.Handle, window.Pid, bundle)) continue;
             seen.Add(window.Pid);
             handles.Add(new(window.Pid, bundle, ShellAppIndex.DisplayName(window.Pid, bundle), window.Pid == front,
                 IsHidden: false, AppWindows.FinishedLaunching(window.Pid, hasWindow: true)));
@@ -706,22 +717,25 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
 
     // Some shortcuts start a stub that starts the real app under another executable. When
     // nothing with the wanted identity is running shortly after a launch, a window that is
-    // new since the launch and now in front is taken to be the app that was asked for.
+    // new since the launch is taken to be the app that was asked for: the one in front, or
+    // else one whose process started after the launch.
     bool Adopt(string bundle)
     {
         if (launchBundle == null || !Same(launchBundle, bundle)) return false;
         var elapsed = clock.Elapsed - launchAt;
         if (elapsed < TimeSpan.FromMilliseconds(400) || elapsed > TimeSpan.FromSeconds(15)) return false;
+        bool StartedSince(int pid) => AppWindows.StartTime(pid) is { } started && started >= launchWall.AddSeconds(-1);
         nint front = AppWindows.Foreground;
-        if (front == 0 || windowsBeforeLaunch.Contains(front)) return false;
-        var window = AppWindows.All().FirstOrDefault(w => w.Handle == front);
+        var fresh = AppWindows.All().Where(w => !windowsBeforeLaunch.Contains(w.Handle)).ToList();
+        var window = fresh.FirstOrDefault(w => w.Handle == front);
+        if (window.Handle == 0) window = fresh.FirstOrDefault(w => StartedSince(w.Pid));
         if (window.Handle == 0) return false;
-        string raw = AppWindows.RawIdentity(front, window.Pid);
+        string raw = AppWindows.RawIdentity(window.Handle, window.Pid);
         if (raw.Length == 0) return false;
-        string identity = ShellAppIndex.Canonical(raw);
-        bool startedSince = AppWindows.StartTime(window.Pid) is { } started && started >= launchWall.AddSeconds(-1);
-        if (startedSince && !ShellAppIndex.IsListed(identity)) ShellAppIndex.Adopt(raw, bundle);
-        else ShellAppIndex.AdoptWindow(front, window.Pid, bundle);
+        // A program the catalog does not list becomes this app. A window of a listed app
+        // is adopted alone, so the rest of that app keeps its own name.
+        if (StartedSince(window.Pid) && !ShellAppIndex.IsListed(ShellAppIndex.Canonical(raw))) ShellAppIndex.Adopt(raw, bundle);
+        else ShellAppIndex.AdoptWindow(window.Handle, window.Pid, bundle);
         return true;
     }
 
@@ -745,7 +759,7 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
     }
 
     List<AppWindows.Top> Owned(int pid) => AppWindows.All().Where(w => w.Pid == pid &&
-        (lastBundle.Length == 0 || Same(ShellAppIndex.WindowIdentity(w.Handle, w.Pid), lastBundle))).ToList();
+        (lastBundle.Length == 0 || ShellAppIndex.WindowIs(w.Handle, w.Pid, lastBundle))).ToList();
 
     public Uri? ApplicationURL(string bundle, Uri? preferredURL)
     {
@@ -762,16 +776,23 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
     public async Task<RunningAppHandle> OpenApplication(Uri url, CancellationToken token)
     {
         string bundle = lastBundle;
-        windowsBeforeLaunch = AppWindows.All().Select(w => w.Handle).ToHashSet();
-        launchBundle = bundle;
-        launchAt = clock.Elapsed;
-        launchWall = DateTime.UtcNow;
-        int pid = await Task.Run(() => Launch(url), token);
+        // The shell starts a new copy every time it is asked. A launch that is still under
+        // way is not repeated, so an app that is slow to show itself is never started twice.
+        bool underWay = launchBundle != null && Same(launchBundle, bundle) && clock.Elapsed - launchAt < TimeSpan.FromSeconds(12);
+        int pid = launchedPid;
+        if (!underWay)
+        {
+            windowsBeforeLaunch = AppWindows.All().Select(w => w.Handle).ToHashSet();
+            launchBundle = bundle;
+            launchAt = clock.Elapsed;
+            launchWall = DateTime.UtcNow;
+            pid = launchedPid = await Task.Run(() => Launch(url), token);
+        }
         // The shell returns before the app has a process of its own. Give it a moment.
         for (int i = 0; i < 30; i++)
         {
             token.ThrowIfCancellationRequested();
-            var running = Find(bundle);
+            var running = RunningApps(bundle);
             if ((running.FirstOrDefault(app => app.Pid == pid) ?? running.FirstOrDefault(app => app.IsActive)
                 ?? running.FirstOrDefault()) is { } handle) return handle;
             await Task.Delay(50, token);
@@ -823,7 +844,12 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
         double minimumWindowSize, string? expectedTitle)
     {
         string bundle = ShellAppIndex.Canonical(target.Bundle);
-        if (!workspace.IsFrontmost(bundle))
+        nint front = AppWindows.Foreground;
+        int frontPid = AppWindows.OwnerPid(front);
+        // A window can be in front under another name: one a shortcut with arguments opened
+        // inside an app the catalog lists. It still counts for the app that owns it.
+        bool owned = workspace.Front == frontPid && ShellAppIndex.WindowIs(front, frontPid, bundle);
+        if (!workspace.IsFrontmost(bundle) && !owned)
         {
             string? wrongTitle = workspace.PrimaryWindow(workspace.Front)?.Title;
             return new WindowContentState.WrongApp(workspace.FrontName, workspace.FrontBundle,
@@ -836,12 +862,10 @@ sealed class LiveWorkspaceDriver : WorkspaceDriver
 
         // Look again at what is in front right now. The Mac reads the name in the menu bar
         // here. On Windows the check is the identity of the window that has the foreground.
-        nint front = AppWindows.Foreground;
-        int frontPid = AppWindows.OwnerPid(front);
         string frontBundle = front == 0 ? "" : ShellAppIndex.WindowIdentity(front, frontPid);
         string? menuTitle = frontBundle.Length == 0 ? null : ShellAppIndex.DisplayName(frontPid, frontBundle);
         string windowTitle = AppWindows.Title(primary.Id) is { Length: > 0 } live ? live : primary.Title;
-        if (frontBundle.Length > 0 && !Same(frontBundle, bundle))
+        if (frontBundle.Length > 0 && !ShellAppIndex.WindowIs(front, frontPid, bundle))
             return new WindowContentState.WrongApp(menuTitle ?? workspace.FrontName, frontBundle,
                 AppWindows.Title(front) is { Length: > 0 } title ? title : null);
 
@@ -933,7 +957,9 @@ static class AppTargetingChecks
         Checks.Check(installed.Any(e => e.Url is { IsFile: true } url && url.LocalPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)),
             "Start Menu shortcuts resolve to the executables they start");
         Checks.Check(scan.Packaged > 0 || !installed.Any(e => AppIdentity.IsPackaged(e.Bundle)),
-            scan.Packaged > 0 ? "Packaged apps are indexed by AppUserModelID" : "SKIP  No packaged apps on this system");
+            scan.Packaged > 0
+                ? "Packaged apps are indexed by AppUserModelID: " + string.Join(", ", installed.Where(e => AppIdentity.IsPackaged(e.Bundle)).Take(4).Select(e => e.Name))
+                : "SKIP  No packaged apps on this system");
 
         var notepad = AppTarget.Resolve("open Notepad");
         Checks.Check(notepad != null && AppIdentity.Family(notepad.Bundle) == "notepad.exe" && notepad.Url != null,
@@ -1001,6 +1027,16 @@ static class AppTargetingChecks
             var behind = await Open(target, "switch to Notepad");
             Checks.Check(behind.ReusedProcess && InFront(behind) && Running() == 1,
                 "A running Notepad behind another window comes back to the front");
+            cover.Activate();
+            await Task.Delay(300, limit.Token);
+            var covered = target.VerifyDestination(new Desktop { Screen = Forms.Screen.PrimaryScreen!.Bounds });
+            // The first request to activate is dropped, as when Windows refuses the foreground.
+            var stubborn = new RefusingDriver();
+            var recovered = await target.OpenWithOutcome(bounds, stubborn, "open Notepad", policy, token: limit.Token);
+            Checks.Check(covered is WindowContentState.WrongApp { ActualWindowTitle: "Airglide check" } && stubborn.Refused == 1 &&
+                recovered.RecoveredFromWrongApp && InFront(recovered) && Running() == 1 &&
+                recovered.Events.OfType<LaunchEvent.WrongAppObserved>().Any(e => e.WindowTitle == "Airglide check"),
+                "Another window staying in front is noticed and Notepad is brought forward again");
             cover.Close();
             cover = null;
 
@@ -1021,7 +1057,7 @@ static class AppTargetingChecks
                 "A similar name neither reuses Notepad nor starts anything");
 
             var before = new Workspace(bounds);
-            Checks.Check(before.Summary.StartsWith($"Front app: {target.Name} ({target.Bundle}). Visible windows front to back [x,y,w,h]: [{target.Name} \"") &&
+            Checks.Check(before.Summary.StartsWith($"Front app: {target.Name} ({AppIdentity.Label(target.Bundle)}). Visible windows front to back [x,y,w,h]: [{target.Name} \"") &&
                 before.Matches(new Workspace(bounds), new Step("type", Text: "a"), bounds) &&
                 before.Matches(new Workspace(bounds), new Step("click", X: (usable.Window.Bounds.MidX - bounds.X) / bounds.Width,
                     Y: (usable.Window.Bounds.MidY - bounds.Y) / bounds.Height), bounds),
@@ -1045,14 +1081,126 @@ static class AppTargetingChecks
         finally
         {
             cover?.Close();
-            foreach (int pid in started)
-            {
-                try { using var process = Process.GetProcessById(pid); process.Kill(); }
-                catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            }
+            Stop(started);
         }
         for (int i = 0; i < 40 && Running() > 0; i++) await Task.Delay(50);
         Checks.Check(Running() == 0 && !new Workspace(bounds).IsFrontmost(target.Bundle), "Closing Notepad leaves nothing of it running");
+    }
+
+    // A live driver whose first activation does nothing.
+    sealed class RefusingDriver : WorkspaceDriver
+    {
+        readonly LiveWorkspaceDriver live = new();
+        public int Refused;
+        public IReadOnlyList<RunningAppHandle> RunningApps(string bundle) => live.RunningApps(bundle);
+        public bool Unhide(int pid) => live.Unhide(pid);
+        public (bool Restored, bool AccessibilityAvailable) RestoreMinimized(int pid) => live.RestoreMinimized(pid);
+        public bool Activate(int pid) => Refused++ == 0 ? false : live.Activate(pid);
+        public Uri? ApplicationURL(string bundle, Uri? preferredURL) => live.ApplicationURL(bundle, preferredURL);
+        public Task<RunningAppHandle> OpenApplication(Uri url, CancellationToken token) => live.OpenApplication(url, token);
+        public Workspace Snapshot(CGRect bounds) => live.Snapshot(bounds);
+        public WindowContentState InspectContent(AppTarget target, RunningAppHandle handle, Workspace workspace,
+            double minimumWindowSize, string? expectedTitle) => live.InspectContent(target, handle, workspace, minimumWindowSize, expectedTitle);
+        public Task Sleep(TimeSpan duration, CancellationToken token) => live.Sleep(duration, token);
+        public TimeSpan Now() => live.Now();
+    }
+
+    static void Stop(IEnumerable<int> pids)
+    {
+        foreach (int pid in pids)
+        {
+            try { using var process = Process.GetProcessById(pid); process.Kill(); }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+    }
+
+    // Opens an app that was closed, opens it again, and closes what it started.
+    static async Task OpenTwice(string prompt, string what, Func<AppTarget, bool>? applies = null)
+    {
+        var bounds = Display();
+        if (AppTarget.Resolve(prompt)?.Canonical() is not { } target || applies?.Invoke(target) == false ||
+            new LiveWorkspaceDriver().ApplicationURL(target.Bundle, target.Url) == null)
+        {
+            Checks.Check(true, $"SKIP  {what} is not on this system");
+            return;
+        }
+        List<int> Pids() => new LiveWorkspaceDriver().RunningApps(target.Bundle).Select(app => app.Pid).ToList();
+        if (Pids().Count > 0)
+        {
+            Checks.Check(true, $"SKIP  {target.Name} is already open, so the launch checks leave it alone");
+            return;
+        }
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var policy = AppLaunchPolicy.Default with { Timeout = TimeSpan.FromSeconds(20) };
+        var started = new List<int>();
+        try
+        {
+            AppLaunchOutcome first;
+            try { first = await target.OpenWithOutcome(bounds, new LiveWorkspaceDriver(), prompt, policy, token: limit.Token); }
+            finally { started.AddRange(Pids()); }
+            string process = Path.GetFileName(AppWindows.ProcessPath(first.Handle.Pid));
+            Checks.Check(first.Content is WindowContentState.Usable usable && AppWindows.Foreground == usable.Window.Id &&
+                new Workspace(bounds).IsFrontmost(target.Bundle) && started.Contains(first.Handle.Pid),
+                $"{what}: {target.Name} ({AppIdentity.Label(target.Bundle)}) opens in front, running as {process}");
+            var again = await target.OpenWithOutcome(bounds, new LiveWorkspaceDriver(), prompt, policy, token: limit.Token);
+            Checks.Check(again.ReusedProcess && again.Handle.Pid == first.Handle.Pid && again.Content.IsUsable &&
+                !again.Events.OfType<LaunchEvent.LaunchedOrReopened>().Any() && Pids().SequenceEqual(started),
+                $"{what}: asking again reuses the same process");
+        }
+        finally { Stop(started); }
+        for (int i = 0; i < 40 && Pids().Count > 0; i++) await Task.Delay(50);
+    }
+
+    [Check(Order = 12)]
+    static Task CalculatorOpensThroughWhateverRunsIt() => OpenTwice("open calc", "A system app behind a launcher");
+
+    [Check(Order = 13)]
+    static Task PackagedAppOpensInsideItsFrame() =>
+        OpenTwice("open Settings", "A packaged app", target => AppIdentity.IsPackaged(target.Bundle));
+
+    // A script stands in for a launcher: it has no window of its own and starts another program.
+    [Check(Order = 14)]
+    static async Task LauncherStubIsFollowedToItsWindow()
+    {
+        string host = Path.Combine(Environment.SystemDirectory, "wscript.exe");
+        string write = Path.Combine(Environment.SystemDirectory, "write.exe");
+        var real = AppTarget.Resolve("open WordPad")?.Canonical();
+        if (!File.Exists(host) || !File.Exists(write) || real == null || new LiveWorkspaceDriver().RunningApps(real.Bundle).Count > 0)
+        {
+            Checks.Check(true, "SKIP  No script host or WordPad to stand in for a launcher");
+            return;
+        }
+        string folder = Path.Combine(Path.GetTempPath(), "airglide-launcher-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string script = Path.Combine(folder, "Launcher.vbs");
+        File.WriteAllText(script, "CreateObject(\"WScript.Shell\").Run \"write.exe\"\r\n");
+        var target = new AppTarget("Launcher", script, new Uri(script));
+        var bounds = Display();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var policy = AppLaunchPolicy.Default with { Timeout = TimeSpan.FromSeconds(20) };
+        List<int> Pids() => new LiveWorkspaceDriver().RunningApps(real.Bundle).Select(app => app.Pid).ToList();
+        var started = new List<int>();
+        try
+        {
+            AppLaunchOutcome first;
+            try { first = await target.OpenWithOutcome(bounds, new LiveWorkspaceDriver(), "open Launcher", policy, token: limit.Token); }
+            finally { started.AddRange(Pids()); }
+            Checks.Check(first.Content is WindowContentState.Usable usable && AppWindows.Foreground == usable.Window.Id &&
+                started.Contains(first.Handle.Pid) && started.Count == 1,
+                "A launcher with no window of its own is followed to the window it opens");
+            var again = await target.OpenWithOutcome(bounds, new LiveWorkspaceDriver(), "open Launcher", policy, token: limit.Token);
+            Checks.Check(again.ReusedProcess && again.Handle.Pid == first.Handle.Pid && Pids().SequenceEqual(started),
+                "Asking for the launcher again reuses that window");
+            var owner = await real.OpenWithOutcome(bounds, new LiveWorkspaceDriver(), "open WordPad", policy, token: limit.Token);
+            Checks.Check(owner.ReusedProcess && owner.Content.IsUsable && Pids().SequenceEqual(started),
+                "The window still counts for the app that owns it");
+        }
+        finally
+        {
+            Stop(started);
+            try { Directory.Delete(folder, true); } catch (IOException) { }
+        }
+        for (int i = 0; i < 40 && Pids().Count > 0; i++) await Task.Delay(50);
     }
 }
 #endif

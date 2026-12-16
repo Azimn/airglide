@@ -31,6 +31,8 @@ static class Json
     static JsonSerializerOptions Make()
     {
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        // A null rectangle has infinite coordinates, which plain JSON numbers cannot carry.
+        options.NumberHandling = JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.AllowNamedFloatingPointLiterals;
         options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
         return options;
     }
@@ -85,17 +87,17 @@ readonly record struct CGRect(double X, double Y, double Width, double Height)
     /// The result of intersecting two rectangles that do not overlap.
     public static readonly CGRect Null = new(double.PositiveInfinity, double.PositiveInfinity, 0, 0);
     public CGRect(CGPoint origin, CGSize size) : this(origin.X, origin.Y, size.Width, size.Height) { }
-    public CGPoint Origin => new(X, Y);
-    public CGSize Size => new(Width, Height);
-    public double MinX => Math.Min(X, X + Width);
-    public double MaxX => Math.Max(X, X + Width);
-    public double MinY => Math.Min(Y, Y + Height);
-    public double MaxY => Math.Max(Y, Y + Height);
-    public double MidX => X + Width / 2;
-    public double MidY => Y + Height / 2;
-    public bool IsNull => double.IsInfinity(X) || double.IsInfinity(Y);
-    public bool IsEmpty => IsNull || Width == 0 || Height == 0;
-    public CGRect Standardized => IsNull ? this : new(MinX, MinY, Math.Abs(Width), Math.Abs(Height));
+    [JsonIgnore] public CGPoint Origin => new(X, Y);
+    [JsonIgnore] public CGSize Size => new(Width, Height);
+    [JsonIgnore] public double MinX => Math.Min(X, X + Width);
+    [JsonIgnore] public double MaxX => Math.Max(X, X + Width);
+    [JsonIgnore] public double MinY => Math.Min(Y, Y + Height);
+    [JsonIgnore] public double MaxY => Math.Max(Y, Y + Height);
+    [JsonIgnore] public double MidX => X + Width / 2;
+    [JsonIgnore] public double MidY => Y + Height / 2;
+    [JsonIgnore] public bool IsNull => double.IsInfinity(X) || double.IsInfinity(Y);
+    [JsonIgnore] public bool IsEmpty => IsNull || Width == 0 || Height == 0;
+    [JsonIgnore] public CGRect Standardized => IsNull ? this : new(MinX, MinY, Math.Abs(Width), Math.Abs(Height));
     public bool Contains(CGPoint point) =>
         !IsNull && point.X >= MinX && point.X < MaxX && point.Y >= MinY && point.Y < MaxY;
     public bool Contains(CGRect other) => !IsNull && !other.IsNull && Union(other) == Standardized;

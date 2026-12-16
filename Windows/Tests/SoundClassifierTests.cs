@@ -262,6 +262,32 @@ public class SoundClassifierTests
     }
 
     [Fact]
+    public async Task UnmeasurableConfidenceNeverCounts()
+    {
+        var gate = new AudioEventGate();
+        var nan = new AudioClassificationFrame(1.0, "finger_snapping", double.NaN);
+        Assert.Null(gate.Accept(nan, Sharp));
+        Assert.Null(gate.Accept(nan with { Timestamp = 1.1 }, Sharp));
+        var sure = new AudioClassificationFrame(double.NaN, "finger_snapping", 0.999);
+        Assert.Null(gate.Accept(sure, Sharp));
+        Assert.Null(gate.Accept(sure, Sharp));
+
+        var legacy = new SoundGate();
+        Assert.False(legacy.Accept(SoundCue.Snap, double.NaN, 1.0));
+        Assert.False(legacy.Accept(SoundCue.Snap, double.NaN, 1.1));
+        Assert.False(legacy.Accept(SoundCue.Snap, 0.999, double.NaN));
+        Assert.False(legacy.Accept(SoundCue.Snap, 0.999, double.NaN));
+
+        // Samples far beyond full scale are clipped rather than overflowing into NaN scores.
+        var loud = SoundFixture.Place(Room(2), 1.0, SoundFixture.Snap());
+        for (int i = 0; i < loud.Length; i++) loud[i] *= float.MaxValue;
+        foreach (var heard in await SoundMonitor.ClassifySamples(loud, 44100, Sharp))
+            Assert.False(double.IsNaN(heard.Confidence));
+        foreach (var heard in await SoundMonitor.ClassifySamples(loud, 16000, Sharp))
+            Assert.False(double.IsNaN(heard.Confidence));
+    }
+
+    [Fact]
     public void CaptureKeepsFlowingWhileAHandlerRuns()
     {
         var monitor = new SoundMonitor();

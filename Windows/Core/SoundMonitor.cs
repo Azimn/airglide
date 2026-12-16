@@ -16,7 +16,7 @@ sealed class SoundGate
     {
         // Short bursts of clapping can resemble a finger snap at their edges.
         double threshold = cue == SoundCue.Snap ? 0.99 : 0.90;
-        if (confidence < threshold || time <= previousTime) return false;
+        if (!(confidence >= threshold) || !(time > previousTime)) return false;
         double gap = time - previousTime;
         bool repeated = cue == last;
         last = cue;
@@ -261,12 +261,12 @@ sealed class AudioEventGate
         IEnumerable<AudioCueKind> watching,
         AudioSourcePath? sourcePath = null)
     {
-        if (Suppressed || frame.Timestamp <= previousTime) return null;
+        if (Suppressed || !(frame.Timestamp > previousTime)) return null;
         previousTime = frame.Timestamp;
 
         if (AudioCueKind.Match(frame.TopIdentifier, watching) is not AudioCueKind cue) return null;
         double threshold = Configuration.Threshold(cue);
-        if (frame.TopConfidence < threshold) return null;
+        if (!(frame.TopConfidence >= threshold)) return null;
 
         double competing = frame.CompetingConfidence ?? 0;
         double margin = frame.TopConfidence - competing;

@@ -89,14 +89,16 @@ sealed class SoundClassifier
         foreach (float sample in samples)
             if (!float.IsFinite(sample)) { Fail(); return; }
 
+        // Full scale is the loudest a microphone can deliver; anything beyond it would overflow the filters.
         if (rate == Rate)
         {
-            foreach (float sample in samples) Push(sample);
+            foreach (float sample in samples) Push(Math.Clamp(sample, -1f, 1f));
             return;
         }
         if (rate != sourceRate) Retune(rate);
-        foreach (float sample in samples)
+        foreach (float raw in samples)
         {
+            float sample = Math.Clamp(raw, -1f, 1f);
             float current = step > 1 ? Smooth(sample) : sample;
             if (!primed)
             {
@@ -267,7 +269,7 @@ sealed class SoundClassifier
             (Knocking, sharp * Fall(extent, 120, 164) * Rise(low, 0.6, 0.8) * Fall(centroid, 700, 1100))
         };
         Array.Sort(scores, (a, b) => b.Score.CompareTo(a.Score));
-        if (scores[0].Score < 0.5) return;
+        if (!(scores[0].Score >= 0.5)) return;
         Hold(scores[0].Identifier, scores[0].Score, scores[1].Identifier, scores[1].Score);
     }
 

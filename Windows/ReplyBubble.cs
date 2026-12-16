@@ -411,8 +411,12 @@ partial class Bubble
                 {
                     Checks.Check(reply.Style.Size == 4 && overlay.Bubble.Words == sample && Math.Abs(overlay.Bubble.zoom.ScaleX - 1) < 0.0001,
                         "Two enlargements reach the largest size and keep the words");
-                    Checks.Check(OnDisplay(overlay, display) && Within(overlay.Bubble.Drawn(window), window) && overlay.Bubble.Legible,
-                        "The largest reply stays on the test display with every line in reach");
+                    var b = overlay.Bubble;
+                    bool reachable = OnDisplay(overlay, display) && Within(b.Drawn(window), window) && b.Legible;
+                    Checks.Check(reachable, "The largest reply stays on the test display with every line in reach" + (reachable ? "" :
+                        $": on display {OnDisplay(overlay, display)}, drawn {b.Drawn(window)} in {window.ActualWidth}x{window.ActualHeight}, " +
+                        $"label {b.label.ActualWidth:F0}x{b.label.ActualHeight:F0}, viewport {b.scroll.ViewportWidth:F0}x{b.scroll.ViewportHeight:F0}, " +
+                        $"scrollable {b.scroll.ScrollableHeight:F0}, surface {b.Surface.Width:F0}x{b.Surface.Height:F0}"));
                     Checks.Check(overlay.Bubble.thumb.IsVisible && overlay.Bubble.scroll.ComputedVerticalScrollBarVisibility != Visibility.Visible &&
                         ((SolidColorBrush)overlay.Bubble.thumb.Background).Color == Tint(reply.Style.Ink, 0.5),
                         "A reply too tall for its pill shows a slim bar in its own ink instead of a system scrollbar");

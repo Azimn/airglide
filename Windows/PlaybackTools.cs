@@ -53,7 +53,8 @@ static class AudioSessionMeters
             }
             return new AudioAttributionReading(found, output.AudioEndpointVolume.Mute, outputPeak, MicrophoneActive(enumerator));
         }
-        catch (Exception e) when (e is COMException or InvalidCastException or InvalidOperationException or ArgumentException) { return null; }
+        // Any failure to reach the audio service means the same thing here: nothing can be measured.
+        catch (Exception e) when (e is not OutOfMemoryException) { return null; }
     }
 
     /// Mutes or unmutes every session of one process in the Windows mixer.
@@ -89,7 +90,7 @@ static class AudioSessionMeters
             for (int index = 0; index < sessions.Count; index++)
                 if (sessions[index].State == CoreAudio.Interfaces.AudioSessionState.AudioSessionStateActive) return true;
         }
-        catch (Exception e) when (e is COMException or InvalidCastException) { }
+        catch (Exception e) when (e is not OutOfMemoryException) { }
         return false;
     }
 

@@ -325,7 +325,19 @@ sealed partial class Desktop
                 throw new Exception("The pointer is outside the approved window.");
         }
         var policy = ObservationPolicy.Default with { TargetWindowID=target.Window };
+        // Keys and text have no point of their own, so the place to watch is the text caret.
+        if (request.FocusPoint==null && Caret(target) is CGPoint caret) policy = policy.Focused(caret);
         return await ExecuteAndObserve(request,target.Process,baseline,policy,takeover:Takeover,tracker:latency,token:token);
+    }
+
+    CGPoint? Caret(Target target)
+    {
+        var gui = new Gui { Size=Marshal.SizeOf<Gui>() };
+        uint thread = GetWindowThreadProcessId(target.Window,out _);
+        if (thread==0 || !GetGUIThreadInfo(thread,ref gui) || gui.Caret==0) return null;
+        var point = new Drawing.Point(gui.Rect.L,(gui.Rect.T+gui.Rect.B)/2);
+        if (!ClientToScreen(gui.Caret,ref point) || !Screen.Contains(point)) return null;
+        return new((point.X-Screen.X+.5)/Screen.Width,(point.Y-Screen.Y+.5)/Screen.Height);
     }
 
     [StructLayout(LayoutKind.Sequential)] struct Gui { public int Size,Flags; public nint Active,Focus,Capture,Menu,Move,Caret; public Bounds Rect; }
@@ -346,6 +358,7 @@ sealed partial class Desktop
     [DllImport("user32")] static extern nint WindowFromPoint(Drawing.Point point);
     [DllImport("user32")] static extern nint GetAncestor(nint handle,int mode);
     [DllImport("user32")] static extern int GetDpiForWindow(nint handle);
+    [DllImport("user32")] static extern bool ClientToScreen(nint handle,ref Drawing.Point point);
 
 #if DEBUG
     async Task Answer(bool allow)
@@ -391,7 +404,8 @@ sealed partial class Desktop
             var result = await allowed;
             Checks.Check(result.Attempts==1 && Text()=="Reviewed" && result.Observation.Samples>=1 &&
                 result.Observation.Outcome is ObservationOutcome.Changed or ObservationOutcome.Stalled && desktop.Approval.Child==null,
-                $"An approved input is sent once and then observed ({result.Observation.Outcome}, {result.Observation.Elapsed.TotalMilliseconds:F0} ms)");
+                $"An approved input is sent once and then observed ({result.Observation.Outcome}, {result.Observation.Elapsed.TotalMilliseconds:F0} ms, " +
+                $"{result.Observation.PixelDiff.RegionRatio:P0} of the area around the caret)");
 
             try { await desktop.ReviewedInput(target,type,null,"type Reviewed",stop.Token); throw new Exception("A stale target was accepted"); }
             catch (Exception e) when (e.Message.StartsWith("Target changed"))

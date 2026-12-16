@@ -52,8 +52,22 @@ static class AppWindows
             hosted = owner;
             return false;
         }, 0);
-        return hosted != 0 ? hosted : pid;
+        if (hosted != 0) return hosted;
+        // A frame without its content window, as while the app is minimized or starting:
+        // the frame still names the app, so its process is found by that name.
+        lock (framed)
+        {
+            if (framed.TryGetValue(window, out int known) && StartTime(known) != null) return known;
+            framed.Remove(window);
+            string id = FrameIdentity(window);
+            if (id.Length == 0) return pid;
+            foreach (int candidate in ProcessIds())
+                if (string.Equals(ProcessIdentity(candidate), id, StringComparison.OrdinalIgnoreCase))
+                    return framed[window] = candidate;
+        }
+        return pid;
     }
+    static readonly Dictionary<nint, int> framed = new();
 
     /// Visible, titled app windows that are not cloaked, tool windows or part of the shell,
     /// front to back. Minimized windows are included and marked. Airglide's own are left out.

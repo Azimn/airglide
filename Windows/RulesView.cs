@@ -441,7 +441,7 @@ sealed partial class RulesView : Window
             : "Active only until Airglide restarts or session rules are cleared.";
         saveButton.Content = SaveTitle;
         saveButton.IsEnabled = CanSave;
-        saveButton.Opacity = CanSave ? 1 : .45;
+        saveButton.Foreground = CanSave ? Brushes.White : Ink("#8A93A0");
     }
 
     void Refresh()
@@ -600,6 +600,30 @@ partial class RulesView
         return ShownText().Any(shown => shown.Contains(text));
     }
 
+    // Saves a picture of the window's content beside the check report, so the look can be reviewed.
+    void Snapshot(string name)
+    {
+        UpdateLayout();
+        var content = (FrameworkElement)Content;
+        const double scale = 2;
+        var visual = new DrawingVisual();
+        using (var context = visual.RenderOpen())
+        {
+            var area = new Rect(0, 0, content.ActualWidth, content.ActualHeight);
+            context.DrawRectangle(Background, null, area);
+            context.DrawRectangle(new VisualBrush(content) { Stretch = Stretch.None }, null, area);
+        }
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth * scale),
+            (int)Math.Ceiling(content.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        string folder = Path.Combine(Path.GetDirectoryName(Program.Option("--test")) is { Length: > 0 } beside ? beside : ".", "artifacts");
+        Directory.CreateDirectory(folder);
+        using var file = File.Create(Path.Combine(folder, name));
+        encoder.Save(file);
+    }
+
     [Check]
     static async Task RulesSaveThroughTheViewAndSurviveAReload()
     {
@@ -646,6 +670,10 @@ partial class RulesView
             var rival = store.Rules.Single(rule => rule.Task == "Use Gmail for email.");
             Checks.Check(view.conflictBanner.IsVisible && view.Shows("1 conflicting rule detected") &&
                 view.Shows("“Gmail” overrides “Outlook” for email."), "Contradictory preferences are shown as a conflict");
+            view.rows[phrase.Id].Toggle.IsChecked = false;
+            await Task.Delay(50);
+            view.Snapshot("rules-window-list.png");
+            view.rows[phrase.Id].Toggle.IsChecked = true;
             Click(view.rows[rival.Id].Delete);
             Checks.Check(!view.conflictBanner.IsVisible && store.Rules.All(rule => rule.Id != rival.Id) && !view.rows.ContainsKey(rival.Id),
                 "Deleting a rule removes it and clears the conflict");
@@ -658,6 +686,8 @@ partial class RulesView
             Click(view.rows[phrase.Id].Edit);
             Checks.Check(view.taskBox.Text == "Open Notepad" && view.detailBox.Text == "focus mode" && view.whenBox.SelectedIndex == 1 &&
                 (string)view.saveButton.Content == "Save Changes", "Edit loads a rule into the editor");
+            await Task.Delay(50);
+            view.Snapshot("rules-window-editor.png");
             view.taskBox.Text = "Open Calculator";
             Click(view.saveButton);
             Checks.Check(store.Rules.Single(rule => rule.Id == phrase.Id).Task == "Open Calculator" && store.Rules.Count == 3,
@@ -679,6 +709,7 @@ partial class RulesView
             Click(view.sectionButtons[(int)SectionTab.Memory]);
             Checks.Check(view.Shows("Um ×2 · false start") && view.memoryTab.IsVisible && !view.rulesTab.IsVisible &&
                 view.Shows("Score · Round 1 · default") && view.resetMemoryButton.IsEnabled, "Memory lists task state and live speech markers");
+            view.Snapshot("rules-window-memory.png");
             Click(view.resetMemoryButton);
             Checks.Check(store.Memory.IsEmpty && store.Markers.ActiveMarkers.Count == 0 && view.Shows("No retained session memory") &&
                 store.DurableRules.Count == 3, "Resetting memory keeps durable rules");

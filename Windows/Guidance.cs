@@ -114,7 +114,7 @@ sealed partial class Desktop
         Shape.Shape[] arrowMain = Array.Empty<Shape.Shape>(), arrowArm = Array.Empty<Shape.Shape>();
         double labelWidth, borderLength, arrowLength, noteWidth, noteHeight;
         // The flight is timed from its first drawn frame, so building it never eats the start of the motion.
-        long? began;
+        double? began;
         bool ticking;
 
         public FlightStage(Flight flight, CGRect display, double scale, CGSize bounds)
@@ -133,7 +133,7 @@ sealed partial class Desktop
             if (!reduce)
             {
                 ticking = true;
-                CompositionTarget.Rendering += Frame;
+                FrameClock.Add(Frame);
             }
         }
 
@@ -142,10 +142,10 @@ sealed partial class Desktop
         public (nint, CGRect)[] Windows => new[] { pointer, highlight, callout }.Where(o => o != null)
             .Select(o => (o!.Handle, o.Placed)).ToArray();
 
-        void Frame(object? sender, EventArgs args)
+        void Frame(double now)
         {
-            began ??= Stopwatch.GetTimestamp();
-            double elapsed = Stopwatch.GetElapsedTime(began.Value).TotalSeconds;
+            began ??= now;
+            double elapsed = now - began.Value;
             Apply(FlightPose.At(flight, Math.Min(elapsed, flight.SettledElapsed), false));
             if (elapsed >= flight.SettledElapsed) Rest();
         }
@@ -154,7 +154,7 @@ sealed partial class Desktop
         {
             if (!ticking) return;
             ticking = false;
-            CompositionTarget.Rendering -= Frame;
+            FrameClock.Remove(Frame);
         }
 
         /// Fades everything out the way a pointer leaves on the Mac, then returns the windows.
@@ -442,13 +442,7 @@ sealed partial class Desktop
             if (released) return;
             released = true;
             if (fade && window.Content is UIElement content)
-            {
-                var leave = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromSeconds(Motion.CursorRemovalDuration) };
-                var (x1, y1, x2, y2) = Motion.EaseOut;
-                leave.KeyFrames.Add(new SplineDoubleKeyFrame(0, KeyTime.FromPercent(1), new KeySpline(x1, y1, x2, y2)));
-                leave.Completed += (_, _) => Empty();
-                content.BeginAnimation(UIElement.OpacityProperty, leave);
-            }
+                EaseOut(content, UIElement.OpacityProperty, 0, Motion.CursorRemovalDuration, done: Empty);
             else Empty();
         }
 

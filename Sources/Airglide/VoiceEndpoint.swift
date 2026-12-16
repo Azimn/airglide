@@ -1,31 +1,55 @@
 import Foundation
 
-/// Decides when a spoken sentence has ended. Every timing that ends an utterance lives here.
+/// Collects one spoken request until its words describe a task. Every listening timing lives here.
 struct VoiceEndpoint {
     struct Timing: Equatable, Sendable {
-        /// Quiet needed after the last transcript change and after the last sound.
+        /// Quiet needed after the last transcript change and after the last sound before the words are judged.
         var pause: Duration = .milliseconds(800)
-        /// A transcript unchanged for this long ends even while the room stays loud.
+        /// A transcript unchanged for this long is judged even while the room stays loud.
         var stall: Duration = .seconds(2)
-        /// The longest single utterance.
-        var ceiling: Duration = .seconds(30)
+        /// Quiet after an unfinished request before its words move into the command field.
+        var hold: Duration = .seconds(8)
+        /// The longest single request.
+        var ceiling: Duration = .seconds(60)
+        /// Fewer words than this are not a request on their own.
+        var minimumWords = 3
+    }
+
+    /// What the listener does with the words when they are judged.
+    enum Outcome: Equatable {
+        /// The words describe a task: run them as one command.
+        case submit(String)
+        /// Only fillers or the wake word: forget them and keep listening.
+        case drop
+        /// An unfinished request after the hold: keep it as a draft, run nothing.
+        case draft(String)
     }
 
     var timing = Timing()
+    /// A draft the next speech continues.
+    private var carried = ""
+    /// Recognizer finals and transcripts the recognizer dropped when it started over.
     private var earlier = ""
+    /// The recognizer's current hypothesis.
     private var segment = ""
+    /// Words at the start of the recognizer's transcript that were already used.
+    private var consumed: [String] = []
     private var startedAt: ContinuousClock.Instant?
     private var changedAt: ContinuousClock.Instant?
+    /// The change that was last judged unfinished.
+    private var judgedAt: ContinuousClock.Instant?
     private(set) var lastSound: ContinuousClock.Instant?
 
     init(timing: Timing = Timing()) {
         self.timing = timing
     }
 
-    var isOpen: Bool { !segment.isEmpty }
+    var isOpen: Bool { startedAt != nil }
 
-    /// Everything heard so far in this utterance.
-    var text: String { earlier.isEmpty ? segment : earlier + " " + segment }
+    /// Everything heard so far in this request.
+    var text: String {
+        [carried, earlier, segment].filter { !$0.isEmpty }.joined(separator: " ")
+    }
 
     mutating func heardSound(at now: ContinuousClock.Instant) {
         lastSound = now
@@ -36,27 +60,85 @@ struct VoiceEndpoint {
         return now < lastSound + window
     }
 
-    /// Takes the recognizer's newest hypothesis. Returns false when nothing changed.
+    /// Continues a draft with the next words heard.
+    mutating func carry(_ draft: String) {
+        guard !isOpen else { return }
+        carried = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A new recognition task starts its transcript from nothing.
+    mutating func newTranscript() {
+        consumed = []
+    }
+
+    /// Takes the recognizer's newest hypothesis. A final is kept and listening goes on.
+    /// Returns false when nothing changed.
     @discardableResult
-    mutating func hear(_ words: String, at now: ContinuousClock.Instant) -> Bool {
-        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty, words != segment else { return false }
+    mutating func hear(_ words: String, at now: ContinuousClock.Instant, final: Bool = false) -> Bool {
+        var words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !consumed.isEmpty {
+            let parts = words.split(whereSeparator: \.isWhitespace)
+            if parts.count >= consumed.count,
+               zip(parts, consumed).allSatisfy({ Self.plain($0.0) == $0.1 }) {
+                words = parts.dropFirst(consumed.count).joined(separator: " ")
+            } else {
+                consumed = []
+            }
+        }
+        if words.isEmpty {
+            if final {
+                consumed = []
+                segment = ""
+            }
+            return false
+        }
+        guard words != segment || final else { return false }
         // A recognizer can start its transcript over after a pause. Keep what it dropped.
-        if Self.startsOver(from: segment, to: words) { earlier = text }
+        // Words already judged unfinished are settled, so new words that do not extend them follow them.
+        let settled = judgedAt != nil && judgedAt == changedAt
+        if Self.startsOver(from: segment, to: words) || (settled && !Self.extends(segment, with: words)) {
+            earlier = Self.join(earlier, segment)
+        }
         segment = words
+        if final {
+            // The recognizer is done with these words; its next transcript starts empty.
+            earlier = Self.join(earlier, segment)
+            segment = ""
+            consumed = []
+        }
         if startedAt == nil { startedAt = now }
         changedAt = now
         return true
     }
 
-    /// The earliest moment the utterance may end, given what has been heard so far.
+    /// The next moment the words are judged, given what has been heard so far.
     var deadline: ContinuousClock.Instant? {
         guard let startedAt, let changedAt else { return nil }
         var due = changedAt + timing.pause
         if let lastSound {
             due = max(due, min(lastSound + timing.pause, changedAt + timing.stall))
         }
+        // Unfinished words wait the hold from the same quiet moment.
+        if judgedAt == changedAt { due = due - timing.pause + timing.hold }
         return min(due, startedAt + timing.ceiling)
+    }
+
+    /// Judges the words once their deadline has passed. Returns nil while listening goes on.
+    mutating func settle(at now: ContinuousClock.Instant, isCommand: (String) -> Bool) -> Outcome? {
+        guard let startedAt, let changedAt, let due = deadline, now >= due else { return nil }
+        let words = text
+        switch TaskCompleteness.judge(words, minimumWords: timing.minimumWords, isCommand: isCommand) {
+        case .filler:
+            drop()
+            return .drop
+        case .complete:
+            return .submit(finish())
+        case .incomplete:
+            if now >= startedAt + timing.ceiling { return .submit(finish()) }
+            if judgedAt == changedAt { return .draft(park()) }
+            judgedAt = changedAt
+            return nil
+        }
     }
 
     mutating func finish() -> String {
@@ -66,10 +148,26 @@ struct VoiceEndpoint {
     }
 
     mutating func cancel() {
+        carried = ""
         earlier = ""
         segment = ""
+        consumed = []
         startedAt = nil
         changedAt = nil
+        judgedAt = nil
+    }
+
+    /// Forgets the words but remembers that the recognizer's transcript already holds them.
+    private mutating func drop() {
+        let used = segment.split(whereSeparator: \.isWhitespace).map { Self.plain($0) }
+        cancel()
+        consumed = used
+    }
+
+    private mutating func park() -> String {
+        let words = text
+        drop()
+        return words
     }
 
     /// A revision keeps its length or its opening word. A fresh start has neither.
@@ -78,6 +176,82 @@ struct VoiceEndpoint {
         let after = next.lowercased().split(whereSeparator: \.isWhitespace)
         guard before.count >= 3, let first = after.first, after.count * 2 <= before.count else { return false }
         return first != before[0]
+    }
+
+    /// True when the next hypothesis revises or extends the previous one rather than starting fresh.
+    static func extends(_ previous: String, with next: String) -> Bool {
+        let before = TaskCompleteness.words(previous)
+        let after = TaskCompleteness.words(next)
+        guard let first = before.first else { return true }
+        return after.first == first
+    }
+
+    private static func join(_ first: String, _ second: String) -> String {
+        first.isEmpty ? second : second.isEmpty ? first : first + " " + second
+    }
+
+    private static func plain<S: StringProtocol>(_ word: S) -> String {
+        TaskCompleteness.plain(word)
+    }
+}
+
+/// Decides whether collected words describe a task. All word lists live here.
+enum TaskCompleteness: Equatable {
+    case complete
+    case incomplete
+    case filler
+
+    /// Words that carry no request on their own, including greetings and the wake word.
+    static let fillers: Set<String> = [
+        "um", "uh", "hmm", "er", "okay", "ok", "so", "well", "like", "yeah", "hey", "hi", "airglide"
+    ]
+
+    /// A request does not end on one of these words.
+    static let openEndings: Set<String> = [
+        "and", "or", "but", "so", "then", "because", "if", "when", "while", "to",
+        "the", "a", "an", "my", "your", "our", "their", "this", "these", "those",
+        "with", "for", "of", "in", "on", "at", "from", "into", "about", "like",
+        "um", "uh", "please", "also", "plus"
+    ]
+
+    /// An article or possessive leaves even a recognized command without its object.
+    static let danglingArticles: Set<String> = ["the", "a", "an", "my", "your", "our", "their"]
+
+    /// A request does not end on one of these lead-ins.
+    static let leadIns: [[String]] = [
+        "can you", "could you", "would you", "will you", "i want", "i want to", "i need", "i need to",
+        "i'd like", "i'd like to", "let's", "go ahead and", "and then"
+    ].map { $0.split(separator: " ").map(String.init) }
+
+    /// - Parameter isCommand: true when the session would run the text as a command on its own.
+    static func judge(_ text: String, minimumWords: Int = VoiceEndpoint.Timing().minimumWords,
+                      isCommand: (String) -> Bool) -> TaskCompleteness {
+        let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = Self.words(spoken)
+        guard let last = words.last, !words.allSatisfy({ fillers.contains($0) }) else { return .filler }
+        if isCommand(spoken) && !danglingArticles.contains(last) { return .complete }
+        if openEndings.contains(last) { return .incomplete }
+        if leadIns.contains(where: { words.count >= $0.count && Array(words.suffix($0.count)) == $0 }) {
+            return .incomplete
+        }
+        let count = words.reduce(0) { $0 + max(1, $1.unicodeScalars.filter(Self.isIdeograph).count) }
+        return count < minimumWords ? .incomplete : .complete
+    }
+
+    /// Lowercased words without surrounding punctuation, the same in every locale.
+    static func words(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace).map { plain($0) }.filter { !$0.isEmpty }
+    }
+
+    static func plain<S: StringProtocol>(_ word: S) -> String {
+        word.replacingOccurrences(of: "\u{2019}", with: "'")
+            .lowercased(with: Locale(identifier: "en_US_POSIX"))
+            .trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
+    }
+
+    /// Each Han character counts as a word, since Chinese is written without spaces.
+    private static func isIdeograph(_ scalar: Unicode.Scalar) -> Bool {
+        (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value)
     }
 }
 

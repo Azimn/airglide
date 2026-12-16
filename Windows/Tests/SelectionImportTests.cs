@@ -137,4 +137,14 @@ public sealed class SelectionImportTests
         var issue = await Assert.ThrowsAsync<UserIssue>(() => SelectionImport.Chart.Load("Month\tVisitors\nMay\t32", tools, NoChart));
         Assert.Equal("Select two to eight rows of tab-separated labels and values without a heading.", issue.Message);
     }
+
+    [Fact]
+    public void SpokenSelectionCommandsMatchDespitePunctuationAndMishearing()
+    {
+        var worker = new Worker();
+        foreach (var heard in new[] { "Chart selected table.", "chart  selected table!", "Chart select a table.", "chart select the tables" })
+            Assert.Equal(new ConversationTool.Selection(SelectionImport.Chart), ConversationTool.From(heard, worker, true));
+        Assert.Equal(new ConversationTool.Selection(SelectionImport.Contacts), ConversationTool.From("Use selected contacts.", worker, true));
+        Assert.Null(ConversationTool.From("chart the selected tablet sales", worker, true));
+    }
 }

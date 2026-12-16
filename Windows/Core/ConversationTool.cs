@@ -15,12 +15,22 @@ abstract record ConversationTool
     public sealed record Comments(CommentReadAloudRequest Request) : ConversationTool;
 
     static readonly Regex chartDraft = new(@"(?i)^draft (?:the )?chart (?:for|to) +");
+    static readonly Regex chartTable = new(@"^chart select(?:ed)? (?:a |the )?tables?$");
+
+    /// A spoken or typed phrase as the exact commands compare it: lowercase, single spaces and no
+    /// closing punctuation, which speech recognition adds. "Chart select a table" is how it often hears the chart import.
+    public static string Phrase(string input)
+    {
+        string phrase = Regex.Replace(input.Trim().TrimEnd('.', ',', '!', '?', ';', ':', '。', '！', '？').Trim(), @"\s+", " ")
+            .ToLowerInvariant();
+        return chartTable.IsMatch(phrase) ? SelectionImport.Chart.RawValue : phrase;
+    }
 
     /// The tool a request asks for, in the order the Mac checks them, or nothing.
     public static ConversationTool? From(string input, Worker current, bool spoken)
     {
         string trimmed = input.Trim();
-        if (SelectionImport.From(trimmed.ToLowerInvariant()) is { } selection) return new Selection(selection);
+        if (SelectionImport.From(Phrase(trimmed)) is { } selection) return new Selection(selection);
         if (chartDraft.Match(trimmed) is { Success: true } prefix) return new ChartDraft(trimmed[prefix.Length..]);
         if (TranslationCommand.Parse(input) is { } translation) return new Translation(translation);
         if (spoken && current.Translation.Active)

@@ -609,6 +609,8 @@ sealed partial class Bar : Window, IDisposable
         {
             syncing = true;
             draft.Text = assistant.Draft;
+            // A restored draft continues where it ends, so the next words are added, not prepended.
+            draft.CaretIndex = draft.Text.Length;
             syncing = false;
         }
         bool asking = session.PendingWorker == assistant && session.Pending != null;

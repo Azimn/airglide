@@ -3,9 +3,9 @@ name: Mac
 on:
   push:
     branches: [main, 'claude/mac-**']
-    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', '.github/workflows/mac.yml']
+    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', 'scripts/**', '.github/workflows/mac.yml']
   pull_request:
-    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', '.github/workflows/mac.yml']
+    paths: ['Sources/**', 'Tests/**', 'Package.swift', 'build.sh', 'Airglide.plist', 'scripts/**', '.github/workflows/mac.yml']
   workflow_dispatch:
 
 permissions:
@@ -38,3 +38,12 @@ jobs:
           name: Airglide-Mac
           path: dist/Airglide-Mac.zip
           if-no-files-found: error
+      - name: Sweep the pointer over the running app
+        run: ./scripts/pointer-sweep.sh dist/pointer-sweep
+      - name: Keep the pointer sweep record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pointer-sweep
+          path: dist/pointer-sweep
+          if-no-files-found: ignore

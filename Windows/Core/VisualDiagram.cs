@@ -33,7 +33,7 @@ sealed record LiveDiagram
         if (title != null && title.Trim().Length > 0)
         {
             string clean = title.Trim();
-            Title = clean.Length > 80 ? clean[..80] : clean;
+            Title = Characters.Prefix(clean, 80);
         }
         IsDrawing = true;
     }
@@ -194,11 +194,17 @@ sealed record LiveDiagram
         return JsonSerializer.SerializeToUtf8Bytes(payload, new JsonSerializerOptions { WriteIndented = true });
     }
 
+    // Every letter, mark and number counts, as Swift's alphanumerics do, so a vowel sign or a superscript stays.
+    static bool Kept(Rune rune) => Rune.GetUnicodeCategory(rune) is UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter
+        or UnicodeCategory.TitlecaseLetter or UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter
+        or UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark
+        or UnicodeCategory.DecimalDigitNumber or UnicodeCategory.LetterNumber or UnicodeCategory.OtherNumber;
+
     public static string NodeID(string label)
     {
         var text = new StringBuilder();
         foreach (var rune in label.ToLowerInvariant().Trim().EnumerateRunes())
-            text.Append(Rune.IsLetterOrDigit(rune) ? rune.ToString() : "-");
+            text.Append(Kept(rune) ? rune.ToString() : "-");
         string collapsed = Regex.Replace(text.ToString(), "-+", "-").Trim('-');
         return collapsed.Length == 0 ? "node" : collapsed;
     }

@@ -197,6 +197,11 @@ public class VisualSceneTests
         Assert.Equal(2, diagram.Nodes[^1].Tier);
         Assert.Equal("caf\u00e9-latency-2", LiveDiagram.NodeID("  Caf\u00e9: Latency #2 "));
         Assert.Equal("node", LiveDiagram.NodeID(" -- "));
+        // Vowel signs, tone marks and superscripts keep two different words apart.
+        Assert.NotEqual(LiveDiagram.NodeID("किताब"), LiveDiagram.NodeID("कातिब"));
+        Assert.Equal("किताब", LiveDiagram.NodeID("किताब"));
+        Assert.NotEqual(LiveDiagram.NodeID("ไม้"), LiveDiagram.NodeID("ไม่"));
+        Assert.Equal("x²", LiveDiagram.NodeID("x²"));
         Assert.Equal("No diagram node named \"Missing\" to revise.", Assert.Throws<UserIssue>(() => diagram.ReviseNode("Missing", "X")).Message);
 
         var scene = new DiagramArt(diagram).Scene();

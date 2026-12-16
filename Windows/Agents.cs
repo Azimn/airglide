@@ -1,3 +1,4 @@
+using System.Windows.Automation;
 using System.Windows.Shapes;
 
 namespace Airglide;
@@ -111,5 +112,72 @@ partial class Bar
             };
         drift.BeginAnimation(TranslateTransform.XProperty,Sway(18,tempo));
         drift.BeginAnimation(TranslateTransform.YProperty,Sway(-16,tempo*1.43));
+    }
+
+    void SetExpanded(bool open)
+    {
+        if (expanded == open) return;
+        expanded = open;
+        AutomationProperties.SetName(launcher,open ? "Collapse Airglide composer" : "Open Airglide composer");
+        composer.IsEnabled = open;
+        composer.Visibility = Visibility.Visible;
+        composer.UpdateLayout();
+        double width = composer.ActualWidth, height = composer.ActualHeight;
+        double scale = open ? .52 : 1;
+        double x = open ? 29-width/2 : 0;
+        double opacity = open ? 1 : 0;
+        if (open) draft.Focus();
+        else if (IsKeyboardFocusWithin) launcher.Focus();
+        UpdatePointer();
+        if (!Animate || !IsVisible || width == 0)
+        {
+            composer.Visibility = open ? Visibility.Visible : Visibility.Hidden;
+            composer.Opacity = opacity;
+            logoScale.ScaleX = logoScale.ScaleY = scale;
+            logoSlide.X = x;
+            return;
+        }
+
+        // Reveal the field at its real size so the text never stretches.
+        var duration = TimeSpan.FromMilliseconds(open ? 300 : 230);
+        var ease = new CubicEase { EasingMode=EasingMode.EaseInOut };
+        DoubleAnimation Tween(double to) => new(to,duration) { EasingFunction=ease };
+        logoScale.BeginAnimation(ScaleTransform.ScaleXProperty,Tween(scale));
+        logoScale.BeginAnimation(ScaleTransform.ScaleYProperty,Tween(scale));
+        logoSlide.BeginAnimation(TranslateTransform.XProperty,Tween(x));
+        composer.BeginAnimation(OpacityProperty,Tween(opacity));
+        var full = new Rect(0,0,width,height);
+        var folded = new Rect((width-height)/2,0,height,height);
+        var clip = new RectangleGeometry((composer.Clip as RectangleGeometry)?.Rect ?? (open ? folded : full),22,22);
+        composer.Clip = clip;
+        var reveal = new RectAnimation(open ? full : folded,duration) { EasingFunction=ease };
+        reveal.Completed += (_,_) =>
+        {
+            if (composer.Clip != clip) return;
+            if (!open) composer.Visibility = Visibility.Hidden;
+            composer.Clip = null;
+        };
+        clip.BeginAnimation(RectangleGeometry.RectProperty,reveal);
+    }
+
+    void Refresh()
+    {
+        speak.Content = prefs.Voice.Enabled ? "\uE767" : "\uE74F";
+        logo.Busy = mic != null || worker.Busy;
+        string state = notice.Length > 0 ? notice : worker.Status;
+        if (state == "" && mic != null) state = voice.Playing ? "Speaking" : "Listening";
+        if (agents.Count > 1 && worker.Prompt.Length > 0)
+        {
+            string prompt = worker.Prompt.Length > 32 ? worker.Prompt[..32]+"…" : worker.Prompt;
+            state = state.Length == 0 ? prompt : state+"  ·  "+prompt;
+        }
+        badge.Text = state;
+        badge.MaxWidth = Math.Max(80,Width-140);
+        badge.TextWrapping = TextWrapping.Wrap;
+        stop.Content = logo.Busy ? "\uE71A" : "\uE711";
+        stop.ToolTip = logo.Busy ? "Stop this task" : this == primary ? "Dismiss reply" : "Close this Airglide";
+        AutomationProperties.SetName(stop,(string)stop.ToolTip);
+        status.Visibility = state.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        UpdatePointer();
     }
 }

@@ -263,7 +263,7 @@ public sealed class PlaybackToolsTests : IDisposable
     // MARK: - Music and playback state
 
     [Fact]
-    public async Task TestSD27PlaylistAdvancingPositionAndAudioAttribution()
+    public async Task TestPlaylistAdvancingPositionAndAudioAttribution()
     {
         var player = new MockMediaPlayer(playerName: "Spotify", trackTitle: "Idle", transport: PlaybackTransportState.Stopped);
         player.AdvanceOnInspect = 1.5;
@@ -306,7 +306,7 @@ public sealed class PlaybackToolsTests : IDisposable
     // MARK: - Local file discovery, explicit selection, and semantic video search
 
     [Fact]
-    public async Task TestSD33ExplicitLocalMediaAccessAndDeniedEscape()
+    public async Task TestExplicitLocalMediaAccessAndDeniedEscape()
     {
         var videoURL = await GenerateTestVideo("DevDayKeynote.mp4", includeAudio: true);
         string outsideDir = Path.Combine(Path.GetTempPath(), "AirglideOutside-" + Guid.NewGuid());
@@ -344,7 +344,7 @@ public sealed class PlaybackToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD33SemanticVideoSearchRefinementRejectsOutdoorsAndPausesOnStage()
+    public async Task TestSemanticVideoSearchRefinementRejectsOutdoorsAndPausesOnStage()
     {
         var videoURL = await GenerateTestVideo("KeynoteClip.mp4", includeAudio: false);
         var vault = MakeVault();
@@ -392,7 +392,7 @@ public sealed class PlaybackToolsTests : IDisposable
     // MARK: - Browser music, keys, audio sharing and Stop vs Host playback
 
     [Fact]
-    public async Task TestSD56InstrumentKeyFeedbackAudioRoutingAndStopComparison()
+    public async Task TestInstrumentKeyFeedbackAudioRoutingAndStopComparison()
     {
         var player = new MockMediaPlayer(playerName: "Browser Audio", trackTitle: "Virtual Piano", transport: PlaybackTransportState.Playing);
         var tools = new PlaybackTools(player: player);
@@ -429,7 +429,7 @@ public sealed class PlaybackToolsTests : IDisposable
     // MARK: - Visual clues, search and game score comparison
 
     [Fact]
-    public async Task TestSD57VisualCluesNoSearchComparisonAndToolSwitchAudit()
+    public async Task TestVisualCluesNoSearchComparisonAndToolSwitchAudit()
     {
         var imageURL = GenerateTestImage("practice_street.png");
         var tools = new PlaybackTools();
@@ -474,7 +474,7 @@ public sealed class PlaybackToolsTests : IDisposable
     // MARK: - Playback analysis with field markings
 
     [Fact]
-    public async Task TestSD63PausedFieldMarkingsRepositionResizeAdvanceAndClear()
+    public async Task TestPausedFieldMarkingsRepositionResizeAdvanceAndClear()
     {
         var player = new MockMediaPlayer(playerName: "Sports Player", trackTitle: "FootballClip.mp4",
             transport: PlaybackTransportState.Playing, positionSeconds: 14.0, durationSeconds: 60.0);

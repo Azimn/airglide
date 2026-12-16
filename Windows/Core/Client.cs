@@ -200,7 +200,7 @@ sealed partial class Provider
         string steps = JsonSerializer.Serialize(history, Compact);
         string keys = "[" + string.Join(", ", Step.Keys.Keys.Select(name => "\"" + name + "\"")) + "]";
         string actions = control ? $$"""
-            You may also propose one click (x,y), scroll (x,y,pixels, positive up, negative down, max magnitude 1200),
+            You may also propose one click (x,y), scroll (x,y,pixels as a Windows wheel delta, 120 per notch, positive up, negative down, max magnitude 1200),
             type (text up to 240 UTF-16 units, single line), or key (text one of {{keys}}).
             Only act inside the front app. Prefer a listed control ID over coordinates, e.g. {"action":"click","control":2}.
             Use IDs from this step only. Never guess a target. If the intended app is in the background, ask the user to bring it forward.
@@ -349,7 +349,14 @@ sealed partial class Provider
         return action.Validate(tools);
     }
 
+    // A byte order mark is skipped, and a reply whose objects repeat a key reads as incomplete instead of failing.
     string Payload(byte[] data)
+    {
+        try { return Reply(data.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }) ? data[3..] : data); }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException) { throw new UserIssue(Incomplete); }
+    }
+
+    string Reply(byte[] data)
     {
         JsonNode? root;
         try { root = JsonNode.Parse(data); }

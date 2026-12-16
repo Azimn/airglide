@@ -29,7 +29,8 @@ static class DesktopKeyCode
         var keys = new Dictionary<string, ushort>
         {
             ["return"] = 0x0D, ["enter"] = 0x0D, ["tab"] = 0x09, ["space"] = 0x20,
-            ["delete"] = 0x2E, ["backspace"] = 0x08, ["forwarddelete"] = 0x2E,
+            // As on the Mac, delete erases before the caret; forward delete is its own name.
+            ["delete"] = 0x08, ["backspace"] = 0x08, ["forwarddelete"] = 0x2E,
             ["escape"] = 0x1B, ["esc"] = 0x1B,
             ["left"] = 0x25, ["right"] = 0x27, ["down"] = 0x28, ["up"] = 0x26,
             ["home"] = 0x24, ["end"] = 0x23, ["pageup"] = 0x21, ["pagedown"] = 0x22,

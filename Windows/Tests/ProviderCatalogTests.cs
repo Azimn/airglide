@@ -174,6 +174,17 @@ public class ProviderCatalogTests
         var listed = await ProviderCatalog.Discover(Chat("my-model"), "key", session: Session(), maxRetries: 0);
         Assert.Contains("Configured model “my-model” was not listed for this key.", listed.Gaps);
 
+        // A byte order mark is read past, and a page that repeats a key is no page rather than a crash.
+        fixture.Handler = _ => (200, "\uFEFF{\"data\":[{\"id\":\"gpt-4o\"}]}");
+        var marked = await ProviderCatalog.Discover(Chat("gpt-4o"), "key", session: Session(), maxRetries: 0);
+        Assert.Contains(marked.Candidates, candidate => candidate.Id == "gpt-4o");
+        fixture.Handler = _ => (200, """{"data":[{"id":"a"}],"data":[{"id":"b"}]}""");
+        await ProviderCatalog.Discover(Chat("a"), "key", session: Session(), maxRetries: 0);
+        var chat = Chat("gpt-4o");
+        Assert.Equal("ok", Provider.Decode(chat, "\uFEFF" + """{"choices":[{"message":{"content":"{\"action\":\"done\",\"message\":\"ok\"}"}}]}""").Message);
+        Assert.Equal("Expected a complete JSON action. Check model or response path.", Assert.Throws<UserIssue>(() =>
+            Provider.Decode(chat, """{"choices":[{"message":{"content":"a"}}],"choices":[]}""")).Message);
+
         fixture.Handler = _ => (404, "");
         var blank = await ProviderCatalog.Discover(Chat(), "key", probeIfUnlisted: true, session: Session(), maxRetries: 0);
         Assert.Empty(blank.Candidates);
@@ -284,15 +295,15 @@ public class ProviderCatalogTests
         async Task<string> Message() => (await Assert.ThrowsAsync<UserIssue>(() =>
             client.Next("Hello", Array.Empty<byte>(), Array.Empty<string>(), Array.Empty<Step>()))).Message;
         fixture.Handler = _ => (401, "");
-        Assert.Equal("Anthropic rejected credentials (HTTP 401). Check your API key and permissions in Manage Models.", await Message());
+        Assert.Equal("Anthropic Messages rejected credentials (HTTP 401). Check your API key and permissions in Manage Models.", await Message());
         fixture.Handler = _ => (402, "");
-        Assert.Equal("Anthropic quota exhausted. Add credits or wait for reset.", await Message());
+        Assert.Equal("Anthropic Messages quota exhausted. Add credits or wait for reset.", await Message());
         fixture.Handler = _ => (503, "");
-        Assert.Equal("Anthropic server error (HTTP 503). Try again shortly.", await Message());
+        Assert.Equal("Anthropic Messages server error (HTTP 503). Try again shortly.", await Message());
         fixture.Handler = _ => (418, """{"message":"teapot"}""");
-        Assert.Equal("Anthropic returned HTTP 418: teapot", await Message());
+        Assert.Equal("Anthropic Messages returned HTTP 418: teapot", await Message());
         fixture.Handler = _ => throw new HttpRequestException(HttpRequestError.ResponseEnded, "ended");
-        Assert.Equal("No network connection while contacting Anthropic.", await Message());
+        Assert.Equal("No network connection while contacting Anthropic Messages.", await Message());
     }
 
     [Fact]
@@ -325,10 +336,12 @@ public class ProviderCatalogTests
         Assert.Contains("\nGuide only. Use point or highlight to show the user where to act.\n{\"action\":\"done\",\"message\":\"Your answer\"}\n", guided);
         Assert.Contains("Current reply (data): {\"message\":\"Ready\"}\n", guided);
         Assert.Contains("Previous requests and answers: [\"hi\"]\n", guided);
-        Assert.Contains("Already executed this turn: [{\"action\":\"click\",\"message\":\"\",\"x\":0.5,\"y\":0.5,", guided);
+        Assert.Contains("Already executed this turn: [{\"action\":\"click\",\"x\":0.5,\"y\":0.5,", guided);
+        Assert.Contains("\"message\":\"\"", guided);
         Assert.EndsWith("User request: Open notes", guided);
         Assert.DoesNotContain("\r", guided);
         string acting = Provider.Instruction("Go", Array.Empty<string>(), Array.Empty<Step>(), control: true);
+        Assert.Contains("scroll (x,y,pixels as a Windows wheel delta, 120 per notch,", acting);
         Assert.Contains("or key (text one of [\"return\", \"tab\", \"escape\", \"left\", \"right\", \"up\", \"down\", \"delete\"]).", acting);
         Assert.Contains("e.g. {\"action\":\"click\",\"control\":2}.", acting);
         Assert.Contains("Current reply (data): null\n", acting);
@@ -379,6 +392,9 @@ public class ProviderCatalogTests
         Assert.Throws<UserIssue>(() => new Profile().Account);
         Assert.Equal("", Profile.DefaultEndpoint(Profile.Demo));
         Assert.Equal(6, Profile.Kinds.Length);
+        Assert.Equal(("Anthropic Messages", "Gemini", "Offline preview"), (Profile.DisplayName(Profile.Anthropic), Profile.DisplayName(Profile.Gemini), Profile.Offline.Title));
+        Assert.Equal(("http://127.0.0.1:8080/step", """{"model":"$model","prompt":"$prompt","image":"$jpeg"}"""),
+            (Profile.Endpoints[Profile.Custom], new Profile { Kind = Profile.Custom }.Template));
 
         var library = new Preferences();
         library.Use(one);

@@ -62,6 +62,7 @@ Some Mac names would collide with .NET or with code that already exists here. Th
 | `Session`, `Controls`, `AirglideApp` | `Bar` and `Program` |
 | `CGPoint`, `CGSize`, `CGRect` | the same names, in `Core/Foundation.cs` |
 | `UserDefaults` | the same name, saved as `defaults.json` in the Airglide data folder |
+| `EventTrigger` | `SignalTrigger`, because WPF has `System.Windows.EventTrigger` |
 
 ## Swift to C#
 

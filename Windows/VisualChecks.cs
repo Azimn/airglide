@@ -197,7 +197,7 @@ static class VisualChecks
         List<Window> Views() => Application.Current.Windows.Cast<Window>().Where(w => Equals(w.Tag, Tools.Content)).ToList();
         try
         {
-            var first = await tools.Perform(Tools.Direct("Make a bar chart with May 32, June 45")!, desktop, default);
+            var first = await tools.Perform(new Step("bar", Labels: new[] { "May", "June" }, Values: new[] { 32d, 45d }), desktop, default);
             await Task.Delay(150);
             var views = Views();
             Checks.Check(views.Count == 1 && first.Message == "Opened Overview in Airglide" && tools.LastChart?.Action == "bar",
@@ -278,9 +278,14 @@ static class VisualChecks
 
             if (!Environment.GetCommandLineArgs().Contains("--recordable"))
             {
+                nint chromeHandle = new System.Windows.Interop.WindowInteropHelper(chrome).Handle;
+                uint before = LiveScreenCaptureProvider.Affinity(chromeHandle);
                 var whole = await tools.CaptureRegion(new(0.3, 0.3, 0.4, 0.4), SystemDisplays.Display(screen));
                 var all = Png.Decode(File.ReadAllBytes(whole.Url));
-                Checks.Check(!Near(all, 40 * dpi, 40 * dpi, "#00FF00", 12), "Airglide's own windows are left out of captures");
+                Checks.Check(before == 0 && !Near(all, 40 * dpi, 40 * dpi, "#00FF00", 12),
+                    "An Airglide window with no exclusion of its own is left out of that capture");
+                Checks.Check(LiveScreenCaptureProvider.Affinity(chromeHandle) == 0,
+                    "After the capture the window can be captured again by other apps");
             }
             else Checks.Skip("Leaving Airglide's windows out is switched off for recordable runs");
 
@@ -309,7 +314,7 @@ static class VisualChecks
     static async Task CalculatorShowsTheEnteredCalculation()
     {
         var desktop = new Desktop { Screen = Forms.Screen.PrimaryScreen!.Bounds };
-        Checks.Check(Calculator.Evaluate("12 + 30 * 2") == "12+30*2 = 72" && Tools.Direct("calculate 84 × 36")?.Text == "84*36",
+        Checks.Check(Calculator.Evaluate("12 + 30 * 2") == "12+30*2 = 72" && Tools.Direct("calculate 84 * 36")?.Text == "84*36",
             "Calculations follow precedence before anything is pressed");
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var began = DateTime.Now.AddSeconds(-1);

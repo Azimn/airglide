@@ -15,11 +15,15 @@ record Profile : IJsonOnDeserializing
         [Anthropic]="https://api.anthropic.com/v1/messages",
         [Gemini]="https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         [Tools]="http://127.0.0.1:8080/v1/chat/completions",
-        [Custom]="http://127.0.0.1:1234/step"
+        // The Mac's localhost:8080, written as the IPv4 loopback because Windows may try ::1 first for localhost.
+        [Custom]="http://127.0.0.1:8080/step"
     };
     /// The starting endpoint for a provider kind. Offline preview has none.
     public static string DefaultEndpoint(string kind) => Endpoints.TryGetValue(kind,out var endpoint) ? endpoint : "";
-    public static readonly Profile Offline = new(){Name="Offline · local commands",Kind=Demo,Endpoint=""};
+    public static readonly Profile Offline = new(){Name="Offline preview",Kind=Demo,Endpoint=""};
+    /// The name a provider kind is shown with, as on the Mac. The stored kind never changes, because saved keys
+    /// in Credential Manager are named after it.
+    public static string DisplayName(string kind) => kind == Anthropic ? "Anthropic Messages" : kind;
     public static Profile Local => new(){Kind=Tools,Endpoint=Endpoints[Tools],Model="local"};
     public Guid Id { get; init; } = Guid.NewGuid();
     public string Name {get;init;} = "";
@@ -29,7 +33,7 @@ record Profile : IJsonOnDeserializing
     public string Header {get;init;} = "Authorization";
     public bool Bearer {get;init;} = true;
     public bool Control {get;init;}
-    public string Template {get;init;} = """{"model":"$model","prompt":"$prompt","image":"$dataURL"}""";
+    public string Template {get;init;} = """{"model":"$model","prompt":"$prompt","image":"$jpeg"}""";
     public string Path {get;init;} = "";
 
     // Profiles saved before this option used screen context whenever Windows allowed it.

@@ -613,6 +613,34 @@ public class SpeechOutputTests
     }
 
     [Fact]
+    public async Task HandoffsWithAProfileAskForOneDoneAction()
+    {
+        var fixture = new CatalogFixture();
+        var profile = new Profile { Kind = Profile.Chat, Endpoint = Profile.DefaultEndpoint(Profile.Chat), Model = "gpt-4o" };
+        static string Done(string message) => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            choices = new[] { new { finish_reason = "stop", message = new { content = System.Text.Json.JsonSerializer.Serialize(new { action = "done", message }) } } }
+        });
+
+        // The model is told to answer with a done action, as the Mac's client does, and that answer is accepted.
+        fixture.Handler = _ => (200, Done("""{"sourceText":"hola","sourceLanguage":"Spanish","translatedText":"hello","actionableInstruction":null,"suggestedStyle":null}"""));
+        var translated = await TranslationHandoff.Handoff("hola", "English", profile, "key", new HttpClient(fixture));
+        Assert.Equal("hello", translated.TranslatedText);
+        Assert.Contains("You are a text assistant.", fixture.LastBody);
+
+        fixture.Handler = _ => (200, Done("""{"heading":"RECAP","items":["One"]}"""));
+        var deck = await RecapHandoff.Handoff("Recap", new[] { "One" }, new RecapDeck(), profile, "key", new HttpClient(fixture));
+        Assert.Equal(new[] { "One" }, deck.Primary?.Items);
+        Assert.Contains("You are a text assistant.", fixture.LastBody);
+
+        // A provider failure reads as advice, as it does in the run loop.
+        fixture.Handler = _ => (429, """{"error":{"code":"rate_limit_exceeded","message":"Slow down"}}""");
+        var issue = await Assert.ThrowsAsync<UserIssue>(() =>
+            TranslationHandoff.Handoff("hola", "English", profile, "key", new HttpClient(fixture)));
+        Assert.StartsWith("OpenAI compatible rate limit reached: Slow down", issue.Message);
+    }
+
+    [Fact]
     public void RecapRevisionsKeepOrderAndValueSemantics()
     {
         Assert.Equal(new RecapCommand.Generate(false, false, "Summarize what we did."), RecapCommand.Parse("Summarize what we did."));
@@ -662,6 +690,8 @@ public class SpeechOutputTests
         Assert.Equal(both.Secondary, rebuilt.Secondary);
         Assert.Equal("Provider returned an empty recap.",
             Assert.Throws<UserIssue>(() => RecapHandoff.Decode("{}", new RecapDeck())).Message);
+        foreach (string broken in new[] { """{"items":["One",null]}""", """{"append":[null]}""", """{"followItems":["@a",null]}""" })
+            Assert.Equal("The recap is missing an item.", Assert.Throws<JsonException>(() => RecapHandoff.Decode(broken, both)).Message);
     }
 }
 

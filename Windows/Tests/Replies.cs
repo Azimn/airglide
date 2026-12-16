@@ -22,16 +22,26 @@ public class Replies
     public void TestStyledResponseAndContext()
     {
         string response = """{"action":"done","message":"Ready","style":{"color":"#77eecc","scale":12,"bold":true}}""";
-        var action = Json.Decode<Step>(response)!;
+        var action = Provider.Decode(new Profile { Kind = Profile.Custom, Endpoint = Profile.Endpoints[Profile.Custom] }, response);
         var bubble = new Reply(action.Message).Styled(action.Style!);
         Assert.Equal(4, bubble.Style.Size);
         Assert.Equal(0x77eeccu, bubble.Style.Ink);
         Assert.True(bubble.Style.Bold);
-        string prompt = Json.Encode(bubble);
+        string prompt = Provider.Instruction("Underline this", Array.Empty<string>(), Array.Empty<Step>(), false, reply: bubble);
         Assert.Contains("Ready", prompt);
         Assert.Contains("#77eecc", prompt);
         Assert.Equal(0.75, bubble.Styled(new ReplyStyle(color: "invalid", scale: -1)).Style.Size);
         Assert.Equal(0xffffffu, bubble.Styled(new ReplyStyle(color: "black")).Style.Ink);
+    }
+
+    [Fact]
+    public void TestFollowUpsBecomeDoneActions()
+    {
+        var restyle = new ReplyFollowUp { Style = new ReplyStyle(color: "red") }.AsAction();
+        Assert.Equal(("done", true, (bool?)null, "red"), (restyle.Action, restyle.Restyle == true, restyle.Dismiss, restyle.Style?.Color));
+        var dismiss = new ReplyFollowUp { Dismiss = true }.AsAction();
+        Assert.Equal(("done", (bool?)true, (bool?)null), (dismiss.Action, dismiss.Dismiss, dismiss.Restyle));
+        Assert.True(new ReplyFollowUp { ClearAll = true }.AsAction().Dismiss);
     }
 
     [Fact]

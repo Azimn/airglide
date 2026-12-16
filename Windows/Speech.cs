@@ -167,9 +167,7 @@ sealed class WindowsSpeechBackend : SpeechBackend
                 // Between turns the recognizer hears silence, so a discarded phrase can end.
                 pipe?.Append(live ? bytes : new byte[bytes.Length]);
                 sounds.Append(WindowsMicrophone.Rate, () => chunk);
-                double power = 0;
-                foreach (float sample in chunk) power += (double)sample * sample;
-                double level = Math.Min(1, Math.Sqrt(power / Math.Max(1, chunk.Length)) * 10);
+                double level = SoundFloor.Level(chunk);
                 Post(() => { if (capture == token) onLevel(level); });
             }, () => Post(() =>
             {
@@ -380,7 +378,8 @@ sealed partial class Speech
 
     const int Chunk=640;
     static readonly WaveFormat Format=new(16000,16,1);
-    public static async Task Listen(string? file,Func<bool> muted,Action<double> level,Action<string> submit,CancellationToken token,bool realtime=true)
+    /// Hears Whisper phrases until they describe a task, then submits them. Unfinished words go to draft after the hold.
+    public static async Task Listen(string? file,Func<bool> muted,Action<double> level,Action<string> submit,CancellationToken token,bool realtime=true,Action<string>? draft=null)
     {
         string model=Program.Option("--whisper")??Path.Combine(AppContext.BaseDirectory,"runtime","ggml-base.en.bin");
         if (!File.Exists(model)) throw new Exception("Install the Whisper model or supply --whisper.");
@@ -396,7 +395,26 @@ sealed partial class Speech
             mic.StartRecording();
         }
         else _=Feed(file!,audio.Writer,scope.Token,realtime);
-        var detector=Detect(audio.Reader,phrases.Writer,level,muted,scope.Token);
+        var endpoint=new VoiceEndpoint {Recognizes=TaskCompleteness.IsStopPhrase};
+        void Decide(VoiceEndpoint.Decision decision)
+        {
+            if (decision is VoiceEndpoint.Decision.Submit run) submit(run.Text);
+            else if (decision is VoiceEndpoint.Decision.Hold held) draft?.Invoke(held.Draft);
+        }
+        async Task Judge()
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(50,scope.Token);
+                    if (endpoint.Deadline is {} due && VoiceClock.Now>=due) Decide(endpoint.Evaluate(VoiceClock.Now));
+                }
+            }
+            catch (OperationCanceledException) { }
+        }
+        var judge=Judge();
+        var detector=Detect(audio.Reader,phrases.Writer,value => { endpoint.HeardLevel(value,VoiceClock.Now); level(value); },muted,scope.Token);
         try
         {
             await foreach (var data in phrases.Reader.ReadAllAsync(token))
@@ -408,13 +426,17 @@ sealed partial class Speech
                     string words=await External.Run("whisper-cli.exe",token,"-m",model,"-f",path,"-nt","-np","-l","en","-t",
                         Math.Clamp(Environment.ProcessorCount-1,1,6).ToString(),"-bs","1");
                     token.ThrowIfCancellationRequested();
-                    if (!string.IsNullOrWhiteSpace(words) && !words.StartsWith('[')) submit(words);
+                    if (string.IsNullOrWhiteSpace(words) || words.StartsWith('[')) continue;
+                    // A phrase is part of a request until the words describe a task. Stopping listening acts at once.
+                    if (TaskCompleteness.IsStopListening(words)) { endpoint.Cancel(); submit(words.Trim()); }
+                    else endpoint.Heard(words,true,VoiceClock.Now);
                 }
                 finally { File.Delete(path); }
             }
             await detector;
+            Decide(endpoint.Conclude());
         }
-        finally { scope.Cancel(); mic?.StopRecording(); }
+        finally { scope.Cancel(); mic?.StopRecording(); await judge; }
     }
 
     static async Task Feed(string file,ChannelWriter<byte[]> output,CancellationToken token,bool realtime)
@@ -440,6 +462,7 @@ sealed partial class Speech
         catch (Exception e) { output.TryComplete(e); }
     }
 
+    static readonly int Pause=(int)(new VoiceEndpoint.Timing().Pause.TotalMilliseconds/20);
     static async Task Detect(ChannelReader<byte[]> input,ChannelWriter<byte[]> output,Action<double> level,Func<bool> muted,CancellationToken token)
     {
         try
@@ -460,7 +483,7 @@ sealed partial class Speech
                 for (int i=0;i+1<bytes.Length;i+=2) energy+=Math.Pow(BitConverter.ToInt16(bytes,i)/32768.0,2);
                 double rms=Math.Sqrt(energy*2/bytes.Length);
                 if (muted()) { active=0; Flush(); level(0); continue; }
-                level(Math.Min(1,rms*12));
+                level(Math.Min(1,rms*10));
                 if (rms>.012)
                 {
                     while (lead.TryDequeue(out var prefix)) phrase.Write(prefix);
@@ -475,7 +498,8 @@ sealed partial class Speech
                 }
                 else quiet++;
                 phrase.Write(bytes);
-                if (quiet>=19 || phrase.Length>32000*20) Flush();
+                // The same pause ends a sentence in every speech engine.
+                if (quiet>=Pause || phrase.Length>32000*20) Flush();
             }
             Flush();
             output.TryComplete();

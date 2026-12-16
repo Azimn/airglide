@@ -108,7 +108,7 @@ public sealed class ProductivityToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD22EmailDraftingRecipientDisambiguationAndDraftOnlyLimit()
+    public async Task TestEmailDraftingRecipientDisambiguationAndDraftOnlyLimit()
     {
         var host = new MockProductivityHost();
         var tools = ProductivityFixtures.SampleProductivityTools(tempDir, host);
@@ -167,7 +167,7 @@ public sealed class ProductivityToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD23RichTextSubjectRestrictionSuggestionsFontsSignatureOxfordCommaAndRecovery()
+    public async Task TestRichTextSubjectRestrictionSuggestionsFontsSignatureOxfordCommaAndRecovery()
     {
         var host = new MockProductivityHost();
         var tools = ProductivityFixtures.SampleProductivityTools(tempDir, host);
@@ -225,7 +225,7 @@ public sealed class ProductivityToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD25CalendarReadingDisambiguationRescheduleConflictPersistenceAndUndo()
+    public async Task TestCalendarReadingDisambiguationRescheduleConflictPersistenceAndUndo()
     {
         var host = new MockProductivityHost();
         var tools = ProductivityFixtures.SampleProductivityTools(tempDir, host);
@@ -274,7 +274,7 @@ public sealed class ProductivityToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD26RecipeExtractionIllegibleLinesAndFakeCheckoutStoppingAtReview()
+    public async Task TestRecipeExtractionIllegibleLinesAndFakeCheckoutStoppingAtReview()
     {
         var host = new MockProductivityHost();
         var tools = ProductivityFixtures.SampleProductivityTools(tempDir, host);
@@ -317,7 +317,7 @@ public sealed class ProductivityToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD28LocalInboxTriageOmittedItemsAndLinkNavigation()
+    public async Task TestLocalInboxTriageOmittedItemsAndLinkNavigation()
     {
         var host = new MockProductivityHost();
         var tools = ProductivityFixtures.SampleProductivityTools(tempDir, host);
@@ -367,7 +367,7 @@ public sealed class ProductivityToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task TestSD45AnalyticsExistingTabReuse14DayRangeProvenanceAndSocialDraftOnly()
+    public async Task TestAnalyticsExistingTabReuse14DayRangeProvenanceAndSocialDraftOnly()
     {
         var host = new MockProductivityHost();
         var tools = ProductivityFixtures.SampleProductivityTools(tempDir, host);

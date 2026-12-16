@@ -490,6 +490,7 @@ static partial class ReviewPolicy
             case "bar":
             case "donut":
             case "document":
+            case "summary":
             case "reveal":
             {
                 // Writing a file or opening a folder shows a passing safety check when it runs
@@ -498,14 +499,14 @@ static partial class ReviewPolicy
                 {
                     "bar" => $"Create bar chart “{command.Title ?? "Bar chart"}” in Downloads\\Airglide",
                     "donut" => $"Create donut chart “{command.Title ?? "Donut chart"}” in Downloads\\Airglide",
-                    "document" => $"Write local note “{command.Title ?? "Notes"}” in Notepad",
+                    "document" or "summary" => $"Write local note “{command.Title ?? "Notes"}” in Notepad",
                     _ => "Open Airglide output folder in File Explorer"
                 };
                 if (local)
                     return new ReviewDecision.Allow(DataBoundaryNotice.TransientShield("Safety check", context.Provider));
                 var merged = context.ProposedChange == null ? context with { ProposedChange = changeDescription } : context;
                 return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.SystemOrExportEffect,
-                    Progress(command.Action), merged, null, requiresExplicitAffirmation: false));
+                    Progress(command.Action == "summary" ? "document" : command.Action), merged, null, requiresExplicitAffirmation: false));
             }
             case "calculate":
             {
@@ -516,8 +517,12 @@ static partial class ReviewPolicy
                 return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.StandardInput,
                     Progress(command.Action), merged, null, requiresExplicitAffirmation: false));
             }
-            default:
+            case "answer":
                 return new ReviewDecision.Allow(null);
+            default:
+                // An action this policy does not know is never run unseen.
+                return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.SystemOrExportEffect,
+                    Progress(command.Action), context, null, requiresExplicitAffirmation: false));
         }
     }
 
@@ -654,7 +659,7 @@ static partial class ReviewPolicy
     public static string Label(Step step) => step.Action switch
     {
         "click" => "Click at the pointer",
-        "scroll" => $"Scroll {step.Pixels ?? 0} px",
+        "scroll" => Step.ScrollLabel(step.Pixels),
         "type" => $"Type “{step.Text}”",
         "key" => $"Press {step.Text}",
         "done" => string.IsNullOrEmpty(step.Message) ? "Done" : step.Message,

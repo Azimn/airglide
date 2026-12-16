@@ -16,7 +16,7 @@ sealed class SoundGate
     {
         // Short bursts of clapping can resemble a finger snap at their edges.
         double threshold = cue == SoundCue.Snap ? 0.99 : 0.90;
-        if (confidence < threshold || time <= previousTime) return false;
+        if (!(confidence >= threshold) || !(time > previousTime)) return false;
         double gap = time - previousTime;
         bool repeated = cue == last;
         last = cue;
@@ -57,12 +57,19 @@ sealed class AudioAccessStatus
 {
     public static readonly AudioAccessStatus Authorized = new(null);
     public static readonly AudioAccessStatus Denied =
-        new("Microphone access is denied. Enable Microphone access in Settings → Privacy & security → Microphone.");
+        new("Microphone access is denied. Enable Microphone in Airglide → Permissions.");
     public static readonly AudioAccessStatus Restricted = new("Microphone access is restricted by system policy.");
     public static readonly AudioAccessStatus NotDetermined = new("Microphone permission has not been granted yet.");
     public static readonly AudioAccessStatus NoDevice = new("No microphone input device is available.");
 
     public string? IssueMessage { get; }
+
+    /// The Permissions panel's microphone answer, with a policy that turns access off for every app on top.
+    public static AudioAccessStatus From(PermissionGrant consent, bool policyDenies = false) =>
+        policyDenies || consent == PermissionGrant.Restricted ? Restricted :
+        consent == PermissionGrant.Denied ? Denied :
+        consent == PermissionGrant.Granted ? Authorized :
+        consent == PermissionGrant.NeedsSettings ? NoDevice : NotDetermined;
 
     AudioAccessStatus(string? issueMessage) { IssueMessage = issueMessage; }
 }
@@ -261,12 +268,12 @@ sealed class AudioEventGate
         IEnumerable<AudioCueKind> watching,
         AudioSourcePath? sourcePath = null)
     {
-        if (Suppressed || frame.Timestamp <= previousTime) return null;
+        if (Suppressed || !(frame.Timestamp > previousTime)) return null;
         previousTime = frame.Timestamp;
 
         if (AudioCueKind.Match(frame.TopIdentifier, watching) is not AudioCueKind cue) return null;
         double threshold = Configuration.Threshold(cue);
-        if (frame.TopConfidence < threshold) return null;
+        if (!(frame.TopConfidence >= threshold)) return null;
 
         double competing = frame.CompetingConfidence ?? 0;
         double margin = frame.TopConfidence - competing;
@@ -371,7 +378,8 @@ sealed partial class SoundMonitor
     }
 
     readonly object sync = new();
-    SoundStream? stream;
+    // Written under sync, read without it, so the capture thread never waits for a handler.
+    volatile SoundStream? stream;
     SynchronizationContext? context;
     Guid generation = Guid.NewGuid();
     SoundGate gate = new();
@@ -513,9 +521,7 @@ sealed partial class SoundMonitor
 
     public void Append(double rate, Func<float[]> samples)
     {
-        SoundStream? active;
-        lock (sync) active = stream;
-        active?.Analyze(samples(), rate);
+        stream?.Analyze(samples(), rate);
     }
 
     /// Appends a capture buffer of 16-bit little-endian samples, keeping the first channel.
@@ -531,16 +537,16 @@ sealed partial class SoundMonitor
         });
     }
 
-    /// Completes once every buffer appended so far has been analyzed and its results delivered.
+    /// Completes once every buffer appended so far has been analyzed and its results delivered,
+    /// on a context that runs posts in order, as the interface thread does.
     public Task Drain()
     {
-        SoundStream? active;
-        lock (sync) active = stream;
-        if (active == null) return Task.CompletedTask;
+        if (stream is not SoundStream active) return Task.CompletedTask;
+        var target = context;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         active.Mark(() =>
         {
-            if (context is SynchronizationContext target) target.Post(_ => done.TrySetResult(), null);
+            if (target != null) target.Post(_ => done.TrySetResult(), null);
             else done.TrySetResult();
         });
         return done.Task;
@@ -604,17 +610,23 @@ sealed partial class SoundMonitor
         string name = Path.GetFileName(path);
         if (!File.Exists(path)) throw new UserIssue($"Audio file not found: {name}");
 
-        float[]? samples = null;
-        double rate = 0;
-        try
+        // Reading and decoding stay off the caller's thread, as the Mac never reads on the main actor.
+        var (samples, rate) = await Task.Run(() =>
         {
-            if (!ReadWave(File.ReadAllBytes(path), ref samples, ref rate)) ReadMedia(path, ref samples, ref rate);
-        }
-        catch (Exception e) when (e is not UserIssue and not OperationCanceledException)
-        {
-            throw new UserIssue($"Could not read audio file: {name}", e);
-        }
-        if (samples == null) throw new UserIssue($"Could not read audio file: {name}");
+            token.ThrowIfCancellationRequested();
+            float[]? read = null;
+            double readRate = 0;
+            try
+            {
+                if (!ReadWave(File.ReadAllBytes(path), ref read, ref readRate)) ReadMedia(path, ref read, ref readRate);
+            }
+            catch (Exception e) when (e is not UserIssue and not OperationCanceledException)
+            {
+                throw new UserIssue($"Could not read audio file: {name}", e);
+            }
+            if (read == null) throw new UserIssue($"Could not read audio file: {name}");
+            return (read, readRate);
+        }, token);
         if (rate <= 0 || samples.Length == 0) return new List<AudioTriggerEvent>();
         return await ClassifySamples(samples, rate, cues, new AudioSourcePath.RecordedFile(name), config, token);
     }

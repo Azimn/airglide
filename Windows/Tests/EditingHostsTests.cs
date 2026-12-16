@@ -188,24 +188,24 @@ public class EditingHostsTests : IDisposable
         var tools = new EditingTools(folder);
         Assert.True(tools.CanContinue("Go back"));
         Assert.False(tools.CanContinue("Tell me a story"));
-        await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Go back", null));
-        await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("What's the weather in Chicago?", null));
+        await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Go back", default));
+        await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("What's the weather in Chicago?", default));
         string missing = Path.Combine(folder, "Photos", "clip.mp4");
-        var issue = await Assert.ThrowsAsync<UserIssue>(() => tools.Perform($"open clip \"{missing}\"", null));
+        var issue = await Assert.ThrowsAsync<UserIssue>(() => tools.Perform($"open clip \"{missing}\"", default));
         Assert.Equal("Could not read clip at clip.mp4.", issue.Message);
         Assert.Equal(EditingDomain.Movie, tools.ActiveDomain);
 
         Assert.Equal("Opened shader workspace · Shader 1x1 grid (1/1 forms) · axes [z] · palette monochrome · unsaved",
-            await tools.Perform("Open shader", null));
+            await tools.Perform("Open shader", default));
         Assert.Equal(EditingDomain.Shader, tools.ActiveDomain);
-        Assert.Contains("3x2 grid (6/6 forms)", await tools.Perform("Make the shader a 3 by 2 grid", null));
+        Assert.Contains("3x2 grid (6/6 forms)", await tools.Perform("Make the shader a 3 by 2 grid", default));
         Assert.True(tools.CanContinue("Actually, go back."));
-        Assert.StartsWith("Undid shader edit · Shader 1x1 grid", await tools.Perform("Actually, go back.", null));
-        Assert.Equal("Document Untitled.svg has unsaved changes (0 objects)", await tools.Perform("Verify clock", null));
-        Assert.StartsWith("Set clock hands (hour 334.0°, minute 48.0°, second 0.0°) · ", await tools.Perform("Set clock to 11:08", null));
+        Assert.StartsWith("Undid shader edit · Shader 1x1 grid", await tools.Perform("Actually, go back.", default));
+        Assert.Equal("Document Untitled.svg has unsaved changes (0 objects)", await tools.Perform("Verify clock", default));
+        Assert.StartsWith("Set clock hands (hour 334.0°, minute 48.0°, second 0.0°) · ", await tools.Perform("Set clock to 11:08", default));
         Assert.Equal("No installed shortcuts found.",
-            await new EditingTools(folder, new WindowsShortcutsAdapter(Path.Combine(folder, "None"))).Perform("List shortcuts", null));
-        await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Save the photo", null));
+            await new EditingTools(folder, new WindowsShortcutsAdapter(Path.Combine(folder, "None"))).Perform("List shortcuts", default));
+        await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Save the photo", default));
         tools.Close();
         Assert.Null(tools.ActiveDomain);
     }

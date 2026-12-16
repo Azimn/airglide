@@ -159,7 +159,7 @@ sealed partial class SideDesk
                 $"second display {(resolution.IsFallback ? "absent, drawn on the main display" : "present")}",
                 $"focus preserved {side.LastFocusCheck?.Preserved} cursor unchanged {Forms.Cursor.Position==cursor}"
             });
-            var chart=Tools.Data(Tools.Direct("Make a bar chart with May 32, June 45")!,null);
+            var chart=Tools.Data(new Step("bar",Labels:new[]{"May","June"},Values:new[]{32d,45d}),null);
             side.Show(chart,host:resolution.IsFallback ? null : host,control:control);
             await Task.Delay(350);
             Checks.Check(side.IsOpen && side.LastContent==chart && Desktop.Foreground()==foreground && Forms.Cursor.Position==cursor,

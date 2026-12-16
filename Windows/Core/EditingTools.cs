@@ -54,9 +54,9 @@ sealed class EditingTools
     static string One(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);
     static string Whole(double value) => ((int)value).ToString(CultureInfo.InvariantCulture);
 
-    /// Performs one request and returns what really happened. The display is the frame, in pixels,
-    /// of the screen the editor window belongs on.
-    public async Task<string> Perform(string input, CGRect? display, CancellationToken token = default)
+    /// Performs one request and returns what really happened. The display is the screen the editor
+    /// window belongs on; the default display means the primary one.
+    public async Task<string> Perform(string input, DesktopDisplay display, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var intent = ParseIntent(input, ActiveDomain, Studio.State.Last) ?? throw new UserIssue("Unrecognized editing command.");

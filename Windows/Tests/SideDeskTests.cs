@@ -384,7 +384,7 @@ public class SideDeskTests
     }
 
     [Fact]
-    public void TestSD68DelayedSpokenHandoffComparedWithDedicatedStop()
+    public void TestDelayedSpokenHandoffComparedWithDedicatedStop()
     {
         var clock = new VirtualClock();
         var control = new HumanControlCoordinator(clock: () => clock.Now, secureInputCheck: () => false);

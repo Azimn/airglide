@@ -60,6 +60,9 @@ public class VoiceEditing
             Assert.True(session.Listening);
             Assert.Equal(0, mic.Stops);
             mic.Transcript?.Invoke(heard[index], true);
+            // A request runs once its words have stopped for the pause.
+            int expected = heard.Take(index + 1).Count(words => words.Length > 0 && words != "stop listening");
+            await VoiceTestThread.Until(() => commands.Count == expected);
         }
         await Task.Yield();
         Assert.False(session.Listening);
@@ -92,7 +95,7 @@ public class VoiceEditing
         var session = new VoiceLoop(mic, new LocalSpeech(), new SoundMonitor())
         {
             OnCommand = commands.Add, OnStatus = statuses.Add,
-            SilenceDelay = TimeSpan.FromMilliseconds(20), SilenceWindow = TimeSpan.FromMilliseconds(40)
+            Timing = new VoiceEndpoint.Timing { Pause = TimeSpan.FromMilliseconds(40) }
         };
         session.ToggleMic();
         await Task.Yield();
@@ -114,10 +117,10 @@ public class VoiceEditing
         session.GateMicrophone(false);
         await VoiceTestThread.Until(() => mic.Turns == 3);
         Assert.Equal(3, mic.Turns);
-        mic.Transcript!("Stop.", true);
         int stops = 0;
         session.OnStop = () => stops++;
-        await Task.Yield();
+        mic.Transcript!("Stop.", true);
+        await VoiceTestThread.Until(() => stops > 0);
         Assert.Equal(1, stops);
         session.StopVoice();
         Assert.False(session.Listening);
@@ -152,9 +155,44 @@ public class VoiceEditing
     {
         var detector = new Utterance();
         var chunk = Enumerable.Repeat(0.08f, 1600).ToArray();
-        foreach (double level in new[] { 0.0, 0.8, 0.8, 0, 0, 0, 0.9, 0, 0, 0 })
+        // Half a second of quiet inside a sentence does not end it.
+        foreach (double level in new[] { 0.0, 0.8, 0.8, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0 })
             Assert.Null(detector.Append(chunk, 16000, level));
-        Assert.NotNull(detector.Append(chunk, 16000, 0));
+        var ended = Enumerable.Range(0, 3).Select(_ => detector.Append(chunk, 16000, 0)).OfType<float[]>().ToList();
+        Assert.Single(ended);
         Assert.Null(detector.Append(chunk, 16000, 0));
+    }
+
+    [Fact]
+    public void TestSoundRulePhrasing()
+    {
+        foreach (string text in new[] { "Remember that when I snap my fingers, exit full screen.",
+            "exit full screen on snap", "snapping = un full screen", "when I snap exit fullscreen" })
+            Assert.Equal(new RuleCommand.Save(new RuleTrigger.Sound(SoundCue.Snap), "Exit full screen"), RuleCommand.From(text));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Sound(SoundCue.Clap), "Enter full screen"), RuleCommand.From("When I clap, go full-screen"));
+        Assert.Equal(new RuleCommand.Forget("snap"), RuleCommand.From("Forget the snap rule"));
+        Assert.Null(RuleCommand.From("Explain how to exit full screen on snap"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Sound(SoundCue.Snap), "open Calendar"), RuleCommand.From("When I snap, open Calendar"));
+    }
+
+    [Fact]
+    public void TestOpenEndedRules()
+    {
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Phrase("start my day"), "summarize my meetings and deadlines"),
+            RuleCommand.From("When I say “start my day”, summarize my meetings and deadlines"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Phrase("lunch"), "write a note saying LUNCH at 2:30"),
+            RuleCommand.From("When I type lunch then write a note saying LUNCH at 2:30"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Application("Notepad"), "make it bigger"),
+            RuleCommand.From("Whenever I switch to Notepad, make it bigger"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Instruction(), "I prefer examples in C#"),
+            RuleCommand.From("Remember that I prefer examples in C#"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Instruction(), "When I ask for a recipe, use grams"),
+            RuleCommand.From("When I ask for a recipe, use grams"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Instruction(), "When reviewing code, start with the most important bug"),
+            RuleCommand.From("Rule: When reviewing code, start with the most important bug"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Phrase("my shortcut"), "show it on the other screen"),
+            RuleCommand.From("Rule: my shortcut = show it on the other screen"));
+        Assert.Null(RuleCommand.From("What happens when I say hello, is it saved?"));
+        Assert.Null(RuleCommand.From("2 + 2 = 4"));
     }
 }

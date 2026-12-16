@@ -13,7 +13,7 @@ sealed record ChartData
     {
         Action = command.Action;
         string title = command.Title ?? previous?.Title ?? "Overview";
-        Title = title.Length > 70 ? title[..70] : title;
+        Title = Characters.Prefix(title, 70);
         Labels = command.Labels ?? previous?.Labels ?? Array.Empty<string>();
         Values = command.Values ?? previous?.Values ?? Array.Empty<double>();
         if (Labels.Length is < 2 or > 8 || Values.Length != Labels.Length ||
@@ -22,7 +22,7 @@ sealed record ChartData
     }
 
     /// Numbers as they appear on a chart: grouped thousands and up to three decimals.
-    public static string Number(double value) => value.ToString("#,##0.###", CultureInfo.InvariantCulture);
+    public static string Number(double value) => value.ToString("#,##0.###", CultureInfo.CurrentCulture);
 }
 
 /// Something that can be laid out as shapes: a chart, a diagram or a canvas.
@@ -65,7 +65,8 @@ sealed record ChartArt(ChartData Data) : VisualArt
         }).ToList();
     }
 
-    public static string Percent(double fraction) => (fraction * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%";
+    /// A share with one decimal, in the person's own number format, as the Mac formats a percent.
+    public static string Percent(double fraction) => fraction.ToString("P1", CultureInfo.CurrentCulture);
 
     public VisualScene Scene()
     {
@@ -174,7 +175,7 @@ sealed record OverlayValidation(bool IsConsistent, int BandCount, double Profile
         get
         {
             string stem = $"{BandCount} bands over {RouteOverlayData.F1(ProfileDistance)} {RouteUnits.Symbol(DistanceUnit)} " +
-                $"(peak {RouteOverlayData.F0(ProfileHighPoint)} {RouteUnits.Symbol(ElevationUnit)})";
+                $"(peak {RouteOverlayData.Whole(ProfileHighPoint)} {RouteUnits.Symbol(ElevationUnit)})";
             return Warnings.Count == 0 ? $"{stem} — verified consistent."
                 : $"{stem} — {Warnings.Count} warning(s): " + string.Join(" ", Warnings);
         }
@@ -196,7 +197,7 @@ sealed record RouteOverlayData
         double? declaredTotalDistance = null, double? declaredHighPoint = null)
     {
         string trimmed = title.Trim();
-        if (trimmed.Length > 80) trimmed = trimmed[..80];
+        trimmed = Characters.Prefix(trimmed, 80);
         if (trimmed.Length == 0) throw new UserIssue("Route overlay requires a title.");
         if (!RouteUnits.IsDistance(distanceUnit)) throw new UserIssue("Distance unit must be miles or kilometers.");
         if (!RouteUnits.IsElevation(elevationUnit)) throw new UserIssue("Elevation unit must be feet or meters.");
@@ -217,8 +218,11 @@ sealed record RouteOverlayData
         Bands = bands.OrderBy(b => b.Start).ToList();
     }
 
-    internal static string F1(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);
-    internal static string F0(double value) => Math.Round(value, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture);
+    // "F1" and "F0" round the exact value as printf's %.1f and %.0f do on the Mac.
+    internal static string F1(double value) => value.ToString("F1", CultureInfo.InvariantCulture);
+    internal static string F0(double value) => value.ToString("F0", CultureInfo.InvariantCulture);
+    /// The summary's peak, which the Mac rounds half away from zero.
+    internal static string Whole(double value) => Math.Round(value, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture);
 
     /// Compares the bands with the profile they sit on: totals, units, overlaps, gaps and coverage.
     public OverlayValidation Validate()

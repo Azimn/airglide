@@ -56,13 +56,17 @@ static class RuleChecks
             window.Activate();
             await Task.Delay(250);
             nint handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
-            try { Desktop.SetFullScreen(true); Checks.Check(Desktop.Foreground() != handle, "Full screen only reaches another app's window"); }
-            catch (UserIssue e) { Checks.Check(e.Message.Length > 0, "Full screen declines Airglide's own window · " + e.Message); }
+            // Never call the public request with another app in front: it would maximize that real window.
             if (Desktop.Foreground() != handle)
             {
-                Checks.Skip("The check window could not take the foreground, so maximizing was not exercised");
+                Checks.Skip("The check window could not take the foreground, so full screen was not exercised");
                 return;
             }
+            string own = "";
+            try { Desktop.SetFullScreen(true); }
+            catch (UserIssue e) { own = e.Message; }
+            Checks.Check(own == "Bring a window to the front." && window.WindowState == WindowState.Normal,
+                "Full screen declines Airglide's own window · " + own);
             Checks.Check(Desktop.SetFullScreen(true, handle) && window.WindowState == WindowState.Maximized,
                 "Enter full screen maximizes the front window");
             Checks.Check(!Desktop.SetFullScreen(true, handle) && window.WindowState == WindowState.Maximized,

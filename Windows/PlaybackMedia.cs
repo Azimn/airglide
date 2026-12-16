@@ -8,7 +8,8 @@ sealed partial class LocalAVMediaPlayer
 }
 
 /// Plays selected media with the media player built into Windows. Sound comes out of Airglide's own audio
-/// session. Where Windows cannot play the file, a clock keeps time instead, so seeking and pausing still work.
+/// session. Where Windows cannot play the file, a clock keeps the seek and pause positions, so frame search
+/// and markings still work, but nothing plays and Failure says why.
 sealed class WindowsMediaTransport : MediaTransport
 {
     readonly Dispatcher dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
@@ -54,7 +55,7 @@ sealed class WindowsMediaTransport : MediaTransport
 
     public void Play()
     {
-        if (!Rendering) { clock.Play(); return; }
+        if (!Rendering) return;
         if (duration > 0 && restingAt >= duration) return;
         On(() => player!.Play());
         playing = true;
@@ -80,7 +81,7 @@ sealed class WindowsMediaTransport : MediaTransport
 
     /// A paused player rests exactly where it was put, so markings stay locked to their frame.
     public double PositionSeconds => !Rendering ? clock.PositionSeconds : playing ? Reported() : restingAt;
-    public bool IsPlaying => Rendering ? playing : clock.IsPlaying;
+    public bool IsPlaying => Rendering && playing;
 
     public bool IsMuted
     {

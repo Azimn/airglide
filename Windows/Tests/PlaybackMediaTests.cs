@@ -181,6 +181,11 @@ public sealed class PlaybackMediaTests
             Assert.Equal("Paused Local media player at 0:04.0. Player audible=false; unrelated audio audible=false.",
                 await tools.Perform("Pause the video", display));
             Assert.Equal("Seeked 'Match.mp4' to 1:05.0 [paused].", await tools.Perform("Seek video to 1:05 and pause", display));
+            // Times round as the Mac prints them.
+            Assert.Equal("Seeked 'Match.mp4' to 0:01.2 [paused].", await tools.Perform("Seek video to 1.25", display));
+            Assert.Equal("Seeked 'Match.mp4' to 0:00.3 [paused].", await tools.Perform("Seek video to 0.35", display));
+            Assert.Equal("Seeked 'Match.mp4' to 0:09.9 [paused].", await tools.Perform("Seek video to 9.95", display));
+            await tools.Perform("Seek video to 1:05 and pause", display);
             Assert.Contains("outside media duration", (await Assert.ThrowsAsync<UserIssue>(() => tools.Perform("Seek video to 500", display))).Message);
             Assert.Equal("Player Local media player: Match.mp4 [paused, icon=pause.fill, pos=1:05.0, muted=true, hasAudio=true, audible=false].",
                 await tools.Perform("Playback status", display));
@@ -193,6 +198,79 @@ public sealed class PlaybackMediaTests
             Assert.Equal((PlaybackTransportState.Paused, 90.0), (ended.Transport, ended.PositionSeconds));
             Assert.Equal("Stopped host playback independently of assistant state.", await tools.Perform("Stop playback", display));
             Assert.Equal(PlaybackTransportState.Stopped, (await tools.InspectPlaybackState()).Transport);
+
+            // Each opened file and each playlist starts with its sound on.
+            await tools.Perform("Mute playback", display);
+            Assert.False((await player.OpenMedia(LocalMediaVault.FileUrl(clip))).IsMuted);
+            await tools.Perform("Mute playback", display);
+            Assert.False((await player.StartPlaylist("Warmup")).IsMuted);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    sealed class UnplayableTransport : MediaTransport
+    {
+        readonly ClockMediaTransport clock = new(() => 0);
+        public Task Open(Uri url, double durationSeconds, CancellationToken token = default) => clock.Open(url, durationSeconds, token);
+        public void Play() { }
+        public void Pause() => clock.Pause();
+        public Task Seek(double seconds, CancellationToken token = default) => clock.Seek(seconds, token);
+        public double PositionSeconds => clock.PositionSeconds;
+        public bool IsPlaying => false;
+        public bool IsMuted { get => true; set { } }
+        public string? Failure => "No decoder for this file.";
+    }
+
+    [Fact]
+    public async Task AFileThatCannotPlayIsNeverReportedAsPlaying()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "AirglidePlaybackTools-" + Guid.NewGuid());
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string clip = Path.Combine(folder, "Match.mp4");
+            File.WriteAllBytes(clip, new byte[16]);
+            var vault = new LocalMediaVault(new FixedDecoder());
+            vault.Authorize(LocalMediaVault.FileUrl(clip));
+            var player = new LocalAVMediaPlayer(vault, new UnplayableTransport());
+            await player.OpenMedia(LocalMediaVault.FileUrl(clip));
+            Assert.Equal("Windows could not play 'Match.mp4': No decoder for this file.",
+                (await Assert.ThrowsAsync<UserIssue>(() => player.Resume())).Message);
+            player.RegisterPlaylist("Warmup", new[] { LocalMediaVault.FileUrl(clip) });
+            await Assert.ThrowsAsync<UserIssue>(() => player.StartPlaylist("Warmup"));
+            var state = await player.CurrentState();
+            Assert.Equal((PlaybackTransportState.Paused, 0.0, true), (state.Transport, state.PositionSeconds, state.IsMuted));
+            // Seeking still works, so frame search and markings keep their place.
+            Assert.Equal(12, (await player.Seek(12, pause: true)).PositionSeconds);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Fact]
+    public async Task NamesWithPercentSignsAreFoundAndStayInside()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "AirglidePlaybackTools-" + Guid.NewGuid());
+        Directory.CreateDirectory(Path.Combine(folder, "a%2F..%2Fb"));
+        try
+        {
+            var names = new List<string> { "Movie%201.mp4", "50%25off.mp4", "a%41.mp4", "Clip #1 100%.mp4" };
+            if (!OperatingSystem.IsWindows()) names.Add("x?y.mp4");
+            foreach (string name in names) File.WriteAllBytes(Path.Combine(folder, name), new byte[16]);
+            string planted = Path.Combine(folder, "a%2F..%2Fb", "c%2F..%2F..%2Fd.mp4");
+            File.WriteAllBytes(planted, new byte[16]);
+            var vault = new LocalMediaVault(new FixedDecoder());
+            vault.Authorize(LocalMediaVault.FileUrl(folder));
+
+            foreach (string name in names)
+            {
+                string path = Path.Combine(folder, name);
+                Assert.Equal(path, LocalMediaVault.PathOf(LocalMediaVault.FileUrl(path)));
+                Assert.Equal(name, (await vault.Inspect(LocalMediaVault.FileUrl(path))).FileName);
+            }
+            var found = (await vault.Discover()).Select(item => item.FileName).ToList();
+            Assert.Equal(names.Append("c%2F..%2F..%2Fd.mp4").Order(StringComparer.Ordinal), found.Order(StringComparer.Ordinal));
+            // A name that looks like an escaped way out of the folder is only a name inside it.
+            Assert.Equal(planted, LocalMediaVault.PathOf(vault.ResolveAuthorized(planted)));
         }
         finally { Directory.Delete(folder, true); }
     }
@@ -300,13 +378,28 @@ public sealed class PlaybackMediaTests
     }
 
     [Fact]
+    public async Task AudioIsMeasuredOffTheCallersThreadAndAppliedAfter()
+    {
+        int measured = 0;
+        var tools = new PlaybackTools();
+        tools.MeasureAudio = token => Task.Run<AudioAttributionReading?>(() =>
+        {
+            measured++;
+            return new AudioAttributionReading(new List<AudioSessionSample> { new("Spotify", 12, 0.4, false) }, false, 0.4, false);
+        }, token);
+        await tools.Perform("Check audio routing", new DesktopDisplay(1, CGRect.Zero));
+        Assert.Equal(1, measured);
+        Assert.True(tools.AudioChannels.Values.Any(channel => channel.IsAudible));
+    }
+
+    [Fact]
     public async Task SystemPlayerPressesAKeyOnlyWhenItCanVerifyTheResult()
     {
         var sessions = new List<AudioSessionSample> { new("Airglide", 10, 0.6, false), new("Spotify", 12, 0.3, false) };
         var pressed = new List<MediaKey>();
         bool responds = true;
         var player = new SystemMediaPlayer(
-            () => new AudioAttributionReading(sessions.ToList(), false, 0.5, false),
+            _ => Task.FromResult<AudioAttributionReading?>(new AudioAttributionReading(sessions.ToList(), false, 0.5, false)),
             key =>
             {
                 pressed.Add(key);

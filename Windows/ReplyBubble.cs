@@ -12,11 +12,16 @@ sealed partial class Bubble : Grid
 {
     readonly Border body = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
     readonly TextBlock label = new() { TextWrapping = TextWrapping.Wrap, FontFamily = new("Segoe UI") };
-    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
     readonly Grid dot = new() { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
         IsHitTestVisible = false, Opacity = 0 };
     readonly Ellipse dotFill = new(), dotInk = new() { Margin = new(3) };
+    // A long reply scrolls under the wheel. A slim bar in the reply's own ink shows where it is.
+    readonly Border thumb = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+        IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    readonly TranslateTransform thumbSlide = new();
+    readonly Grid page = new();
     readonly Button close;
     readonly ScaleTransform zoom = new(1, 1);
     DateTimeOffset settled = DateTimeOffset.MinValue;
@@ -39,7 +44,11 @@ sealed partial class Bubble : Grid
         RenderTransformOrigin = new(.5, 0);
         RenderTransform = zoom;
         scroll.Content = label;
-        body.Child = scroll;
+        scroll.ScrollChanged += (_, _) => PlaceThumb();
+        thumb.RenderTransform = thumbSlide;
+        page.Children.Add(scroll);
+        page.Children.Add(thumb);
+        body.Child = page;
         dot.Children.Add(dotFill);
         dot.Children.Add(dotInk);
         close = CloseButton("Dismiss reply", () => Dismiss());
@@ -123,8 +132,13 @@ sealed partial class Bubble : Grid
     {
         if (words.Length == 0) { Clear(); return; }
         var wanted = style ?? new();
-        if (Reply is Reply current && current.Text == words && current.Style != wanted) Show(current.Styled(wanted));
-        else Show(new Reply(words).Styled(wanted));
+        if (Reply is Reply current && current.Text == words)
+        {
+            // Nothing new keeps the reveal and zoom already on screen, as on the Mac.
+            if (current.Style != wanted) Show(current.Styled(wanted));
+            return;
+        }
+        Show(new Reply(words).Styled(wanted));
     }
 
     /// Shows a reply as laid out for a display of this size, in device-independent units.
@@ -149,7 +163,13 @@ sealed partial class Bubble : Grid
         label.Foreground = new SolidColorBrush(ink);
         scroll.Width = width;
         scroll.MaxHeight = limit.Height;
+        scroll.ScrollToTop();
+        thumb.Width = Math.Max(3, 3 * size);
+        thumb.CornerRadius = new(thumb.Width / 2);
+        thumb.Margin = new(0, 0, -9 * size, 0);
+        thumb.Background = new SolidColorBrush(Tint(style.Ink, 0.5));
         body.Background = new SolidColorBrush(fill);
+        body.Effect ??= CoachingShadow.Make(0.14, 12, 3);
         body.CornerRadius = new(21 * size);
         body.Padding = new(15 * size, 9 * size, 15 * size, 9 * size);
         double diameter = 16 * Math.Min(1.6, size);
@@ -158,6 +178,9 @@ sealed partial class Bubble : Grid
         dotInk.Fill = label.Foreground;
         Visibility = Visibility.Visible;
 
+        // The page keeps its last size until a layout pass, so measure it afresh with the new text.
+        page.InvalidateMeasure();
+        body.InvalidateMeasure();
         body.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         Surface = new CGSize(body.DesiredSize.Width, body.DesiredSize.Height);
         dot.Margin = new(0, Math.Max(0, (Surface.Height - diameter) / 2), 0, 0);
@@ -173,6 +196,15 @@ sealed partial class Bubble : Grid
             ZoomFrom = from > 1 ? Math.Max(1, Math.Min(from, room)) : from;
             Zoom(ZoomFrom);
         }
+    }
+
+    void PlaceThumb()
+    {
+        bool needed = scroll.ScrollableHeight > 0.5 && scroll.ExtentHeight > 0;
+        thumb.Visibility = needed ? Visibility.Visible : Visibility.Collapsed;
+        if (!needed) return;
+        thumb.Height = Math.Max(12, scroll.ViewportHeight * scroll.ViewportHeight / scroll.ExtentHeight);
+        thumbSlide.Y = (scroll.ViewportHeight - thumb.Height) * scroll.VerticalOffset / scroll.ScrollableHeight;
     }
 
     // The fill wipes in from the left while a dot leads the edge, then the dot shrinks away.
@@ -388,8 +420,15 @@ partial class Bubble
                 {
                     Checks.Check(reply.Style.Size == 4 && overlay.Bubble.Words == sample && Math.Abs(overlay.Bubble.zoom.ScaleX - 1) < 0.0001,
                         "Two enlargements reach the largest size and keep the words");
-                    Checks.Check(OnDisplay(overlay, display) && Within(overlay.Bubble.Drawn(window), window) && overlay.Bubble.Legible,
-                        "The largest reply stays on the test display with every line in reach");
+                    var b = overlay.Bubble;
+                    bool reachable = OnDisplay(overlay, display) && Within(b.Drawn(window), window) && b.Legible;
+                    Checks.Check(reachable, "The largest reply stays on the test display with every line in reach" + (reachable ? "" :
+                        $": on display {OnDisplay(overlay, display)}, drawn {b.Drawn(window)} in {window.ActualWidth}x{window.ActualHeight}, " +
+                        $"label {b.label.ActualWidth:F0}x{b.label.ActualHeight:F0}, viewport {b.scroll.ViewportWidth:F0}x{b.scroll.ViewportHeight:F0}, " +
+                        $"scrollable {b.scroll.ScrollableHeight:F0}, surface {b.Surface.Width:F0}x{b.Surface.Height:F0}"));
+                    Checks.Check(overlay.Bubble.thumb.IsVisible && overlay.Bubble.scroll.ComputedVerticalScrollBarVisibility != Visibility.Visible &&
+                        ((SolidColorBrush)overlay.Bubble.thumb.Background).Color == Tint(reply.Style.Ink, 0.5),
+                        "A reply too tall for its pill shows a slim bar in its own ink instead of a system scrollbar");
                     await OverlayWindow.Picture("reply-largest", OverlayWindow.Pixels(window));
                     OverlayWindow.Note($"reply-largest: pill {overlay.Bubble.Surface.Width:F0}x{overlay.Bubble.Surface.Height:F0} on {display.Width}x{display.Height}, scale {OverlayWindow.Scale}");
                 }
@@ -411,6 +450,21 @@ partial class Bubble
     }
 
     [Check]
+    static void ARepeatedWriteKeepsTheReplyOnScreen()
+    {
+        var bubble = new Bubble();
+        var bold = new ReplyStyle(bold: true, scale: 2);
+        bubble.Write("Ready", bold);
+        var first = bubble.Reply;
+        bubble.Write("Ready", bold);
+        Checks.Check(first != null && ReferenceEquals(first, bubble.Reply),
+            "Writing the same words in the same style again keeps the reply, its reveal and its zoom");
+        bubble.Write("Ready", new ReplyStyle(bold: true, scale: 3));
+        Checks.Check(bubble.Reply is { Text: "Ready" } restyled && !ReferenceEquals(first, restyled) && restyled.Style.Scale == 3,
+            "The same words in a new style restyle the reply that is there");
+    }
+
+    [Check]
     static async Task RestyleKeepsText()
     {
         var display = Forms.Screen.PrimaryScreen!.Bounds;
@@ -419,9 +473,17 @@ partial class Bubble
         {
             var reply = new Reply("Yes, I can hear you");
             overlay.Show(reply, display);
-            await Task.Delay(80);
+            var shown = Stopwatch.StartNew();
+            var bubble0 = overlay.Bubble;
+            var lead = bubble0.dot;
+            // After the 0.42 s reveal the dot rests beside the pill, as on the Mac, until it shrinks away at 1.65 s.
+            bool written = await Checks.Until(() => bubble0.body.Clip == null && bubble0.dotInk.Opacity < 0.01, 1500);
+            bool resting = !Animate || (written && lead.Opacity == 1 && shown.ElapsedMilliseconds < 1650);
             var top = overlay.Frame;
             await OverlayWindow.Picture("reply-plain", OverlayWindow.Pixels(Window.GetWindow(overlay.Bubble)!));
+            await Checks.Until(() => lead.Opacity == 0 || shown.ElapsedMilliseconds > 2200, 4000);
+            Checks.Check(resting && lead.Opacity == 0,
+                "The reveal dot rests beside a written reply, then is gone two seconds after the reply appeared");
             OverlayWindow.Note($"reply-plain: pill {overlay.Bubble.Surface.Width:F0}x{overlay.Bubble.Surface.Height:F0}");
             var red = reply.Styled(reply.Edit("Write that in red")!.Style!);
             overlay.Show(red, display);

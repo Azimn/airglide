@@ -201,7 +201,7 @@ public class SoundClassifierTests
     }
 
     [Fact]
-    public async Task LiveBuffersReachTheHandlerOnceAndSuppressionHolds()
+    public void LiveBuffersReachTheHandlerOnceAndSuppressionHolds() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         var events = new List<AudioTriggerEvent>();
@@ -234,14 +234,14 @@ public class SoundClassifierTests
         await monitor.Drain();
         Assert.Equal(2, events.Count);
         Assert.Equal(0, failures);
-    }
+    });
 
     [Fact]
-    public async Task ReentrantHandlersDoNotFireTwice()
+    public void ReentrantHandlersDoNotFireTwice() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         var engine = new EventTriggerEngine();
-        engine.Register(new EventTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Exit full screen"));
+        engine.Register(new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Exit full screen"));
         int fired = 0, heard = 0;
         void Handle(AudioTriggerEvent sound)
         {
@@ -259,10 +259,54 @@ public class SoundClassifierTests
         Assert.Equal(1, fired);
         Assert.True(monitor.IsMonitoring);
         monitor.Stop();
+    });
+
+    [Fact]
+    public async Task UnmeasurableConfidenceNeverCounts()
+    {
+        var gate = new AudioEventGate();
+        var nan = new AudioClassificationFrame(1.0, "finger_snapping", double.NaN);
+        Assert.Null(gate.Accept(nan, Sharp));
+        Assert.Null(gate.Accept(nan with { Timestamp = 1.1 }, Sharp));
+        var sure = new AudioClassificationFrame(double.NaN, "finger_snapping", 0.999);
+        Assert.Null(gate.Accept(sure, Sharp));
+        Assert.Null(gate.Accept(sure, Sharp));
+
+        var legacy = new SoundGate();
+        Assert.False(legacy.Accept(SoundCue.Snap, double.NaN, 1.0));
+        Assert.False(legacy.Accept(SoundCue.Snap, double.NaN, 1.1));
+        Assert.False(legacy.Accept(SoundCue.Snap, 0.999, double.NaN));
+        Assert.False(legacy.Accept(SoundCue.Snap, 0.999, double.NaN));
+
+        // Samples far beyond full scale are clipped rather than overflowing into NaN scores.
+        var loud = SoundFixture.Place(Room(2), 1.0, SoundFixture.Snap());
+        for (int i = 0; i < loud.Length; i++) loud[i] *= float.MaxValue;
+        foreach (var heard in await SoundMonitor.ClassifySamples(loud, 44100, Sharp))
+            Assert.False(double.IsNaN(heard.Confidence));
+        foreach (var heard in await SoundMonitor.ClassifySamples(loud, 16000, Sharp))
+            Assert.False(double.IsNaN(heard.Confidence));
     }
 
     [Fact]
-    public async Task BrokenAudioFailsOnceAndAllowsARetry()
+    public void CaptureKeepsFlowingWhileAHandlerRuns()
+    {
+        var monitor = new SoundMonitor();
+        bool appended = false;
+        void Handle(AudioTriggerEvent sound)
+        {
+            // The capture thread appends while the handler is still running.
+            appended = Task.Run(() => monitor.Append(16000, () => new float[320])).Wait(TimeSpan.FromSeconds(2));
+        }
+        monitor.Start(Sharp, Handle, () => { });
+        var frame = new AudioClassificationFrame(1.0, "finger_snapping", 0.999);
+        monitor.FeedClassification(frame);
+        monitor.FeedClassification(frame with { Timestamp = 1.1 });
+        monitor.Stop();
+        Assert.True(appended);
+    }
+
+    [Fact]
+    public void BrokenAudioFailsOnceAndAllowsARetry() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         int failures = 0;
@@ -287,7 +331,7 @@ public class SoundClassifierTests
         Assert.Equal("Sound classification failed on the supplied audio.", failed.Message);
         var unsupported = await Assert.ThrowsAsync<UserIssue>(() => SoundMonitor.ClassifySamples(new float[100], 4000, Sharp));
         Assert.Equal("Unsupported audio sample rate (4000.0 Hz).", unsupported.Message);
-    }
+    });
 
     [Fact]
     public async Task WaveFilesOfEveryCommonLayoutAreRead()
@@ -336,7 +380,7 @@ public class SoundClassifierTests
     }
 
     [Fact]
-    public async Task CaptureBuffersOfSixteenBitSamplesAreAccepted()
+    public void CaptureBuffersOfSixteenBitSamplesAreAccepted() => MainActor.Run(async () =>
     {
         var monitor = new SoundMonitor();
         var events = new List<AudioTriggerEvent>();
@@ -352,6 +396,27 @@ public class SoundClassifierTests
         await monitor.Drain();
         Assert.Single(events);
         monitor.Stop();
+    });
+
+    [Fact]
+    public async Task FilesAreReadOffTheCallersThread()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string folder = Path.Combine(AppPaths.Data, "sounds-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            // A pipe with no writer blocks whoever reads it, as a slow disk or network share would.
+            string pipe = Path.Combine(folder, "slow.wav");
+            using (var make = System.Diagnostics.Process.Start("mkfifo", pipe)) make.WaitForExit();
+            var started = Task.Factory.StartNew(() => SoundMonitor.ClassifyFile(pipe, Sharp), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+            bool returned = started.Wait(TimeSpan.FromSeconds(2));
+            await File.WriteAllTextAsync(pipe, "not audio");
+            Assert.True(returned);
+            var issue = await Assert.ThrowsAsync<UserIssue>(async () => await await started);
+            Assert.Equal("Could not read audio file: slow.wav", issue.Message);
+        }
+        finally { Directory.Delete(folder, true); }
     }
 
     static void Feed(SoundMonitor monitor, float[] samples)

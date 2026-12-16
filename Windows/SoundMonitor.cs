@@ -9,27 +9,29 @@ sealed partial class SoundMonitor
 {
     static readonly WaveFormat CaptureFormat = new(16000, 16, 1);
     WaveInEvent? capture;
+    Action? detachCapture;
+    int capturedBuffers;
+
+    /// How many microphone buffers have arrived since this monitor was made.
+    internal int CapturedBuffers => Volatile.Read(ref capturedBuffers);
 
     /// Windows asks no question for desktop apps: access is on, switched off in
     /// Settings → Privacy & security → Microphone, or switched off by policy.
+    /// The answer is the one the Permissions panel gives.
     static partial void ProbeMicrophone(ref AudioAccessStatus status)
     {
-        const string consent = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
-        if (Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy")
-            ?.GetValue("LetAppsAccessMicrophone") is int policy && policy == 2)
+        status = AudioAccessStatus.From(
+            LivePermissionClient.MicrophoneConsent(LivePermissionClient.HasInputDevice()), PolicyDenies());
+    }
+
+    static bool PolicyDenies()
+    {
+        try
         {
-            status = AudioAccessStatus.Restricted;
-            return;
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy");
+            return key?.GetValue("LetAppsAccessMicrophone") is int policy && policy == 2;
         }
-        bool Denies(RegistryKey root, string path) =>
-            string.Equals(root.OpenSubKey(path)?.GetValue("Value") as string, "Deny", StringComparison.OrdinalIgnoreCase);
-        if (Denies(Registry.LocalMachine, consent) || Denies(Registry.CurrentUser, consent) ||
-            Denies(Registry.CurrentUser, consent + @"\NonPackaged"))
-        {
-            status = AudioAccessStatus.Denied;
-            return;
-        }
-        status = WaveInEvent.DeviceCount == 0 ? AudioAccessStatus.NoDevice : AudioAccessStatus.Authorized;
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return false; }
     }
 
     /// Reads the first channel of any file NAudio can open: AIFF, MP3 and the other formats Windows decodes.
@@ -62,8 +64,19 @@ sealed partial class SoundMonitor
             try
             {
                 var input = new WaveInEvent { DeviceNumber = device, WaveFormat = CaptureFormat, BufferMilliseconds = 20, NumberOfBuffers = 4 };
-                input.DataAvailable += (_, heard) => Append(CaptureFormat.SampleRate, heard.Buffer, heard.BytesRecorded);
-                input.RecordingStopped += (_, stopped) => { if (stopped.Exception != null) Failed(); };
+                EventHandler<WaveInEventArgs> available = (_, heard) =>
+                {
+                    Interlocked.Increment(ref capturedBuffers);
+                    Append(CaptureFormat.SampleRate, heard.Buffer, heard.BytesRecorded);
+                };
+                EventHandler<StoppedEventArgs> stopped = (_, end) => { if (end.Exception != null) Failed(); };
+                input.DataAvailable += available;
+                input.RecordingStopped += stopped;
+                detachCapture = () =>
+                {
+                    input.DataAvailable -= available;
+                    input.RecordingStopped -= stopped;
+                };
                 capture = input;
                 input.StartRecording();
             }
@@ -80,9 +93,17 @@ sealed partial class SoundMonitor
         var input = capture;
         capture = null;
         if (input == null) return;
-        try { input.StopRecording(); }
-        catch (Exception e) when (e is NAudio.MmException or InvalidOperationException) { }
-        input.Dispose();
+        // Closing an input can wait on the driver, so it never holds the interface thread or the monitor lock.
+        // Its handlers come off first, so nothing it still delivers reaches the monitor.
+        detachCapture?.Invoke();
+        detachCapture = null;
+        Task.Run(() =>
+        {
+            try { input.StopRecording(); }
+            catch (Exception e) when (e is NAudio.MmException or InvalidOperationException) { }
+            try { input.Dispose(); }
+            catch (Exception e) when (e is NAudio.MmException or InvalidOperationException) { }
+        });
     }
 
     /// Feeds the running monitor from a recording in microphone-sized buffers,
@@ -187,7 +208,7 @@ static class SoundMonitorChecks
         {
             var engine = new EventTriggerEngine();
             var notepad = new TriggerTargetContext(AppName: "Notepad");
-            engine.Register(new EventTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Hit send") { ExpectedTarget = notepad });
+            engine.Register(new SignalTrigger(new EventCondition.Audio(new AudioCueKind.Snap()), "Hit send") { ExpectedTarget = notepad });
             var decisions = new List<TriggerDispatchDecision>();
             monitor.Start(Watched, sound =>
             {
@@ -239,6 +260,9 @@ static class SoundMonitorChecks
         Checks.Check(status != AudioAccessStatus.NotDetermined && (status == AudioAccessStatus.Authorized) == (status.IssueMessage == null) &&
             (devices > 0 || status != AudioAccessStatus.Authorized),
             $"Microphone access is read from Windows ({status.IssueMessage ?? "available"})");
+        Checks.Check(status == AudioAccessStatus.From(LivePermissionClient.MicrophoneConsent(LivePermissionClient.HasInputDevice())) ||
+            status == AudioAccessStatus.Restricted,
+            "The sound monitor and the Permissions panel give the same microphone answer");
 
         var monitor = new SoundMonitor();
         try
@@ -250,16 +274,24 @@ static class SoundMonitorChecks
             if (devices == 0)
             {
                 Checks.Check(failures == 1 && !monitor.IsMonitoring, "Without a microphone, capture reports one failure and stops");
-                Checks.Check(true, "SKIP live microphone capture: no input device on this system");
+                Checks.Skip("live microphone capture: no input device on this system");
             }
             else if (failures > 0)
             {
                 Checks.Check(failures == 1 && !monitor.IsMonitoring, "A microphone that cannot be opened reports one failure and stops");
-                Checks.Check(true, "SKIP live microphone capture: the input device could not be opened");
+                Checks.Skip("live microphone capture: the input device could not be opened");
             }
             else
             {
-                Checks.Check(monitor.IsMonitoring, "The microphone feeds the monitor for a second without a failure");
+                // Twenty-millisecond buffers arrive about fifty times a second; ten is a lenient floor.
+                bool fed = await Checks.Until(() => monitor.CapturedBuffers >= 10, 1000);
+                Checks.Check(fed && monitor.IsMonitoring && failures == 0,
+                    $"The microphone feeds the monitor for a second without a failure ({monitor.CapturedBuffers} buffers)");
+                var clock = Stopwatch.StartNew();
+                monitor.Stop();
+                int after = monitor.CapturedBuffers;
+                Checks.Check(clock.ElapsedMilliseconds < 200 && !await Checks.Until(() => monitor.CapturedBuffers > after + 2, 300),
+                    "Stopping returns at once and the closed microphone feeds nothing more");
             }
             monitor.Stop();
             monitor.Start(Watched, _ => { }, () => failures++);

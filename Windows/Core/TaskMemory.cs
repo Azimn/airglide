@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 
 namespace Airglide;
@@ -247,12 +248,12 @@ sealed class TaskMemoryStore
         {
             case TaskMemoryCommand.SetScore set:
                 foreach (string participant in set.Participants) SetScore(participant, set.Value, set.TaskID);
-                return $"Score set to {set.Value} for {string.Join(", ", set.Participants)}.";
+                return string.Create(CultureInfo.InvariantCulture, $"Score set to {set.Value} for {string.Join(", ", set.Participants)}.");
             case TaskMemoryCommand.AdjustScore adjust:
                 AdjustScore(adjust.Participant, adjust.Delta, adjust.TaskID);
-                return $"{adjust.Participant} score is now {Score(adjust.Participant, adjust.TaskID) ?? adjust.Delta}.";
+                return string.Create(CultureInfo.InvariantCulture, $"{adjust.Participant} score is now {Score(adjust.Participant, adjust.TaskID) ?? adjust.Delta}.");
             case TaskMemoryCommand.AdvanceRound advance:
-                return $"Advanced to round {AdvanceRound(advance.TaskID)}.";
+                return string.Create(CultureInfo.InvariantCulture, $"Advanced to round {AdvanceRound(advance.TaskID)}.");
             case TaskMemoryCommand.SaveDraft draft:
                 SaveDraft(draft.Text, draft.Key, draft.TaskID);
                 return $"Saved draft “{draft.Key}”.";

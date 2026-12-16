@@ -266,12 +266,25 @@ sealed partial class CoachingOverlayView : IDisposable
         follow.IsEnabled = linked && tracked != 0;
     }
 
+    // A window belongs to the anchors when its process is the app any linked anchor names, or when none names one.
+    bool BelongsToAnchors(nint window)
+    {
+        var apps = store.Annotations.Where(Linked).Select(annotation => annotation.Anchor!.AppBundleID)
+            .OfType<string>().ToList();
+        if (apps.Count == 0) return true;
+        OverlayWindow.GetWindowThreadProcessId(window, out int process);
+        string? name = null;
+        try { using var running = Process.GetProcessById(process); name = running.ProcessName; } catch (Exception) { }
+        return name != null && apps.Contains(name, StringComparer.OrdinalIgnoreCase);
+    }
+
     static bool Linked(AnchoredAnnotation annotation) => annotation.Anchor?.ControlName is { Length: > 0 };
 
     // Until the controls are read again, a linked annotation moves by as much as its window has.
     AnchoredAnnotation Drifted(AnchoredAnnotation annotation, CGSize screen)
     {
-        if (drift == CGPoint.Zero || !Linked(annotation) || annotation.Anchor is not ControlAnchor anchor) return annotation;
+        if (drift == CGPoint.Zero || !Linked(annotation) || annotation.Anchor is not ControlAnchor anchor
+            || anchor.Status == AnchorStatus.Stale) return annotation;
         double dx = drift.X / screen.Width, dy = drift.Y / screen.Height;
         return annotation with
         {
@@ -297,7 +310,7 @@ sealed partial class CoachingOverlayView : IDisposable
 
     void Track(nint window)
     {
-        if (window == 0 || !OverlayWindow.GetWindowRect(window, out var rect)) return;
+        if (window == 0 || !BelongsToAnchors(window) || !OverlayWindow.GetWindowRect(window, out var rect)) return;
         tracked = window;
         baseline = rect;
         drift = CGPoint.Zero;
@@ -349,8 +362,10 @@ sealed partial class CoachingOverlayView : IDisposable
         OverlayWindow.GetWindowThreadProcessId(window, out int process);
         string? front = null;
         try { front = Process.GetProcessById(process).ProcessName; } catch (Exception) { }
-        tracked = window;
-        baseline = after;
+        // Only a window of the app the anchors were made in moves them. After a switch to another
+        // app the anchors go stale and stay put while that app's window moves.
+        if (BelongsToAnchors(window)) { tracked = window; baseline = after; }
+        else tracked = 0;
         drift = CGPoint.Zero;
         store.ReconcileAnchors(controls, new CGRect(bounds.X, bounds.Y, bounds.Width, bounds.Height), front, accessGranted);
         Sync();
@@ -370,7 +385,8 @@ sealed partial class CoachingOverlayView : IDisposable
 
     sealed class SingleAnnotationOverlay
     {
-        const double pad = 12;
+        // The card window leaves room for the card's shadow; the arrow window for the arrow's.
+        const double pad = 12, cardPad = 24;
         readonly bool hitTesting;
         readonly Action dismiss;
         readonly Canvas cardCanvas = new(), arrowCanvas = new(), shapesCanvas = new();
@@ -440,8 +456,8 @@ sealed partial class CoachingOverlayView : IDisposable
                 cardKey = key;
                 Card = AnnotationCardView.Build(annotation, frame.Width, screen, hitTesting, dismiss, out cardSize);
                 cardCanvas.Children.Clear();
-                Canvas.SetLeft(Card, pad);
-                Canvas.SetTop(Card, pad);
+                Canvas.SetLeft(Card, cardPad);
+                Canvas.SetTop(Card, cardPad);
                 cardCanvas.Children.Add(Card);
                 if (fresh) AnnotationCardView.Appear(Card);
             }
@@ -450,7 +466,7 @@ sealed partial class CoachingOverlayView : IDisposable
             double top = Math.Clamp(frame.MidY - cardSize.Height / 2, 0, Math.Max(0, screen.Height - cardSize.Height));
             var card = new CGRect(left, top, cardSize.Width, cardSize.Height);
             CardFrame = card;
-            Show(ref cardWindow, cardCanvas, card.InsetBy(-pad, -pad).OffsetBy(origin.X, origin.Y), !hitTesting);
+            Show(ref cardWindow, cardCanvas, card.InsetBy(-cardPad, -cardPad).OffsetBy(origin.X, origin.Y), !hitTesting);
 
             if (annotation.Anchor is not ControlAnchor anchor)
             {
@@ -578,6 +594,8 @@ sealed partial class CoachingOverlayView : IDisposable
         {
             canvas.Children.Clear();
             canvas.IsHitTestVisible = false;
+            // One shadow for the whole arrow, as on the Mac, so a light arrow stays visible over a light window.
+            canvas.Effect = CoachingShadow.Make(0.32, 6, 1);
             foreach (var part in Parts(start, control, tip, Bubble.Tint(rgb, opacity), width, dashed, reveal)) canvas.Children.Add(part);
         }
 
@@ -605,18 +623,7 @@ sealed partial class CoachingOverlayView : IDisposable
                     Trim(head, TimeSpan.FromMilliseconds(240), TimeSpan.FromMilliseconds(60));
                 }
             }
-            // A soft dark edge keeps a light arrow visible over a light window.
-            var (shaftEdge, headEdge) = Geometries(start, control, tip);
-            var edges = new[] { Stroke(shaftEdge, Color.FromArgb(82, 0, 0, 0), width + 2.5), Stroke(headEdge, Color.FromArgb(82, 0, 0, 0), width + 2.5) };
-            foreach (var edge in edges)
-            {
-                edge.RenderTransform = new TranslateTransform(0, 1);
-                if (dashed) { edge.StrokeDashArray = new DoubleCollection { 6 / edge.StrokeThickness, 5 / edge.StrokeThickness }; edge.StrokeDashCap = PenLineCap.Round; }
-                if (reveal && Animate)
-                    edge.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)) { BeginTime = TimeSpan.FromMilliseconds(120) });
-            }
-            if (reveal && Animate) foreach (var edge in edges) edge.Opacity = 0;
-            return new UIElement[] { edges[0], edges[1], shaft, head };
+            return new UIElement[] { shaft, head };
         }
     }
 
@@ -688,6 +695,7 @@ sealed partial class CoachingOverlayView : IDisposable
                 }
                 if (data == null) continue;
                 var stroke = Stroke(data, color, shape.LineWidth);
+                if (shape.Shape is AnnotationShape.Geometry.Circle) stroke.Effect = CoachingShadow.Make(0.35, 4, 0);
                 if (reveal && Animate) Trim(stroke, TimeSpan.Zero, draw);
                 drawn.Add((stroke, data.Bounds));
             }
@@ -822,7 +830,7 @@ sealed partial class CoachingOverlayView : IDisposable
             }
 
             var card = new Border { Child = stack, Background = fill, CornerRadius = new(14 * scale),
-                Padding = new(14 * scale, 11 * scale, 14 * scale, 11 * scale) };
+                Padding = new(14 * scale, 11 * scale, 14 * scale, 11 * scale), Effect = CoachingShadow.Make(0.18, 16, 3) };
             Speak(card, annotation.Language);
             FrameworkElement surface = card;
             if (hitTesting)
@@ -1167,3 +1175,15 @@ partial class CoachingOverlayView
     });
 }
 #endif
+
+static class CoachingShadow
+{
+    /// A black drop shadow straight down. WPF blur is about twice the SwiftUI radius.
+    public static System.Windows.Media.Effects.DropShadowEffect Make(double opacity, double blur, double depth)
+    {
+        var shadow = new System.Windows.Media.Effects.DropShadowEffect
+            { Color = Colors.Black, Opacity = opacity, BlurRadius = blur, ShadowDepth = depth, Direction = 270 };
+        shadow.Freeze();
+        return shadow;
+    }
+}

@@ -173,7 +173,8 @@ sealed class LocalMediaVault
         string expanded = path;
         if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
             expanded = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[1..].TrimStart('/', '\\'));
-        return new UriBuilder { Scheme = Uri.UriSchemeFile, Host = "", Path = Path.GetFullPath(expanded) }.Uri;
+        // A literal percent sign in a file name stays one, as URL(fileURLWithPath:) keeps it on the Mac.
+        return new UriBuilder { Scheme = Uri.UriSchemeFile, Host = "", Path = Path.GetFullPath(expanded).Replace("%", "%25") }.Uri;
     }
 
     /// The file path an address stands for.
@@ -234,7 +235,11 @@ sealed class LocalMediaVault
             throw new UserIssue($"Local media file not found: {name}");
         if (!IsReadable(canonical))
             throw new UserIssue($"Access denied reading {name}. Check Windows file permissions.");
-        return FileUrl(canonical);
+        // The address handed on must name the very path that was checked.
+        var resolved = FileUrl(canonical);
+        if (!PathComparer.Equals(Canonicalize(PathOf(resolved)), canonical))
+            throw new UserIssue($"Access denied: '{name}' is outside explicitly selected local media.");
+        return resolved;
     }
 
     public async Task<IReadOnlyList<LocalMediaItem>> Discover(string? matching = null, Uri? explicitRoot = null, CancellationToken token = default)
@@ -544,6 +549,8 @@ interface MediaTransport
     double PositionSeconds { get; }
     bool IsPlaying { get; }
     bool IsMuted { get; set; }
+    /// Why the open file cannot be played, or null when it can. A clock that only keeps time has no such reason.
+    string? Failure => null;
 }
 
 /// Keeps time for a file without rendering it. Position advances while playing and stops at the end.
@@ -649,6 +656,7 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
         if (!playlists.TryGetValue(key, out var tracks) || tracks.Count == 0)
             throw new UserIssue($"Playlist '{name}' was not found in selected local media or connected player.");
         await OpenMedia(tracks[0], token);
+        Playable();
         transport.Play();
         state = state with { PlaylistName = name, Transport = PlaybackTransportState.Playing };
         return await Observed();
@@ -659,6 +667,8 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
         token.ThrowIfCancellationRequested();
         var item = await vault.Inspect(url, token);
         if (opened) transport.Pause();
+        // Every file starts with its sound on, as a fresh player does on the Mac.
+        transport.IsMuted = false;
         await transport.Open(item.Url, item.DurationSeconds, token);
         opened = true;
         currentURL = item.Url;
@@ -682,6 +692,7 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
     {
         token.ThrowIfCancellationRequested();
         if (!opened) throw new UserIssue("No active media player session to resume.");
+        Playable();
         transport.Play();
         state = state with { Transport = PlaybackTransportState.Playing };
         return Observed();
@@ -726,6 +737,12 @@ sealed partial class LocalAVMediaPlayer : MediaPlayerBridge
         return await Observed();
     }
 
+    // A file that cannot be played is never reported as playing.
+    void Playable()
+    {
+        if (transport.Failure is string failure) throw new UserIssue($"Windows could not play '{state.TrackTitle}': {failure}");
+    }
+
     Task<PlaybackTrackState> Observed()
     {
         state = state with { ObservedAt = DateTimeOffset.Now };
@@ -739,7 +756,7 @@ enum MediaKey { PlayPause, Stop, NextTrack, PreviousTrack }
 /// It cannot read a track's position, so it never claims that playback is advancing.
 sealed partial class SystemMediaPlayer : MediaPlayerBridge
 {
-    readonly Func<AudioAttributionReading?> meters;
+    readonly Func<CancellationToken, Task<AudioAttributionReading?>> meters;
     readonly Action<MediaKey> press;
     readonly int ownProcessId;
     readonly Func<int, string?>? title;
@@ -753,7 +770,7 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
     public Func<int, CancellationToken, Task> Sleep { get; set; } = (milliseconds, token) => Task.Delay(milliseconds, token);
 
     public SystemMediaPlayer(
-        Func<AudioAttributionReading?> meters,
+        Func<CancellationToken, Task<AudioAttributionReading?>> meters,
         Action<MediaKey> press,
         int ownProcessId,
         Func<int, string?>? title = null,
@@ -767,7 +784,7 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
     public Task<PlaybackTrackState> CurrentState(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        return Task.FromResult(Observe());
+        return Observe(token);
     }
 
     public Task<PlaybackTrackState> StartPlaylist(string name, CancellationToken token = default) =>
@@ -779,30 +796,30 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
     public async Task<PlaybackTrackState> Pause(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var before = Observe();
+        var before = await Observe(token);
         if (before.Transport != PlaybackTransportState.Playing) throw new UserIssue("No audible player to pause.");
         press(MediaKey.PlayPause);
         if (!await Settles(false, token))
             throw new UserIssue($"{before.PlayerName} kept playing and did not respond to the media key. Pause it in the player.");
         resting = PlaybackTransportState.Paused;
-        return Observe();
+        return await Observe(token);
     }
 
     public async Task<PlaybackTrackState> Resume(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var before = Observe();
+        var before = await Observe(token);
         if (before.Transport == PlaybackTransportState.Playing) return before;
         press(MediaKey.PlayPause);
         if (!await Settles(true, token))
             throw new UserIssue("Nothing started playing, so no player responded to the media key.");
-        return Observe();
+        return await Observe(token);
     }
 
     public async Task<PlaybackTrackState> Stop(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var before = Observe();
+        var before = await Observe(token);
         if (before.Transport == PlaybackTransportState.Playing)
         {
             press(MediaKey.Stop);
@@ -810,17 +827,17 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
                 throw new UserIssue($"{before.PlayerName} kept playing and did not respond to the media key. Stop it in the player.");
         }
         resting = PlaybackTransportState.Stopped;
-        return Observe();
+        return await Observe(token);
     }
 
-    public Task<PlaybackTrackState> SetMuted(bool muted, CancellationToken token = default)
+    public async Task<PlaybackTrackState> SetMuted(bool muted, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        Observe();
+        await Observe(token);
         if (mute == null || last is not { } target) throw new UserIssue("No active media player session to mute or unmute.");
         mute(target.ProcessId, muted);
         last = target with { IsMuted = muted };
-        return Task.FromResult(Observe());
+        return await Observe(token);
     }
 
     public Task<PlaybackTrackState> Seek(double to, bool pause, CancellationToken token = default) =>
@@ -831,9 +848,9 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
         .Where(sample => sample.ProcessId != ownProcessId && !sample.IsSystemSounds && sample.Peak > AudioAttribution.AudibleThreshold)
         .OrderByDescending(sample => sample.Peak).Cast<AudioSessionSample?>().FirstOrDefault();
 
-    PlaybackTrackState Observe()
+    async Task<PlaybackTrackState> Observe(CancellationToken token)
     {
-        var reading = meters() ?? throw new UserIssue("No audio output is available to observe playback.");
+        var reading = await meters(token) ?? throw new UserIssue("No audio output is available to observe playback.");
         var sounding = Sounding(reading);
         if (sounding is { } current) last = current;
         else if (last is { } known)
@@ -862,7 +879,7 @@ sealed partial class SystemMediaPlayer : MediaPlayerBridge
         int? followed = last?.ProcessId;
         for (int waited = 0; ; waited += Math.Max(1, PollMilliseconds))
         {
-            var reading = meters();
+            var reading = await meters(token);
             bool audible = reading != null && reading.Sessions.Any(sample =>
                 sample.ProcessId != ownProcessId && !sample.IsSystemSounds && sample.Peak > AudioAttribution.AudibleThreshold &&
                 (sounding || followed == null || sample.ProcessId == followed));

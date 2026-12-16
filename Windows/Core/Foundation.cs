@@ -6,6 +6,16 @@ namespace Airglide;
 // Shared building blocks for the platform-neutral half of Airglide. Everything in
 // Core compiles into the Windows app and into the tests that run on any system.
 
+/// Text cut the way Swift's prefix cuts a String: by characters as a person sees them, never inside an emoji.
+static class Characters
+{
+    public static string Prefix(string text, int count)
+    {
+        var info = new StringInfo(text);
+        return info.LengthInTextElements <= count ? text : info.SubstringByTextElements(0, count);
+    }
+}
+
 /// A failure whose message is written for the person using Airglide.
 sealed class UserIssue : Exception
 {

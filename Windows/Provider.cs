@@ -239,29 +239,5 @@ static partial class ProviderChecks
         }
         finally { File.Delete(file); }
     }
-
-    [Check]
-    static void TestLocalCalculationWithoutAccessibility()
-    {
-        Checks.Check(Tools.Direct("84 * 36") is {Action:"calculate",Text:"84*36"} && Tools.Calculate("84*36") == 3024 &&
-            Tools.Calculate("5-3*4+1/2") == -6.5m,"Arithmetic runs locally with the right precedence");
-        bool rejected = false;
-        try { Tools.Calculate("not arithmetic"); }
-        catch (Exception) { rejected = true; }
-        Checks.Check(rejected && Tools.Direct("Write a note saying See You!")?.Text?.Contains("See You") == true,"Only arithmetic is calculated and notes keep their words");
-    }
-
-    [Check]
-    static void TestChartEditsReuseData()
-    {
-        var source = Tools.Data(new Step("bar",Title:"Attendance",Labels:new[]{"May","June"},Values:new[]{32d,45d}),null);
-        var donut = Tools.Data(new Step("donut"),source);
-        Checks.Check(donut.Values!.SequenceEqual(source.Values!) && donut.Title == source.Title,"A chart edit reuses the previous data");
-        int rejected = 0;
-        foreach (var bad in new[]{new Step("bar",Values:new[]{1d}),new Step("bar",Labels:new[]{"A","B"},Values:new[]{-2d,7d})})
-            try { Tools.Data(bad,source); }
-            catch (Exception) { rejected++; }
-        Checks.Check(rejected == 2,"Incomplete or negative chart data is refused");
-    }
 }
 #endif

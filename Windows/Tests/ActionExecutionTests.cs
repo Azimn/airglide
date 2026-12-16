@@ -137,6 +137,8 @@ public class ActionExecutionTests
         Assert.Equal(W, DesktopKeyCode.Code("W"));
         Assert.Equal(Q, DesktopKeyCode.Code(" q "));
         Assert.Null(DesktopKeyCode.Code("command"));
+        Assert.Equal(DesktopKeyCode.Code("backspace"), DesktopKeyCode.Code("delete"));
+        Assert.NotEqual(DesktopKeyCode.Code("forwarddelete"), DesktopKeyCode.Code("delete"));
 
         new DesktopInput.Move(new(0.5, 0.5), 4).Validated();
         new DesktopInput.Click(new(0.25, 0.75), PointerButton.Right, 2, KeyModifiers.Ctrl).Validated();
@@ -406,7 +408,7 @@ public class ActionExecutionTests
     }
 
     [Fact]
-    public async Task TestSD21ManualDirectionsToDelegatedPlayAndWindowClose()
+    public async Task TestManualDirectionsToDelegatedPlayAndWindowClose()
     {
         // A four by four sliding-tile board drawn into the same small gray frames the display sampler makes.
         int[][] board =
@@ -546,7 +548,7 @@ public class ActionExecutionTests
     }
 
     [Fact]
-    public async Task TestSD38TargetTrackingComparativeSpeedAndRateVsTotal()
+    public async Task TestTargetTrackingComparativeSpeedAndRateVsTotal()
     {
         // Clicking the lit cell clears it and lights the next one.
         var targets = new CGPoint[] { new(0.2, 0.2), new(0.7, 0.2), new(0.2, 0.7), new(0.7, 0.7), new(0.5, 0.5) };
@@ -606,7 +608,7 @@ public class ActionExecutionTests
     }
 
     [Fact]
-    public async Task TestSD43InterruptionTakeoverStalledDestinationAndQuit()
+    public async Task TestInterruptionTakeoverStalledDestinationAndQuit()
     {
         var driver = new MockDesktopDriver();
         var probe = new MockHumanInputProbe();

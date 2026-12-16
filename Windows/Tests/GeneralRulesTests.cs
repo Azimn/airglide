@@ -57,7 +57,7 @@ public class GeneralRulesTests
     }
 
     [Fact]
-    public void TestSD16EditablePreferencesSaveReadbackFreshSessionConflictAndRemoval()
+    public void TestEditablePreferencesSaveReadbackFreshSessionConflictAndRemoval()
     {
         var defaults = MakeIsolatedDefaults();
 
@@ -114,7 +114,7 @@ public class GeneralRulesTests
     }
 
     [Fact]
-    public void TestSD17MemorySurfaceScoresAcrossRoundsDraftPauseResetAndFreshLaunch()
+    public void TestMemorySurfaceScoresAcrossRoundsDraftPauseResetAndFreshLaunch()
     {
         var defaults = MakeIsolatedDefaults();
 
@@ -163,7 +163,7 @@ public class GeneralRulesTests
     }
 
     [Fact]
-    public void TestSD54ConditionalSpeechMarkerDuringUnrelatedTaskRepositionAndStop()
+    public void TestConditionalSpeechMarkerDuringUnrelatedTaskRepositionAndStop()
     {
         var defaults = MakeIsolatedDefaults();
 
@@ -395,6 +395,16 @@ public class RuleStorageTests
         var defaults = new UserDefaults();
         defaults.Set(Encoding.UTF8.GetBytes("""[{"trigger":{"gesture":{}},"task":"x"}]"""), Rule.StorageKey);
         Assert.Empty(Rule.Load(defaults));
+        string good = Json.Encode(new Rule(new RuleTrigger.Phrase("a"), "x"));
+        Assert.Single(JsonSerializer.Deserialize<List<Rule>>("[" + good + "]", Json.Options)!);
+        string repeated = good.Insert(good.IndexOf("\"task\"", StringComparison.Ordinal), "\"task\":\"y\",");
+        foreach (string damaged in new[] { "[null]", "[" + repeated + "]", "[" + good + ",null]" })
+        {
+            defaults.Set(Encoding.UTF8.GetBytes(damaged), Rule.StorageKey);
+            Assert.Empty(Rule.Load(defaults));
+            Assert.Empty(new RuleStore(defaults).Rules);
+            defaults.Set(Encoding.UTF8.GetBytes("""[{"trigger":{"gesture":{}},"task":"x"}]"""), Rule.StorageKey);
+        }
         defaults.Set("Exit full screen", SoundCue.Snap.LegacyKey);
         Assert.Empty(Rule.Load(defaults));
     }
@@ -420,5 +430,42 @@ public class RuleStorageTests
         Assert.Null(RuleCommand.From("Open Notepad"));
         Assert.Equal(NativeRuleAction.Exit, NativeRuleAction.From("Leave full-screen!"));
         Assert.Null(NativeRuleAction.From("Toggle full screen"));
+    }
+
+    [Fact]
+    public void NegativeNumbersInRepliesUseAPlainMinusInEveryLanguage()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("sv-SE");
+        try
+        {
+            var store = new TaskMemoryStore();
+            Assert.Equal("Score set to -3 for Ana.", store.Apply(new TaskMemoryCommand.SetScore(new[] { "Ana" }, -3, "game")));
+            Assert.Equal("Ana score is now -5.", store.Apply(new TaskMemoryCommand.AdjustScore("Ana", -2, "game")));
+            Assert.Equal("Scroll -240 (wheel delta, 120 per notch)", new Step("scroll", X: .5, Y: .5, Pixels: -240).Label);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+    }
+
+    [Fact]
+    public void SoundRulesAreHeardInTurkishAndAzerbaijaniToo()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string culture in new[] { "tr-TR", "az-Latn-AZ" })
+            {
+                System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(culture);
+                Assert.NotNull(RuleCommand.From("If I snap, exit full screen"));
+                Assert.NotNull(RuleCommand.From("When I snap, exit full screen"));
+                Assert.NotNull(RuleCommand.From("If I say lunch, write a note saying LUNCH"));
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+        // A stored Regex keeps the culture it was made in, so each must ignore culture.
+        foreach (var type in new[] { typeof(RuleConflictDetector), typeof(RuleResolver), typeof(RuleStore), typeof(RuleCommand) })
+            foreach (var field in type.GetFields(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+                .Where(field => field.FieldType == typeof(Regex)))
+                Assert.True(((Regex)field.GetValue(null)!).Options.HasFlag(RegexOptions.CultureInvariant), field.Name);
     }
 }

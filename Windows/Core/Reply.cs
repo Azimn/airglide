@@ -101,9 +101,6 @@ record ReplyStyle
             Placement = patch.Placement ?? Placement,
             Underline = patch.Underline ?? Underline
         };
-        // Near-black ink asked for on a dark bubble is kept as the white it will be shown in.
-        if (Rgb(patch.Color) is uint ink && (ink >> 16) + ((ink >> 8) & 255) + (ink & 255) < 120 && updated.Ink == 0xffffff)
-            updated = updated with { Color = "#FFFFFF" };
         return updated;
     }
 

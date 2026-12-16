@@ -47,6 +47,9 @@ sealed partial class NativeControl
         this.policy = policy;
     }
 
+    // Of two views of one control, keep the one that can act, then the one that knows its list.
+    int Rank => (Surface.IsLiveOuter ? 4 : 0) + (PreferredAction.IsNativeScoped ? 2 : 0) + (ContainerRole != null ? 1 : 0);
+
     /// The window this control was found in.
     public nint Window => window;
 
@@ -239,7 +242,7 @@ sealed partial class NativeControl
                 nint hit = GetAncestor(WindowFromPoint(point), 2);
                 if (hit != root && !OwnedPopups(window, pid).Contains(hit))
                     return new StaleTargetReason.Occluded(ProcessName(Pid(hit)) ?? "another window");
-                return HitMatches(point, runtime) ? null : new StaleTargetReason.ControlChanged();
+                return HitMatches(point, runtime, Role, Name, now.Bounds) ? null : new StaleTargetReason.ControlChanged();
             }, token, ReadMilliseconds);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return new StaleTargetReason.Cancelled(); }
@@ -406,9 +409,10 @@ sealed partial class NativeControl
             {
                 // A popup can be reached from its own window and from the control that opened it.
                 // Keep one entry, the one that knows its list.
-                int known = results.FindIndex(item => item.runtime == match.runtime);
+                int known = results.FindIndex(item => item.runtime == match.runtime
+                    || (item.Role == match.Role && item.Name == match.Name && item.bounds == match.bounds));
                 if (known < 0) results.Add(match);
-                else if (results[known].ContainerRole == null && match.ContainerRole != null) results[known] = match;
+                else if (match.Rank > results[known].Rank) results[known] = match;
                 if (label != null && results.Count(item => item.Surface.IsLiveOuter) > 1) return Current(true);
             }
 
@@ -587,7 +591,7 @@ sealed partial class NativeControl
         ControlSurface surface = nestedRegionID != null ? new ControlSurface.NestedCopy(nestedRegionID) : new ControlSurface.LiveOuter();
         // The items of an open drop-down belong to the window but are drawn in its popup.
         nint hit = GetAncestor(WindowFromPoint(point), 2);
-        if (hit != root && !(popups.Contains(hit) && HitMatches(point, info.Runtime)))
+        if (hit != root && !(popups.Contains(hit) && HitMatches(point, info.Runtime, role, info.Name, info.Bounds)))
         {
             if (!keepCovered || hit == 0) return null;
             surface = new ControlSurface.Occluded(ProcessName(Pid(hit)) ?? "another window", hit);
@@ -598,7 +602,9 @@ sealed partial class NativeControl
     }
 
     // Text inside a button may be returned as a separate descendant, so walk up from the hit.
-    static bool HitMatches(Drawing.Point point, string runtime)
+    // A popup can show an item through a second element, which is the same control when its
+    // role, name and place are the same.
+    static bool HitMatches(Drawing.Point point, string runtime, string role, string name, Rect bounds)
     {
         Element? hit;
         try { hit = Element.FromPoint(new Point(point.X, point.Y)); }
@@ -608,6 +614,9 @@ sealed partial class NativeControl
             try
             {
                 if (string.Join(".", hit.GetRuntimeId()) == runtime) return true;
+                var info = hit.Current;
+                if (info.ControlType.ProgrammaticName.EndsWith("." + role, StringComparison.Ordinal) && !info.IsPassword
+                    && info.BoundingRectangle == bounds && info.Name?.Trim() == name) return true;
                 hit = TreeWalker.RawViewWalker.GetParent(hit);
             }
             catch (Exception e) when (IsProviderFailure(e)) { return false; }
@@ -973,7 +982,7 @@ static class NativeControlChecks
             await Task.Delay(300);
             var first = await NativeControl.Scan(pid, display, "the first one", handle, open);
             var third = await NativeControl.Scan(pid, display, "third option", handle, open);
-            bool resolved = first.Count == 1 && first[0] is { Name: "Red", Role: "ListItem", OrderIndex: 0, ContainerRole: "Popup" }
+            bool resolved = first.Count == 1 && first[0] is { Name: "Red", Role: "ListItem", OrderIndex: 0, ContainerRole: "ComboBox" or "Popup" }
                 && third.Count == 1 && third[0].Name == "Blue";
             string seen = resolved ? "" : $" · open {colors.IsDropDownOpen}, popups {NativeControl.Trace(handle, pid)}, controls " +
                 string.Join("; ", (await NativeControl.CaptureSnapshot(display, pid, handle, open)).Controls.Select(control =>
@@ -989,7 +998,7 @@ static class NativeControlChecks
             await first[0].Press(pid);
             bool chosen = await Eventually(() => colors.SelectedIndex == 0);
             Checks.Check(chosen, "An item of the drop-down is chosen through its pattern" + (chosen ? "" :
-                $" · action {first[0].PreferredAction}, selected {colors.SelectedIndex}, open {colors.IsDropDownOpen}, class {first[0].Subrole}, id {first[0].Identifier}"));
+                $" · action {first[0].PreferredAction} in {first[0].ContainerRole}, selected {colors.SelectedIndex}, open {colors.IsDropDownOpen}"));
         }
         finally { window.Close(); }
     }

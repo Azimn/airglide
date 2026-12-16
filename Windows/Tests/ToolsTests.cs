@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 
 namespace Airglide;
@@ -20,21 +21,19 @@ public class ToolsTests
         var note = Tools.Direct("Please write a note saying Launch at noon.")!;
         Assert.Equal(("document", "Notes", "Launch at noon."), (note.Action, note.Title, note.Text));
         Assert.Equal("Bring lunch", Tools.Direct("write a note that says Bring lunch")!.Text);
-        foreach (string words in new[] { "Show my files.", "show the files", "Show in Explorer!", "show my files in File Explorer", "open file explorer" })
+        foreach (string words in new[] { "Show my files.", "show the files", "Show in Explorer!", "show my files in File Explorer" })
             Assert.Equal("reveal", Tools.Direct(words)?.Action);
         foreach (string words in new[] { "Make it a donut chart.", "change it to a donut chart", "make it a pie chart" })
             Assert.Equal(new Step("donut"), Tools.Direct(words));
         foreach (string words in new[] { "make it a bar chart", "Change it to a bar chart?" })
             Assert.Equal(new Step("bar"), Tools.Direct(words));
         Assert.Equal("45*9", Tools.Direct("calculate 45 * 9")?.Text);
-        Assert.Equal("84*36", Tools.Direct("Calculate 84 × 36.")?.Text);
+        Assert.Equal("84*36", Tools.Direct("Calculate 84 * 36.")?.Text);
         Assert.Equal("7+8", Tools.Direct("7 + 8")?.Text);
-        Assert.Equal("calculate", Tools.Direct("what is 6 times 7")?.Action);
-        Assert.Equal("summary", Tools.Direct("write a summary in Notepad")?.Action);
-        var chart = Tools.Direct("Make a bar chart with May 32, June 45")!;
-        Assert.Equal(new[] { "May", "June" }, chart.Labels);
-        Assert.Equal(new[] { 32d, 45d }, chart.Values);
-        foreach (string words in new[] { "open Notes", "can you hear me?", "stop", "calculate 4.5*2", "make it bigger", "1+2=3" })
+        // Anything the Mac's direct grammar does not know goes to the model.
+        foreach (string words in new[] { "open Notes", "can you hear me?", "stop", "calculate 4.5*2", "make it bigger", "1+2=3",
+            "write a note about the launch plan", "create a note: buy milk", "what is 6 times 7", "Calculate 84 × 36",
+            "write a summary in Notepad", "Make a bar chart with May 32, June 45", "make a bar chart", "open file explorer" })
             Assert.Null(Tools.Direct(words));
     }
 
@@ -61,15 +60,47 @@ public class ToolsTests
         Assert.Equal("10/4 = 2.5", Calculator.Evaluate("10/4"));
         Assert.Equal("9/3*2 = 6", Calculator.Evaluate("9/3*2"));
         Assert.Equal("2-10 = -8", Calculator.Evaluate("2-10"));
-        Assert.Equal(34, Tools.Calculate("4+5*6"));
+        Assert.Equal("34", Tools.Calculate("4+5*6"));
         Assert.Equal("Cannot divide by zero.", Assert.Throws<UserIssue>(() => Calculator.Evaluate("5/0")).Message);
         foreach (string bad in new[] { "1+2=3", "4.5*2", "12", "2+", "1+" + new string('9', 32), "" })
             Assert.Equal("Use whole numbers and +, −, × or ÷.", Assert.Throws<UserIssue>(() => Calculator.Evaluate(bad)).Message);
-        Assert.Throws<UserIssue>(() => Calculator.Evaluate("99999999999999*99999999999999*999"));
+        // Foundation's Decimal keeps 38 digits, so long numbers work as on the Mac.
+        Assert.Equal("999999999999999*999999999999999 = 999999999999998000000000000001",
+            Calculator.Evaluate("999999999999999*999999999999999"));
+        Assert.Equal("12345678901234567890123456789+1 = 12345678901234567890123456790",
+            Calculator.Evaluate("12345678901234567890123456789+1"));
+        Assert.Equal("1/3*3 = 0.99999999999999999999999999999999999999", Calculator.Evaluate("1/3*3"));
+        Assert.Equal("2/3 = 0.66666666666666666666666666666666666667", Calculator.Evaluate("2/3"));
+        Assert.Equal("1-2/3 = 0.33333333333333333333333333333333333333", Calculator.Evaluate("1-2/3"));
+        Assert.Equal("9999999999*9999999999*9999999999 = 999999999700000000029999999999",
+            Calculator.Evaluate("9999999999*9999999999*9999999999"));
+    }
+
+    // Chart numbers follow the person's own format, so these tests read them in US English.
+    static void InEnglish(Action test)
+    {
+        var saved = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+        try { test(); }
+        finally { CultureInfo.CurrentCulture = saved; }
     }
 
     [Fact]
-    public void ChartDataKeepsItsLimitsAndFillsInFromThePreviousChart()
+    public void ChartNumbersFollowThePersonsFormatAndTextsKeepWholeCharacters() => InEnglish(() =>
+    {
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+        Assert.Equal("1.234,5", ChartData.Number(1234.5));
+        Assert.Equal("80,0 %", ChartArt.Percent(0.8));
+        string title = new string('a', 69) + "😀😀";
+        Assert.Equal(new string('a', 69) + "😀", new ChartData(new Step("bar", Title: title, Labels: new[] { "A", "B" }, Values: new[] { 1d, 2d }), null).Title);
+        Assert.Equal(new string('b', 79) + "👍🏽", Characters.Prefix(new string('b', 79) + "👍🏽x", 80));
+        // Printf rounds the exact value: 2.25 to 2.2, and 2.5 to 2 with no decimals.
+        Assert.Equal(("2.2", "2"), (RouteOverlayData.F1(2.25), RouteOverlayData.F0(2.5)));
+        Assert.Equal("3", RouteOverlayData.Whole(2.5));
+    });
+
+    [Fact]
+    public void ChartDataKeepsItsLimitsAndFillsInFromThePreviousChart() => InEnglish(() =>
     {
         var first = new ChartData(Bars(), null);
         var pie = new ChartData(new Step("donut"), first);
@@ -93,10 +124,10 @@ public class ToolsTests
         Assert.Equal(new[] { 40d, 90d }, Tools.Data(new Step("donut"), Bars()).Values);
         Assert.Equal("1,234.5", ChartData.Number(1234.5));
         Assert.Equal("80.0%", ChartArt.Percent(0.8));
-    }
+    });
 
     [Fact]
-    public void ChartLayoutScalesBarsAndSplitsTheRing()
+    public void ChartLayoutScalesBarsAndSplitsTheRing() => InEnglish(() =>
     {
         var art = new ChartArt(new ChartData(new Step("bar", Labels: new[] { "A", "B", "C" }, Values: new[] { 10d, 40d, 0d }), null));
         var bars = art.Bars();
@@ -120,7 +151,7 @@ public class ToolsTests
         Assert.Contains(scene.Items.OfType<SceneText>(), t => t.Text == "80.0%");
         Assert.Contains(scene.Items.OfType<SceneText>(), t => t.Text == "100");
         Assert.All(scene.Items.OfType<SceneText>(), t => Assert.True(t.Box.MinX >= 0 && t.Box.MaxX <= 1040 && t.Box.MinY >= 0 && t.Box.MaxY <= 620));
-    }
+    });
 
     [Fact]
     public void RevisingAChartReplacesItAndTheDraftFollowsTheLastFile()

@@ -144,7 +144,7 @@ static class HumanInput
         return CallNextHookEx(0, code, message, data);
     }
 
-    static bool Own(nint extra) => extra == EscapeKeyMonitor.OwnInputTag;
+    static bool Own(nint extra) => EscapeKeyMonitor.IsOwn(extra);
 
     static bool Ours(nint window)
     {

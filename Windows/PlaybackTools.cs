@@ -5,7 +5,8 @@ namespace Airglide;
 
 sealed partial class PlaybackTools
 {
-    partial void ObserveAudio() => RefreshAudioAttribution();
+    static partial void Platform(ref Func<CancellationToken, Task<AudioAttributionReading?>>? measure) =>
+        measure = token => Task.Run(() => AudioSessionMeters.Read(), token);
 
     /// Measures who is making sound right now and updates the audio channels. False when there is no audio output.
     public bool RefreshAudioAttribution()
@@ -111,7 +112,7 @@ sealed partial class SystemMediaPlayer
     /// A player for whatever app is playing on this computer. Run its commands on the input lane, because
     /// it presses the system media keys.
     public static SystemMediaPlayer Connect() => new(
-        () => AudioSessionMeters.Read(),
+        token => Task.Run(() => AudioSessionMeters.Read(), token),
         key =>
         {
             byte code = key switch { MediaKey.Stop => 0xB2, MediaKey.NextTrack => 0xB0, MediaKey.PreviousTrack => 0xB1, _ => 0xB3 };

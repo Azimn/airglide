@@ -266,12 +266,25 @@ sealed partial class CoachingOverlayView : IDisposable
         follow.IsEnabled = linked && tracked != 0;
     }
 
+    // A window belongs to the anchors when its process is the app any linked anchor names, or when none names one.
+    bool BelongsToAnchors(nint window)
+    {
+        var apps = store.Annotations.Where(Linked).Select(annotation => annotation.Anchor!.AppBundleID)
+            .OfType<string>().ToList();
+        if (apps.Count == 0) return true;
+        OverlayWindow.GetWindowThreadProcessId(window, out int process);
+        string? name = null;
+        try { using var running = Process.GetProcessById(process); name = running.ProcessName; } catch (Exception) { }
+        return name != null && apps.Contains(name, StringComparer.OrdinalIgnoreCase);
+    }
+
     static bool Linked(AnchoredAnnotation annotation) => annotation.Anchor?.ControlName is { Length: > 0 };
 
     // Until the controls are read again, a linked annotation moves by as much as its window has.
     AnchoredAnnotation Drifted(AnchoredAnnotation annotation, CGSize screen)
     {
-        if (drift == CGPoint.Zero || !Linked(annotation) || annotation.Anchor is not ControlAnchor anchor) return annotation;
+        if (drift == CGPoint.Zero || !Linked(annotation) || annotation.Anchor is not ControlAnchor anchor
+            || anchor.Status == AnchorStatus.Stale) return annotation;
         double dx = drift.X / screen.Width, dy = drift.Y / screen.Height;
         return annotation with
         {
@@ -297,7 +310,7 @@ sealed partial class CoachingOverlayView : IDisposable
 
     void Track(nint window)
     {
-        if (window == 0 || !OverlayWindow.GetWindowRect(window, out var rect)) return;
+        if (window == 0 || !BelongsToAnchors(window) || !OverlayWindow.GetWindowRect(window, out var rect)) return;
         tracked = window;
         baseline = rect;
         drift = CGPoint.Zero;
@@ -349,8 +362,10 @@ sealed partial class CoachingOverlayView : IDisposable
         OverlayWindow.GetWindowThreadProcessId(window, out int process);
         string? front = null;
         try { front = Process.GetProcessById(process).ProcessName; } catch (Exception) { }
-        tracked = window;
-        baseline = after;
+        // Only a window of the app the anchors were made in moves them. After a switch to another
+        // app the anchors go stale and stay put while that app's window moves.
+        if (BelongsToAnchors(window)) { tracked = window; baseline = after; }
+        else tracked = 0;
         drift = CGPoint.Zero;
         store.ReconcileAnchors(controls, new CGRect(bounds.X, bounds.Y, bounds.Width, bounds.Height), front, accessGranted);
         Sync();

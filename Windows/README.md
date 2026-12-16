@@ -16,7 +16,7 @@ Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigne
 
 ## Try it offline
 
-Try “calculate 84 × 36”, “make a bar chart with May 32, June 45”, “make it a donut chart”, “write a summary in Notepad”, and “show my files”. Charts and calculations use native Airglide windows. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
+Try “calculate 84 * 36”, “write a note saying Hello”, “make it a donut chart” after a chart, and “show my files”. Other requests, such as a new chart or a summary, go to the selected model. Charts and calculations use native Airglide windows. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
 
 ### Point and click by name
 
@@ -50,7 +50,7 @@ Replay a mono 16 kHz 16-bit PCM WAV through the same pause detector and Whisper 
 Use the grid button or tray → **Models and voice**. Choose a provider and complete POST URL, enter a model ID and optional key, then **Save and use**. Switch profiles from the grid or tray. Switching clears conversations and cancels tasks. Profile metadata is in %LOCALAPPDATA%\Airglide\profiles.json. Keys are stored separately in Windows Credential Manager per profile and resolved URL. Leave the field blank to retain the key for that destination. Supply credentials through the key field. HTTPS is required outside loopback. Redirects are disabled.
 
 - **OpenAI compatible** uses chat completions with JSON object responses and image URLs. For local vision models, set the complete URL such as `http://127.0.0.1:11434/v1/chat/completions`.
-- **Anthropic** uses Messages and **Gemini** uses generateContent with a {model} substitution.
+- **Anthropic Messages** uses Messages and **Gemini** uses generateContent with a {model} substitution.
 - **Windows tools** uses a text-only Chat Completions endpoint. The planner can request chart, document, reveal, calculation and answer operations. Those tools execute directly. Use `--local` for the loopback profile on port 8080 with model ID local.
 - **Custom JSON** supports a header, optional Bearer prefix, nested template and dot-separated response path such as results.0.text. Whole-string placeholders are $model, $prompt, $jpeg and $dataURL. A blank path reads the root. Return an action object or a string containing it.
 

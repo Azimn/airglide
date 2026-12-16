@@ -162,4 +162,37 @@ public class VoiceEditing
         Assert.Single(ended);
         Assert.Null(detector.Append(chunk, 16000, 0));
     }
+
+    [Fact]
+    public void TestSoundRulePhrasing()
+    {
+        foreach (string text in new[] { "Remember that when I snap my fingers, exit full screen.",
+            "exit full screen on snap", "snapping = un full screen", "when I snap exit fullscreen" })
+            Assert.Equal(new RuleCommand.Save(new RuleTrigger.Sound(SoundCue.Snap), "Exit full screen"), RuleCommand.From(text));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Sound(SoundCue.Clap), "Enter full screen"), RuleCommand.From("When I clap, go full-screen"));
+        Assert.Equal(new RuleCommand.Forget("snap"), RuleCommand.From("Forget the snap rule"));
+        Assert.Null(RuleCommand.From("Explain how to exit full screen on snap"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Sound(SoundCue.Snap), "open Calendar"), RuleCommand.From("When I snap, open Calendar"));
+    }
+
+    [Fact]
+    public void TestOpenEndedRules()
+    {
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Phrase("start my day"), "summarize my meetings and deadlines"),
+            RuleCommand.From("When I say “start my day”, summarize my meetings and deadlines"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Phrase("lunch"), "write a note saying LUNCH at 2:30"),
+            RuleCommand.From("When I type lunch then write a note saying LUNCH at 2:30"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Application("Notepad"), "make it bigger"),
+            RuleCommand.From("Whenever I switch to Notepad, make it bigger"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Instruction(), "I prefer examples in C#"),
+            RuleCommand.From("Remember that I prefer examples in C#"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Instruction(), "When I ask for a recipe, use grams"),
+            RuleCommand.From("When I ask for a recipe, use grams"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Instruction(), "When reviewing code, start with the most important bug"),
+            RuleCommand.From("Rule: When reviewing code, start with the most important bug"));
+        Assert.Equal(new RuleCommand.Save(new RuleTrigger.Phrase("my shortcut"), "show it on the other screen"),
+            RuleCommand.From("Rule: my shortcut = show it on the other screen"));
+        Assert.Null(RuleCommand.From("What happens when I say hello, is it saved?"));
+        Assert.Null(RuleCommand.From("2 + 2 = 4"));
+    }
 }

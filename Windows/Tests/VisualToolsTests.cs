@@ -269,6 +269,14 @@ public sealed class VisualToolsTests : IDisposable
         Assert.Equal(2, flakyStub.Attempts);
         Assert.True(File.Exists(recovered.Url));
 
+        // A failed screen copy gets the retry; a failed crop does not.
+        var copyStub = new StubCaptureProvider(failCountBeforeSuccess: 1, failureMessage: "Windows could not copy that part of the screen. Try again.");
+        await MakeTools(copyStub).CaptureRegion(half, display, retries: 1);
+        Assert.Equal(2, copyStub.Attempts);
+        var cropStub = new StubCaptureProvider(failCountBeforeSuccess: 1, failureMessage: "Could not crop captured region to PNG.");
+        await Issue(() => MakeTools(cropStub).CaptureRegion(half, display, retries: 1));
+        Assert.Equal(1, cropStub.Attempts);
+
         // Cancelled in the middle of a capture
         var slowStub = new StubCaptureProvider(delay: TimeSpan.FromSeconds(5));
         var cancelTools = MakeTools(slowStub);

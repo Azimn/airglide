@@ -464,18 +464,21 @@ static class ProviderCatalog
         return result;
     }
 
+    // A byte order mark is skipped; a page whose objects repeat a key, or that cannot be read, is no page.
     static PageParse? ParsePage(string provider, byte[] data)
     {
-        JsonNode? root;
-        try { root = JsonNode.Parse(data); }
-        catch (JsonException) { return null; }
-        return provider switch
+        try
         {
-            Profile.Chat or Profile.Tools => ParseOpenAICompatible(provider, root),
-            Profile.Anthropic => ParseAnthropic(root),
-            Profile.Gemini => ParseGemini(root),
-            _ => null
-        };
+            var root = JsonNode.Parse(data.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF }) ? data[3..] : data);
+            return provider switch
+            {
+                Profile.Chat or Profile.Tools => ParseOpenAICompatible(provider, root),
+                Profile.Anthropic => ParseAnthropic(root),
+                Profile.Gemini => ParseGemini(root),
+                _ => null
+            };
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException) { return null; }
     }
 
     static PageParse? ParseOpenAICompatible(string provider, JsonNode? root)

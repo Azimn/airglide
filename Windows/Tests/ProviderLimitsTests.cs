@@ -34,7 +34,7 @@ public class ProviderLimitsTests
         var state = Assert.IsType<ExecutionOutcome.ProviderQuota>(
             ProviderLimitParser.Classify(429, headers, Bytes("""{"error":{"type":"rate_limit_error","message":"Slow down"}}"""),
                 Profile.Anthropic, now)).State;
-        Assert.Equal("Anthropic rate limit reached: Slow down. Retry after 30s.", state.Message);
+        Assert.Equal("Anthropic Messages rate limit reached: Slow down. Retry after 30s.", state.Message);
         Assert.Equal(AllowanceBucket.Tokens, state.Bucket);
         Assert.True(state.CanResumeWithContinue);
     }
@@ -58,6 +58,17 @@ public class ProviderLimitsTests
         var waiting = Assert.IsType<ExecutionOutcome.ProviderQuota>(
             ProviderLimitParser.Classify(429, none, Bytes("not json"), Profile.Custom)).State;
         Assert.Equal("Custom JSON rate limit reached (HTTP 429). Wait briefly before retrying.", waiting.Message);
+
+        // A byte order mark, a repeated key, a number where text belongs, or broken text never hide the outcome.
+        var marked = ProviderLimitParser.ExtractMetadata(429, none,
+            new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Bytes("""{"error":{"type":"rate_limit_error"}}""")).ToArray(), Profile.Anthropic);
+        Assert.Equal("rate_limit_error", marked.ErrorCode);
+        Assert.Equal("second", ProviderLimitParser.ExtractMetadata(429, none,
+            Bytes("""{"error":{"code":"first","code":"second"}}"""), Profile.Chat).ErrorCode);
+        Assert.Null(ProviderLimitParser.ExtractMetadata(429, none, Bytes("""{"code":429}"""), Profile.Chat).ErrorCode);
+        foreach (var broken in new[] { new byte[] { (byte)'{', (byte)'"', 0xFF, (byte)'"', (byte)':', (byte)'1', (byte)'}' },
+            Bytes("""{"message":"\\ud800"}""") })
+            Assert.IsType<ExecutionOutcome.ProviderQuota>(ProviderLimitParser.Classify(429, none, broken, Profile.Custom));
         Assert.Equal(AllowanceBucket.Requests, waiting.Bucket);
 
         var flat = ProviderLimitParser.ExtractMetadata(400, none,
@@ -303,6 +314,11 @@ public class ProviderLimitsTests
         var shield = Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("reveal"), offline)).Notice;
         Assert.Equal("Offline mode: no screen or audio data is sent to an external provider.", shield?.LocalRetentionNote);
         Assert.Equal(new ReviewDecision.Allow(null), ReviewPolicy.EvaluateCommand(new Step("answer", Text: "Hi"), offline));
+        // A summary writes a note like a document, and an action the policy does not know is never run unseen.
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("summary"), offline));
+        var summary = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("summary"), offline with { Provider = Profile.Anthropic })).Request;
+        Assert.Equal("Writing in Notepad", summary.ActionLabel);
+        Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("delete-everything"), offline));
 
         var cloud = new ReviewContext(Prompt: "Work it out", Provider: Profile.Anthropic);
         var sum = Assert.IsType<ReviewDecision.RequireReview>(

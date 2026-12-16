@@ -251,8 +251,8 @@ static class ProviderLimitParser
         if (status == 402 || metadata.IsQuotaExhaustedCode)
         {
             string detail = metadata.SanitizedMessage == ""
-                ? $"{provider} quota exhausted. Add credits or wait for reset."
-                : $"{provider} quota exhausted: {metadata.SanitizedMessage}";
+                ? $"{Profile.DisplayName(provider)} quota exhausted. Add credits or wait for reset."
+                : $"{Profile.DisplayName(provider)} quota exhausted: {metadata.SanitizedMessage}";
             return new ExecutionOutcome.ProviderQuota(new ProviderLimitState(
                 Kind: ProviderLimitState.StateKind.QuotaExhausted,
                 Bucket: metadata.HighestReportedUsage?.Bucket,
@@ -274,8 +274,8 @@ static class ProviderLimitParser
             else
                 retryHint = " Wait briefly before retrying.";
             string detail = metadata.SanitizedMessage == ""
-                ? $"{provider} rate limit reached (HTTP {status}).{retryHint}"
-                : $"{provider} rate limit reached: {metadata.SanitizedMessage}.{retryHint}";
+                ? $"{Profile.DisplayName(provider)} rate limit reached (HTTP {status}).{retryHint}"
+                : $"{Profile.DisplayName(provider)} rate limit reached: {metadata.SanitizedMessage}.{retryHint}";
             return new ExecutionOutcome.ProviderQuota(new ProviderLimitState(
                 Kind: ProviderLimitState.StateKind.RateLimited,
                 Bucket: metadata.HighestReportedUsage?.Bucket ?? AllowanceBucket.Requests,
@@ -291,14 +291,14 @@ static class ProviderLimitParser
             return new ExecutionOutcome.TransportFailure(new TransportFailure(
                 Kind: TransportFailure.FailureKind.Authentication,
                 StatusCode: status,
-                Message: $"{provider} rejected credentials (HTTP {status}). Check your API key and permissions in Manage Models.",
+                Message: $"{Profile.DisplayName(provider)} rejected credentials (HTTP {status}). Check your API key and permissions in Manage Models.",
                 Retryable: false));
 
         if (status is >= 500 and <= 599)
         {
             string detail = metadata.SanitizedMessage == ""
-                ? $"{provider} server error (HTTP {status}). Try again shortly."
-                : $"{provider} server error (HTTP {status}): {metadata.SanitizedMessage}";
+                ? $"{Profile.DisplayName(provider)} server error (HTTP {status}). Try again shortly."
+                : $"{Profile.DisplayName(provider)} server error (HTTP {status}): {metadata.SanitizedMessage}";
             return new ExecutionOutcome.TransportFailure(new TransportFailure(
                 Kind: TransportFailure.FailureKind.ServerError,
                 StatusCode: status,
@@ -307,8 +307,8 @@ static class ProviderLimitParser
         }
 
         string fallback = metadata.SanitizedMessage == ""
-            ? $"{provider} returned HTTP {status}. Check endpoint, model and key."
-            : $"{provider} returned HTTP {status}: {metadata.SanitizedMessage}";
+            ? $"{Profile.DisplayName(provider)} returned HTTP {status}. Check endpoint, model and key."
+            : $"{Profile.DisplayName(provider)} returned HTTP {status}: {metadata.SanitizedMessage}";
         return new ExecutionOutcome.TransportFailure(new TransportFailure(
             Kind: TransportFailure.FailureKind.Unknown,
             StatusCode: status,
@@ -331,7 +331,7 @@ static class ProviderLimitParser
             e is SocketException { SocketErrorCode: SocketError.TimedOut });
         if (timedOut)
             return Failure(TransportFailure.FailureKind.Timeout,
-                $"{provider} timed out. Check your connection and try again.", true);
+                $"{Profile.DisplayName(provider)} timed out. Check your connection and try again.", true);
 
         if (error is OperationCanceledException)
             return Failure(TransportFailure.FailureKind.Cancelled, "Request cancelled.", true);
@@ -358,10 +358,10 @@ static class ProviderLimitParser
 
             if (lost || unreachable && !secure && !online)
                 return Failure(TransportFailure.FailureKind.Offline,
-                    $"No network connection while contacting {provider}.", true);
+                    $"No network connection while contacting {Profile.DisplayName(provider)}.", true);
             if (unreachable)
                 return Failure(TransportFailure.FailureKind.TlsOrHost,
-                    $"Could not reach {provider} securely. Check the endpoint URL.", false);
+                    $"Could not reach {Profile.DisplayName(provider)} securely. Check the endpoint URL.", false);
             return Failure(TransportFailure.FailureKind.Unknown, ProviderLimitSanitizer.Sanitize(error.Message), true);
         }
 
@@ -426,21 +426,34 @@ static class ProviderLimitParser
         return null;
     }
 
+    // Reads only string values, skips a byte order mark, and lets a repeated key be the last one, as the Mac's
+    // JSON reader does. Anything unreadable gives no code rather than failing the classification.
     static (string? Code, string? Message) ParseErrorBody(byte[] data)
     {
-        if (data.Length == 0) return (null, null);
-        JsonObject? root;
-        try { root = JsonNode.Parse(data) as JsonObject; }
-        catch (JsonException) { return (null, null); }
-        if (root == null) return (null, null);
+        ReadOnlyMemory<byte> body = data;
+        if (data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) body = body[3..];
+        if (body.Length == 0) return (null, null);
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return (null, null);
 
-        static string? Text(JsonObject source, string key) =>
-            source.TryGetPropertyValue(key, out var node) && node is JsonValue value &&
-            value.TryGetValue<string>(out var text) ? text : null;
+            static JsonElement? Last(JsonElement source, string key)
+            {
+                JsonElement? found = null;
+                foreach (var property in source.EnumerateObject())
+                    if (property.NameEquals(key)) found = property.Value;
+                return found;
+            }
+            static string? Text(JsonElement source, string key) =>
+                Last(source, key) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
 
-        if (root.TryGetPropertyValue("error", out var inner) && inner is JsonObject error)
-            return (Text(error, "code") ?? Text(error, "type") ?? Text(error, "status"), Text(error, "message"));
-        return (Text(root, "code") ?? Text(root, "type"), Text(root, "message") ?? Text(root, "detail"));
+            if (Last(root, "error") is { ValueKind: JsonValueKind.Object } error)
+                return (Text(error, "code") ?? Text(error, "type") ?? Text(error, "status"), Text(error, "message"));
+            return (Text(root, "code") ?? Text(root, "type"), Text(root, "message") ?? Text(root, "detail"));
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException) { return (null, null); }
     }
 }
 

@@ -151,6 +151,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private var preferences: NSWindow?
     private var rulesWindow: NSWindow?
     private var hotKey: EventHotKeyRef?
+    private var sideDeskPreview: SideDesk?
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         guard let screen = NSScreen.main else { return }
@@ -205,6 +206,13 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         shortcuts()
         NotificationCenter.default.addObserver(self, selector: #selector(updateScreen),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        if CommandLine.arguments.contains("--side-desk-preview") {
+            // Puts a side desk panel on the main screen so the pointer sweep can reach it.
+            let desk = SideDesk(session.desktop)
+            desk.showPreview(MacCommand(action: .document, title: "Notes",
+                                        text: "A side desk preview for the pointer sweep."), on: screen)
+            sideDeskPreview = desk
+        }
         let preview = CommandLine.arguments.contains("--demo")
         if !preview && session.launchSettings == nil && !UserDefaults.standard.bool(forKey: AccessSetup.completedKey) {
             permissions()

@@ -332,6 +332,13 @@ final class SideDesk {
         isOpen = false
     }
 
+    /// Shows content on this desk's own screen without the topology checks, for the pointer sweep.
+    func showPreview(_ content: MacCommand, on screen: NSScreen) {
+        present(content, image: nil, visibleArea: screen.visibleFrame)
+        lastContent = content
+        isOpen = true
+    }
+
     private func present(_ content: MacCommand, image: NSImage?, visibleArea area: CGRect) {
         let size = CGSize(width: min(960, area.width * 0.82), height: min(680, area.height * 0.8))
         let frame = CGRect(x: area.midX - size.width/2, y: area.midY - size.height/2,

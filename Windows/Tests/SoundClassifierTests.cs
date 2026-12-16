@@ -262,6 +262,24 @@ public class SoundClassifierTests
     }
 
     [Fact]
+    public void CaptureKeepsFlowingWhileAHandlerRuns()
+    {
+        var monitor = new SoundMonitor();
+        bool appended = false;
+        void Handle(AudioTriggerEvent sound)
+        {
+            // The capture thread appends while the handler is still running.
+            appended = Task.Run(() => monitor.Append(16000, () => new float[320])).Wait(TimeSpan.FromSeconds(2));
+        }
+        monitor.Start(Sharp, Handle, () => { });
+        var frame = new AudioClassificationFrame(1.0, "finger_snapping", 0.999);
+        monitor.FeedClassification(frame);
+        monitor.FeedClassification(frame with { Timestamp = 1.1 });
+        monitor.Stop();
+        Assert.True(appended);
+    }
+
+    [Fact]
     public async Task BrokenAudioFailsOnceAndAllowsARetry()
     {
         var monitor = new SoundMonitor();

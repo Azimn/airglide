@@ -371,7 +371,8 @@ sealed partial class SoundMonitor
     }
 
     readonly object sync = new();
-    SoundStream? stream;
+    // Written under sync, read without it, so the capture thread never waits for a handler.
+    volatile SoundStream? stream;
     SynchronizationContext? context;
     Guid generation = Guid.NewGuid();
     SoundGate gate = new();
@@ -513,9 +514,7 @@ sealed partial class SoundMonitor
 
     public void Append(double rate, Func<float[]> samples)
     {
-        SoundStream? active;
-        lock (sync) active = stream;
-        active?.Analyze(samples(), rate);
+        stream?.Analyze(samples(), rate);
     }
 
     /// Appends a capture buffer of 16-bit little-endian samples, keeping the first channel.
@@ -534,13 +533,12 @@ sealed partial class SoundMonitor
     /// Completes once every buffer appended so far has been analyzed and its results delivered.
     public Task Drain()
     {
-        SoundStream? active;
-        lock (sync) active = stream;
-        if (active == null) return Task.CompletedTask;
+        if (stream is not SoundStream active) return Task.CompletedTask;
+        var target = context;
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         active.Mark(() =>
         {
-            if (context is SynchronizationContext target) target.Post(_ => done.TrySetResult(), null);
+            if (target != null) target.Post(_ => done.TrySetResult(), null);
             else done.TrySetResult();
         });
         return done.Task;

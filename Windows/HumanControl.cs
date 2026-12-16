@@ -25,7 +25,7 @@ static class HumanInput
     }
 
     /// The extra information on every input event that Airglide posts.
-    public const uint OwnInputTag = 0x41474C44;
+    public static nint OwnInputTag => EscapeKeyMonitor.OwnInputTag;
 
     /// Raised on the watching thread for every event. Handlers must return at once.
     public static event Action<HumanInputObservation>? Observed;
@@ -118,7 +118,11 @@ static class HumanInput
                 };
                 bool own = Own(Marshal.ReadIntPtr(data, 24));
                 if (kind is { } seen)
-                    Report(new HumanInputObservation(seen, new CGPoint(Marshal.ReadInt32(data, 0), Marshal.ReadInt32(data, 4)), own));
+                {
+                    var at = new Spot { X = Marshal.ReadInt32(data, 0), Y = Marshal.ReadInt32(data, 4) };
+                    bool toAirglide = !own && seen != HumanInputKind.PointerMove && Ours(WindowFromPoint(at));
+                    Report(new HumanInputObservation(seen, new CGPoint(at.X, at.Y), own), toAirglide);
+                }
             }
             catch { }
         }
@@ -132,22 +136,32 @@ static class HumanInput
             try
             {
                 bool own = Own(Marshal.ReadIntPtr(data, 16));
-                Report(new HumanInputObservation(HumanInputKind.Key, GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : CGPoint.Zero, own));
+                Report(new HumanInputObservation(HumanInputKind.Key, GetCursorPos(out var at) ? new CGPoint(at.X, at.Y) : CGPoint.Zero, own),
+                    !own && Ours(GetForegroundWindow()));
             }
             catch { }
         }
         return CallNextHookEx(0, code, message, data);
     }
 
-    static bool Own(nint extra) => unchecked((uint)(nuint)extra) == OwnInputTag;
+    static bool Own(nint extra) => extra == EscapeKeyMonitor.OwnInputTag;
 
-    internal static void Report(HumanInputObservation observation)
+    static bool Ours(nint window)
+    {
+        GetWindowThreadProcessId(window, out int process);
+        return window != 0 && process == Environment.ProcessId;
+    }
+
+    // A press given to Airglide itself, such as approving a step or typing a request, is the person
+    // working with Airglide. It is still reported, but it is not the person taking the desktop back.
+    internal static void Report(HumanInputObservation observation, bool toAirglide = false)
     {
         if (observation.Own) Interlocked.Increment(ref ownEvents);
         else
         {
             Interlocked.Increment(ref humanEvents);
-            if (observation.Kind != HumanInputKind.PointerMove) Interlocked.Exchange(ref lastHardwareTicks, clock.ElapsedTicks);
+            if (observation.Kind != HumanInputKind.PointerMove && !toAirglide)
+                Interlocked.Exchange(ref lastHardwareTicks, clock.ElapsedTicks);
         }
         Observed?.Invoke(observation);
     }
@@ -228,6 +242,9 @@ static class HumanInput
     [DllImport("user32")] static extern bool PostThreadMessageW(uint thread, uint message, nint w, nint l);
     [DllImport("user32")] static extern bool GetCursorPos(out Spot point);
     [DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput info);
+    [DllImport("user32")] static extern nint WindowFromPoint(Spot point);
+    [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("kernel32")] static extern uint GetCurrentThreadId();
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern nint GetModuleHandleW(string? name);
 
@@ -251,7 +268,7 @@ static class HumanInput
     {
         if (!Start())
         {
-            Checks.Check(true, "SKIP  This session does not allow watching the mouse and keyboard");
+            Checks.Skip("This session does not allow watching the mouse and keyboard");
             return;
         }
         try
@@ -269,21 +286,22 @@ static class HumanInput
             long human = HumanEvents, own = OwnEvents;
             double? idle = probe.SecondsSinceLastHardwareInput();
 
+            nuint tag = (nuint)OwnInputTag;
             // A move out and back, and an unassigned key: the same kind of input Airglide posts.
             var inputs = new[]
             {
-                new Injection { Type = 0, Dx = 1, MouseFlags = 1, MouseExtra = OwnInputTag },
-                new Injection { Type = 0, Dx = -1, MouseFlags = 1, MouseExtra = OwnInputTag },
-                new Injection { Type = 1, Key = 0xE8, KeyExtra = OwnInputTag },
-                new Injection { Type = 1, Key = 0xE8, KeyFlags = 2, KeyExtra = OwnInputTag }
+                new Injection { Type = 0, Dx = 1, MouseFlags = 1, MouseExtra = tag },
+                new Injection { Type = 0, Dx = -1, MouseFlags = 1, MouseExtra = tag },
+                new Injection { Type = 1, Key = 0xE8, KeyExtra = tag },
+                new Injection { Type = 1, Key = 0xE8, KeyFlags = 2, KeyExtra = tag }
             };
             uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Injection>());
             for (int wait = 0; wait < 40 && OwnEvents < own + 3; wait++) await Task.Delay(25);
             await Task.Delay(150);
             if (sent == 0 || OwnEvents == own)
-                Checks.Check(true, "SKIP  This session does not deliver injected input to observers");
+                Checks.Skip("This session does not deliver injected input to observers");
             else if (HumanEvents != human)
-                Checks.Check(true, "SKIP  Someone touched the mouse or keyboard during the check");
+                Checks.Skip("Someone touched the mouse or keyboard during the check");
             else
             {
                 Checks.Check(OwnEvents >= own + 3, "Moves and keys that carry Airglide's tag are seen as its own");

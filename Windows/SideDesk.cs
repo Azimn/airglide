@@ -95,6 +95,29 @@ sealed partial class SideDesk
         public DisplayTopology CurrentTopology()=>Topology??DisplayTopology.Current();
     }
 
+    /// Keeps a picture of the panel with the check report.
+    static void Snap(Window window,string name)
+    {
+        if (window.Content is not FrameworkElement view) return;
+        window.UpdateLayout();
+        int width=(int)Math.Ceiling(view.ActualWidth),height=(int)Math.Ceiling(view.ActualHeight);
+        if (width<=0 || height<=0) return;
+        var visual=new DrawingVisual();
+        using (var context=visual.RenderOpen())
+        {
+            context.DrawRectangle(Brushes.Gainsboro,null,new Rect(0,0,width,height));
+            context.DrawRectangle(new VisualBrush(view),null,new Rect(0,0,width,height));
+        }
+        var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        string folder=Path.Combine(Environment.CurrentDirectory,"artifacts");
+        Directory.CreateDirectory(folder);
+        using var file=File.Create(Path.Combine(folder,name+".png"));
+        encoder.Save(file);
+    }
+
     [Check]
     static async Task SidePanelKeepsFocusCursorAndContentAcrossDisplayChanges()
     {
@@ -102,7 +125,7 @@ sealed partial class SideDesk
         var host=SystemDisplays.Host();
         // With one display the panel is exercised on that display. A real second display is used when present.
         var resolution=DisplayRequest.ResolveSecondary(host,topology,allowSingleDisplayFallback:true);
-        if (resolution.IsFallback) Checks.Check(true,"SKIP  Drawing on a real second display needs a second display");
+        if (resolution.IsFallback) Checks.Skip("Drawing on a real second display needs a second display");
         var target=resolution.Display;
         var descriptor=topology.Descriptor(target.Id)!;
         var provider=new Scripted();
@@ -126,6 +149,23 @@ sealed partial class SideDesk
             Checks.Check(descriptor.VisibleFrame.Contains(placed.InsetBy(2,2)) &&
                 Math.Abs(placed.MidX-expected.MidX)<=2 && Math.Abs(placed.MidY-expected.MidY)<=2,
                 $"The side panel is centered inside its display's work area at {descriptor.Scale:0.##}× scale");
+            Snap(side.panel,"sidedesk-note");
+            string folder=Path.Combine(Environment.CurrentDirectory,"artifacts");
+            File.WriteAllLines(Path.Combine(folder,"sidedesk-placement.txt"),new[]
+            {
+                $"display {descriptor.Id} \"{descriptor.Name}\" work area {descriptor.VisibleFrame.X},{descriptor.VisibleFrame.Y} {descriptor.VisibleFrame.Width}x{descriptor.VisibleFrame.Height} scale {descriptor.Scale:0.##}",
+                $"panel expected {expected.X},{expected.Y} {expected.Width}x{expected.Height}",
+                $"panel placed {placed.X},{placed.Y} {placed.Width}x{placed.Height}",
+                $"second display {(resolution.IsFallback ? "absent, drawn on the main display" : "present")}",
+                $"focus preserved {side.LastFocusCheck?.Preserved} cursor unchanged {Forms.Cursor.Position==cursor}"
+            });
+            var chart=Tools.Data(Tools.Direct("Make a bar chart with May 32, June 45")!,null);
+            side.Show(chart,host:resolution.IsFallback ? null : host,control:control);
+            await Task.Delay(350);
+            Checks.Check(side.IsOpen && side.LastContent==chart && Desktop.Foreground()==foreground && Forms.Cursor.Position==cursor,
+                "A chart replaces the note in the same panel without taking focus");
+            Snap(side.panel!,"sidedesk-chart");
+            side.Show(note,host:resolution.IsFallback ? null : host,control:control);
             Checks.Check(control.Owner is ControlOwner.Idle && control.LastContention==null &&
                 control.ObserveHumanTyping(host.Id)==null,
                 "Drawing on the side panel never claims the shared pointer or keyboard");

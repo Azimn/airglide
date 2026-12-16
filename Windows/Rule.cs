@@ -60,7 +60,7 @@ static class RuleChecks
             catch (UserIssue e) { Checks.Check(e.Message.Length > 0, "Full screen declines Airglide's own window · " + e.Message); }
             if (Desktop.Foreground() != handle)
             {
-                Checks.Check(true, "SKIP · the check window could not take the foreground, so maximizing was not exercised");
+                Checks.Skip("The check window could not take the foreground, so maximizing was not exercised");
                 return;
             }
             Checks.Check(Desktop.SetFullScreen(true, handle) && window.WindowState == WindowState.Maximized,

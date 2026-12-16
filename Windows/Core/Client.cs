@@ -29,7 +29,8 @@ sealed partial class Provider
     public Provider(Profile settings, string? key = null, HttpClient? session = null)
     {
         Settings = settings;
-        this.key = key ?? ReadKey(settings.Account);
+        // A key never carries surrounding space, and a stray line break must not reach a header.
+        this.key = (key ?? ReadKey(settings.Account)).Trim();
         this.session = session ?? Network;
     }
 

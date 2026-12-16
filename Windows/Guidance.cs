@@ -89,6 +89,7 @@ sealed partial class Desktop
     internal (nint Handle, CGRect Pixels)[] GuideWindows => stage?.Windows ?? Array.Empty<(nint, CGRect)>();
     internal static bool GuidanceComposited { get => Overlay.Composited; set => Overlay.Composited = value; }
     internal static int GuidancePool => Overlay.Pooled;
+    internal static string? GuidanceCompositedIssue => Overlay.CompositedIssue;
 #endif
 
     // One flight on screen. It follows the display clock until the flight settles, then rests.
@@ -358,6 +359,8 @@ sealed partial class Desktop
         /// Lets the desktop compositor blend the window on the graphics card instead of
         /// copying its pixels through memory on every frame. Opt-in until proven on more hardware.
         public static bool Composited = Environment.GetCommandLineArgs().Contains("--composited");
+        /// Why the last compositor-blended window could not be made, when one could not.
+        public static string? CompositedIssue;
         public static int Pooled => pool.Count;
 
         static bool rehearsed;
@@ -369,7 +372,9 @@ sealed partial class Desktop
 
         Overlay()
         {
-            composited = Composited && GuideNative.DwmIsCompositionEnabled(out bool on) == 0 && on;
+            if (Composited && !(GuideNative.DwmIsCompositionEnabled(out bool on) == 0 && on))
+                Fall("desktop composition is off");
+            composited = Composited;
             window = new Window
             {
                 WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = !composited,
@@ -385,9 +390,11 @@ sealed partial class Desktop
                 // transparent styles keep it click-through for every app.
                 HwndSource.FromHwnd(Handle)!.CompositionTarget.BackgroundColor = Colors.Transparent;
                 var margins = new GuideNative.Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-                bool glass = GuideNative.DwmExtendFrameIntoClientArea(Handle, ref margins) == 0;
+                int glass = GuideNative.DwmExtendFrameIntoClientArea(Handle, ref margins);
                 SetWindowLong(Handle, -20, style | 0x80000);
-                if (!glass || !GuideNative.SetLayeredWindowAttributes(Handle, 0, 255, 2)) Composited = false;
+                if (glass != 0) Fall($"the frame could not be extended (0x{glass:X8})");
+                else if (!GuideNative.SetLayeredWindowAttributes(Handle, 0, 255, 2))
+                    Fall($"the window could not be made click-through (error {Marshal.GetLastWin32Error()})");
             }
             else SetWindowLong(Handle, -20, style);
             Exclude(Handle);
@@ -397,6 +404,13 @@ sealed partial class Desktop
         }
 
         static readonly CGRect Away = new(-32000, -32000, 8, 8);
+
+        // Go back to layered windows for the rest of this run.
+        static void Fall(string reason)
+        {
+            Composited = false;
+            CompositedIssue = reason;
+        }
 
         public static Overlay Rent(UIElement content, CGRect pixels)
         {
@@ -502,7 +516,7 @@ file static class GuideNative
 {
     [StructLayout(LayoutKind.Sequential)] public struct Margins { public int Left, Right, Top, Bottom; }
     [DllImport("user32")] public static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
-    [DllImport("user32")] public static extern bool SetLayeredWindowAttributes(nint window, uint key, byte alpha, uint flags);
+    [DllImport("user32", SetLastError = true)] public static extern bool SetLayeredWindowAttributes(nint window, uint key, byte alpha, uint flags);
     [DllImport("dwmapi")] public static extern int DwmExtendFrameIntoClientArea(nint window, ref Margins margins);
     [DllImport("dwmapi")] public static extern int DwmIsCompositionEnabled(out bool enabled);
 }

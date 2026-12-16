@@ -192,8 +192,7 @@ final class SideDesk {
             else { throw UserIssue("The second display changed. Try again.") }
             present(content, image: image, visibleArea: screen.visibleFrame)
         } else {
-            let area = descriptor.visibleFrame
-            let size = CGSize(width: min(960, area.width * 0.82), height: min(680, area.height * 0.8))
+            let size = Self.panelFrame(in: descriptor.visibleFrame).size
             destination = CGPoint(x: size.width - 65, y: size.height - 65)
         }
 
@@ -332,10 +331,18 @@ final class SideDesk {
         isOpen = false
     }
 
+    /// The panel's frame on a display's visible area, in whole points so the window server
+    /// never has to round it.
+    static func panelFrame(in area: CGRect) -> CGRect {
+        let size = CGSize(width: min(960, area.width * 0.82).rounded(.down),
+                          height: min(680, area.height * 0.8).rounded(.down))
+        return CGRect(x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded(),
+                      width: size.width, height: size.height)
+    }
+
     private func present(_ content: MacCommand, image: NSImage?, visibleArea area: CGRect) {
-        let size = CGSize(width: min(960, area.width * 0.82), height: min(680, area.height * 0.8))
-        let frame = CGRect(x: area.midX - size.width/2, y: area.midY - size.height/2,
-                           width: size.width, height: size.height)
+        let frame = Self.panelFrame(in: area)
+        let size = frame.size
         let window = panel ?? NonActivatingSidePanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                                      backing: .buffered, defer: false)
         window.hidesOnDeactivate = false
@@ -349,7 +356,12 @@ final class SideDesk {
         let surface = SideSurface(content: content, image: image,
                                   flight: Flight(origin: origin, target: target, click: false),
                                   close: { [weak self] in self?.close() })
-        window.contentView = NSHostingView(rootView: surface.frame(width: size.width, height: size.height))
+        // The frame above is the only thing that sizes this borderless panel. If SwiftUI sized the
+        // window as well, each resize would change the safe area and ask for another layout pass,
+        // which macOS 26 ends by throwing an exception and closing the app.
+        let host = NSHostingView(rootView: surface.frame(width: size.width, height: size.height).ignoresSafeArea())
+        host.sizingOptions = []
+        window.contentView = host
         window.orderFrontRegardless()
         panel = window
         destination = target

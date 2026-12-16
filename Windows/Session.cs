@@ -386,6 +386,8 @@ static class SessionDesktopChecks
                     $"Opening Notepad with a text-only model is local and reuses the same app ({round + 1}: {session.Reply?.Text ?? session.Status})");
                 first = state.Front;
             }
+            // A window restored a moment ago may still be settling into place.
+            await Task.Delay(800);
             session.Submit("Click File in Notepad");
             await Done(session);
             if (session.Pending == null)

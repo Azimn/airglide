@@ -15,8 +15,6 @@ sealed partial class Desktop
         if (Pid(GetForegroundWindow())==Environment.ProcessId && previous!=0 && !IsIconic(previous))
             SetForegroundWindow(previous);
     }
-    public Forms.Screen Other()=>Forms.Screen.AllScreens.FirstOrDefault(s=>!s.Bounds.IntersectsWith(Screen))
-        ?? throw new Exception("Connect a second display in extended desktop mode.");
 
     record AppWindow(nint Handle,string Name,bool Minimized,Bounds Rect);
     delegate bool Visit(nint hwnd,nint arg);

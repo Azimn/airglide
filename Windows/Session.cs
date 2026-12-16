@@ -490,6 +490,58 @@ static class SessionDesktopChecks
     }
 
     [Check]
+    static async Task EdgesNewTabButtonIsPressedOnce()
+    {
+        string edge = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            "Microsoft","Edge","Application","msedge.exe");
+        if (!File.Exists(edge))
+        {
+            Checks.Skip("Microsoft Edge is not installed here");
+            return;
+        }
+        // A profile of its own, so no sign-in page or restored tabs are in the way.
+        string profile = Path.Combine(Path.GetTempPath(),"airglide-edge-"+Guid.NewGuid().ToString("N"));
+        var info = new ProcessStartInfo(edge) { UseShellExecute = false };
+        foreach (var part in new[] { "--user-data-dir="+profile,"--no-first-run","--no-default-browser-check",
+                     "--disable-features=msEdgeWelcomePage","--new-window","about:blank" })
+            info.ArgumentList.Add(part);
+        using var app = Process.Start(info);
+        var bar = new Bar(new());
+        try
+        {
+            nint window = 0;
+            if (app == null || !await Checks.Until(() =>
+                {
+                    app.Refresh();
+                    window = app.HasExited ? 0 : app.MainWindowHandle;
+                    return window != 0;
+                },20000))
+            {
+                Checks.Skip("No Microsoft Edge window opened here");
+                return;
+            }
+            SetForegroundWindow(window);
+            await Task.Delay(1500);
+            var session = bar.Session;
+            session.Submit("Click New tab in Microsoft Edge");
+            await Done(session);
+            Checks.Check(session.Pending != null,
+                "The New tab button in Microsoft Edge is one control to press (" + session.Status + ")");
+            if (session.Pending == null) return;
+            session.Approve();
+            await Done(session);
+            Checks.Check(session.Reply?.Text.StartsWith("Pressed New Tab",StringComparison.OrdinalIgnoreCase) == true,
+                "An allowed press uses the New tab button once (" + (session.Reply?.Text ?? session.Status) + ")");
+        }
+        finally
+        {
+            bar.Dispose();
+            try { if (app is { HasExited: false }) app.Kill(true); } catch (InvalidOperationException) { }
+            try { await Task.Delay(500); Directory.Delete(profile,true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Check]
     static async Task AReviewedEditRefusesASelectionThatChanged()
     {
         var started = new List<Process>();

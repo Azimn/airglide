@@ -60,7 +60,8 @@ sealed class WorkerTask
         Value = value;
     }
 
-    /// Starts the work on the calling thread. Like its Mac counterpart, the value never throws.
+    /// Starts the work on the calling thread. Stopping it never throws; any other failure, a timeout's
+    /// cancellation included, ends the value with that failure so it is never mistaken for a stop.
     public static WorkerTask Run(Func<CancellationToken, Task> operation)
     {
         var source = new CancellationTokenSource();
@@ -70,7 +71,7 @@ sealed class WorkerTask
     static async Task Guard(Func<CancellationToken, Task> operation, CancellationToken token)
     {
         try { await operation(token); }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     public void Cancel() => source.Cancel();
@@ -192,7 +193,7 @@ sealed partial class Worker
             history[idx] = entry with
             {
                 Kind = TaskEntryKind.Historical,
-                Status = entry.Status.IsActive() ? WorkerStatus.Completed : entry.Status,
+                Status = WorkerStatusText.IsActive(entry.Status) ? WorkerStatus.Completed : entry.Status,
                 FinishedAt = entry.FinishedAt ?? now
             };
         }
@@ -231,8 +232,8 @@ sealed partial class Worker
             history[idx] = history[idx] with
             {
                 Status = newStatus,
-                Kind = newStatus.IsPending() ? TaskEntryKind.Pending
-                    : newStatus.IsActive() ? TaskEntryKind.Current : TaskEntryKind.Historical
+                Kind = WorkerStatusText.IsPending(newStatus) ? TaskEntryKind.Pending
+                    : WorkerStatusText.IsActive(newStatus) ? TaskEntryKind.Current : TaskEntryKind.Historical
             };
         }
         Publish();
@@ -451,7 +452,7 @@ sealed partial class Worker
         var target = new CGPoint(Math.Min(size.Width - 1, (step.X ?? 0) * size.Width),
             Math.Min(size.Height - 1, (step.Y ?? 0) * size.Height));
         var move = new Flight(Flight?.Target ?? CursorHome, target) { Click = step.Action == "click" };
-        if (step.Action == "point") move = move with { Callout = step.Message };
+        if (step.Action == "point") move = move with { Callout = step.Message.Length == 0 ? null : step.Message };
         if (step.Action == "highlight" && step.Width is { } width && step.Height is { } height)
             move = move with { Highlight = new CGRect(target, new CGSize(width * size.Width, height * size.Height)) };
         Flight = move;
@@ -498,7 +499,7 @@ sealed partial class Worker
         Generation = unchecked(Generation + 1);
         ClearCursor();
         CloseSide();
-        bool hadWork = task != null || ActiveTaskID != null || Status.IsActive();
+        bool hadWork = task != null || ActiveTaskID != null || WorkerStatusText.IsActive(Status);
         task?.Cancel();
         task = null;
         FollowUps.Clear();

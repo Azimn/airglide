@@ -25,6 +25,26 @@ public class ScreenContextTargetingTests
             ContainerID: containerID, ContainerRole: containerRole, OrderIndex: orderIndex);
     }
 
+    [Fact]
+    public void AButtonReportedWithItsTextIsOneTarget()
+    {
+        var windowFrame = new CGRect(120, 80, 900, 640);
+        var window = new WindowDescriptor(101, appPID, "Edge", windowFrame, "msedge", "Page", ZIndex: 0);
+        var controls = new[]
+        {
+            Node(1, "Details", "Text", new CGRect(400, 300, 90, 30), windowFrame, 101, "msedge"),
+            Node(2, "Details", "Button", new CGRect(400, 300, 90, 30), windowFrame, 101, "msedge", actions: new[] { "Invoke" })
+        };
+        var snapshot = new ScreenContextSnapshot(PrimaryDisplay, appPID, "Edge", "msedge", window, new[] { window }, Controls: controls);
+        var resolved = Assert.IsType<TargetResolution.Resolved>(ControlGrounder.Resolve(TargetQuery.Parse("Point to Details in Edge")!, snapshot, Policy));
+        Assert.Equal("Button", resolved.Match.Control.Role);
+        // Two buttons in different places are still two.
+        var apart = controls.Append(Node(3, "Details", "Button", new CGRect(400, 500, 90, 30), windowFrame, 101, "msedge",
+            actions: new[] { "Invoke" })).ToArray();
+        Assert.IsType<TargetResolution.Ambiguous>(ControlGrounder.Resolve(TargetQuery.Parse("Point to Details")!,
+            snapshot with { Controls = apart }, Policy));
+    }
+
     // The first one: screen and app context
 
     [Fact]

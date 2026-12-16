@@ -456,4 +456,29 @@ public class WorkerStateTests
         release.SetResult();
         Assert.True(await later!);
     }
+
+    [Fact]
+    public async Task OnlyAStopIsSwallowedByAWorkerTask()
+    {
+        var stopped = WorkerTask.Run(token => Task.Delay(Timeout.Infinite, token));
+        stopped.Cancel();
+        await stopped.Value;
+        var timedOut = WorkerTask.Run(_ => Task.FromException(new TaskCanceledException("The request timed out.")));
+        await Assert.ThrowsAsync<TaskCanceledException>(() => timedOut.Value);
+    }
+
+    [Fact]
+    public void TaskSnapshotsAreEqualByValue()
+    {
+        var at = DateTimeOffset.UnixEpoch;
+        var entry = new WorkerHistoryEntry(Guid.NewGuid(), "Draw", WorkerStatus.Running, TaskEntryKind.Current);
+        TaskOverviewSnapshot Make() => new(at, new List<WorkerHistoryEntry> { entry }, new List<WorkerHistoryEntry>(),
+            new List<WorkerHistoryEntry>(), false);
+        Assert.Equal(Make(), Make());
+        Assert.Equal(Make().GetHashCode(), Make().GetHashCode());
+        Assert.NotEqual(Make(), Make() with { HistoryPending = true });
+        Assert.False(WorkerStatusText.IsActive(WorkerStatus.Completed));
+        Assert.True(WorkerStatusText.IsPending(WorkerStatus.WaitingForApproval));
+        Assert.Equal("Waiting for approval", WorkerStatusText.DisplayLabel(WorkerStatus.WaitingForApproval));
+    }
 }

@@ -37,13 +37,13 @@ enum CorrectionSource
 
 static class WorkerStatusText
 {
-    public static bool IsActive(this WorkerStatus status) => status is WorkerStatus.Queued or WorkerStatus.Running
+    public static bool IsActive(WorkerStatus status) => status is WorkerStatus.Queued or WorkerStatus.Running
         or WorkerStatus.WaitingForApproval or WorkerStatus.WaitingForInput or WorkerStatus.Paused;
 
-    public static bool IsPending(this WorkerStatus status) => status is WorkerStatus.Queued
+    public static bool IsPending(WorkerStatus status) => status is WorkerStatus.Queued
         or WorkerStatus.WaitingForApproval or WorkerStatus.WaitingForInput;
 
-    public static string DisplayLabel(this WorkerStatus status) => status switch
+    public static string DisplayLabel(WorkerStatus status) => status switch
     {
         WorkerStatus.Idle => "Idle",
         WorkerStatus.Queued => "Queued",
@@ -163,6 +163,13 @@ sealed record TaskOverviewSnapshot(
     IReadOnlyList<WorkerHistoryEntry> Historical,
     bool HistoryPending)
 {
+    // Equal by value, like the Mac struct: the same entries in the same order at the same moment.
+    public bool Equals(TaskOverviewSnapshot? other) =>
+        other != null && GeneratedAt == other.GeneratedAt && HistoryPending == other.HistoryPending &&
+        Current.SequenceEqual(other.Current) && Pending.SequenceEqual(other.Pending) && Historical.SequenceEqual(other.Historical);
+
+    public override int GetHashCode() => HashCode.Combine(GeneratedAt, HistoryPending, Current.Count, Pending.Count, Historical.Count);
+
     public string FormattedReport(bool includeHistory)
     {
         var lines = new List<string> { "CURRENT TASKS" };
@@ -190,7 +197,7 @@ sealed record TaskOverviewSnapshot(
 
     static string Format(WorkerHistoryEntry entry)
     {
-        var parts = new List<string> { $"[{entry.Status.DisplayLabel()}] {entry.Prompt}" };
+        var parts = new List<string> { $"[{WorkerStatusText.DisplayLabel(entry.Status)}] {entry.Prompt}" };
         parts.Add(string.IsNullOrEmpty(entry.LastConfirmedChange)
             ? "confirmed: none yet" : $"confirmed: {entry.LastConfirmedChange}");
         if (!string.IsNullOrEmpty(entry.CancellationReason)) parts.Add($"reason: {entry.CancellationReason}");
@@ -244,7 +251,7 @@ sealed class WorkerCoordinator
 
     public IReadOnlyList<Worker> Assistants => workers.Count == 0 ? new[] { Standby } : workers;
 
-    public bool HasRunningWorkers => workers.Any(worker => worker.Running || worker.Status.IsActive());
+    public bool HasRunningWorkers => workers.Any(worker => worker.Running || WorkerStatusText.IsActive(worker.Status));
 
     public Worker? Worker(Guid id) => workers.FirstOrDefault(worker => worker.Id == id);
 
@@ -288,7 +295,7 @@ sealed class WorkerCoordinator
 
         if (targetWorkerID is { } targetID && Worker(targetID) is { } target)
         {
-            if (asCorrection || target.Running || target.Status.IsActive())
+            if (asCorrection || target.Running || WorkerStatusText.IsActive(target.Status))
             {
                 if (target.EnqueueCorrection(assignment.Prompt, source, activeWindow, now) is { } correction)
                     return new WorkerRouteDecision.CorrectWorker(target, correction);
@@ -298,7 +305,7 @@ sealed class WorkerCoordinator
             return new WorkerRouteDecision.RunOnWorker(target, assignment.Prompt, false);
         }
 
-        if (asCorrection && Selected is { } active && (active.Running || active.Status.IsActive()))
+        if (asCorrection && Selected is { } active && (active.Running || WorkerStatusText.IsActive(active.Status)))
         {
             if (active.EnqueueCorrection(assignment.Prompt, source, activeWindow, now) is { } correction)
                 return new WorkerRouteDecision.CorrectWorker(active, correction);
@@ -306,7 +313,7 @@ sealed class WorkerCoordinator
 
         if (!assignment.Parallel && Selected is { } selected)
         {
-            if (!selected.Running && !selected.Status.IsActive())
+            if (!selected.Running && !WorkerStatusText.IsActive(selected.Status))
                 return new WorkerRouteDecision.RunOnWorker(selected, assignment.Prompt, false);
             if (selected.Waiting.Count >= MaxWaiting) return new WorkerRouteDecision.Refuse(QueueFull);
             selected.Waiting.Add(new WaitingRequest(input, false, null));
@@ -315,7 +322,7 @@ sealed class WorkerCoordinator
 
         if (Workers.Count >= MaxAssistants)
         {
-            if (Workers.Skip(1).LastOrDefault(worker => !worker.Running && !worker.Status.IsActive()) is not { } free)
+            if (Workers.Skip(1).LastOrDefault(worker => !worker.Running && !WorkerStatusText.IsActive(worker.Status)) is not { } free)
                 return new WorkerRouteDecision.Refuse(AtCapacity);
             SelectedID = free.Id;
             Changed?.Invoke();
@@ -406,7 +413,7 @@ sealed class WorkerCoordinator
                 switch (entry.Kind)
                 {
                     case TaskEntryKind.Current:
-                        if (entry.Status.IsPending()) pendingEntries.Add(entry);
+                        if (WorkerStatusText.IsPending(entry.Status)) pendingEntries.Add(entry);
                         else currentEntries.Add(entry);
                         break;
                     case TaskEntryKind.Pending:

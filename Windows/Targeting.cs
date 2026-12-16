@@ -7,32 +7,6 @@ namespace Airglide;
 
 sealed partial class Desktop
 {
-    internal record NamedRequest(string Label, string App, bool Click)
-    {
-        public static NamedRequest? Parse(string prompt)
-        {
-            var match = Regex.Match(prompt.TrimEnd('.', '?', '!'),
-                @"(?i)^(?:(?:please|can you|could you) )?(click(?: on)?|point to) (?:the )?(.{1,80}?)(?: (?:in|on) ([\w .-]{1,48}))?(?: please)?$");
-            if (!match.Success) return null;
-            string app = match.Groups[3].Value;
-            bool click = match.Groups[1].Value.StartsWith("click",StringComparison.OrdinalIgnoreCase);
-            if (!click && app.Length == 0) return null;
-            string label = match.Groups[2].Value.Trim(' ', '"', '“', '”');
-            return new(label, app, click);
-        }
-
-        /// The same request in the grammar shared with the Mac app, when it is a click.
-        public NamedClick? Named => Click ? new NamedClick(Label, App.Length == 0 ? null : App) : null;
-
-        public void CheckApp(string process)
-        {
-            if (App.Length == 0) return;
-            string expected = Desktop.App("focus "+App) ?? Regex.Replace(App,@"(?i)\.exe$","");
-            if (!string.Equals(process,expected,StringComparison.OrdinalIgnoreCase))
-                throw new Exception($"Focus {App} first. The current app is {process}.");
-        }
-    }
-
     internal record Landmark(string Name,string Role,string Id,int Process,Rect Bounds)
     {
         public Drawing.Point Center => new((int)Math.Floor(Bounds.Left+Bounds.Width/2),

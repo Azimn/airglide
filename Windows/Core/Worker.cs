@@ -193,7 +193,7 @@ sealed partial class Worker
             history[idx] = entry with
             {
                 Kind = TaskEntryKind.Historical,
-                Status = entry.Status.IsActive() ? WorkerStatus.Completed : entry.Status,
+                Status = WorkerStatusText.IsActive(entry.Status) ? WorkerStatus.Completed : entry.Status,
                 FinishedAt = entry.FinishedAt ?? now
             };
         }
@@ -232,8 +232,8 @@ sealed partial class Worker
             history[idx] = history[idx] with
             {
                 Status = newStatus,
-                Kind = newStatus.IsPending() ? TaskEntryKind.Pending
-                    : newStatus.IsActive() ? TaskEntryKind.Current : TaskEntryKind.Historical
+                Kind = WorkerStatusText.IsPending(newStatus) ? TaskEntryKind.Pending
+                    : WorkerStatusText.IsActive(newStatus) ? TaskEntryKind.Current : TaskEntryKind.Historical
             };
         }
         Publish();
@@ -499,7 +499,7 @@ sealed partial class Worker
         Generation = unchecked(Generation + 1);
         ClearCursor();
         CloseSide();
-        bool hadWork = task != null || ActiveTaskID != null || Status.IsActive();
+        bool hadWork = task != null || ActiveTaskID != null || WorkerStatusText.IsActive(Status);
         task?.Cancel();
         task = null;
         FollowUps.Clear();

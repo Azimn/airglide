@@ -8,7 +8,7 @@ namespace Airglide;
 static partial class ReviewPolicy
 {
     /// Reviews a click on a control found by name.
-    public static ReviewDecision Evaluate(Desktop.NamedRequest namedClick, string? resolvedControlName,
+    public static ReviewDecision Evaluate(NamedClick namedClick, string? resolvedControlName,
         ReviewContext context) =>
         Evaluate(namedClick.Label, namedClick.App, resolvedControlName, context);
 }
@@ -400,7 +400,7 @@ static class ReviewChecks
 
             var click = new Step("click", X: .4, Y: .5, Message: "Send");
             ReviewRequest Request() => ((ReviewDecision.RequireReview)ReviewPolicy.Evaluate(click, control.Name, context)).Request;
-            var named = ReviewPolicy.Evaluate(Desktop.NamedRequest.Parse("Click Send in Mail")!, "Send", context);
+            var named = ReviewPolicy.Evaluate(NamedClick.Parse("Click Send in Mail")!, "Send", context);
             Checks.Check(named is ReviewDecision.RequireReview { Request.Category: var category } &&
                 category == ConsequenceCategory.OutboundSend,
                 "A named click on Send needs review even when actions run automatically");
@@ -463,7 +463,7 @@ static class ReviewChecks
             var manual = ReviewPanel.Context(target, save, "Click Save in Notepad", profile, required: true) with
                 { HasAccessibility = true };
             var plain = ((ReviewDecision.RequireReview)ReviewPolicy.Evaluate(
-                Desktop.NamedRequest.Parse("Click Save in Notepad")!, save.Name, manual)).Request;
+                NamedClick.Parse("Click Save in Notepad")!, save.Name, manual)).Request;
             wait = panel.Review(plain, null, () => ReviewPanel.Fingerprint(Read(live), save));
             await Task.Delay(100);
             Checks.Check(panel.IsVisible && Words(panel).Contains("Approve action once") &&

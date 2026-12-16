@@ -19,6 +19,13 @@ static class Checks
         if (!condition) throw new Exception(message);
         File.AppendAllText(path,"PASS  "+message+"\n");
     }
+    /// Waits for a state the interface reaches after a transition, without assuming how long it takes.
+    public static async Task<bool> Until(Func<bool> ready,int milliseconds=3000)
+    {
+        var clock=Stopwatch.StartNew();
+        while (!ready() && clock.ElapsedMilliseconds<milliseconds) await Task.Delay(25);
+        return ready();
+    }
     /// Records that a check could not run here, for example without a microphone or a second display.
     public static void Skip(string reason) => File.AppendAllText(path,"SKIP  "+reason+"\n");
     static void Reject(Action test,string name)
@@ -254,17 +261,17 @@ partial class Bar
             !answer.IsVisible && agents.Count==1 && !pointer.IsVisible && !desktop.Approval.IsVisible,
             "Launch shows only the standalone mark");
         launcher.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        await Task.Delay(350);
-        Checks.Check(composer.IsVisible && draft.IsKeyboardFocused && composer.Clip==null,
-            "Opening the mark focuses the unobstructed composer");
+        bool opened=await Checks.Until(()=>composer.IsVisible && draft.IsKeyboardFocused && composer.Clip==null);
+        Checks.Check(opened,"Opening the mark focuses the unobstructed composer"+(opened ? "" :
+            $" · visible {composer.IsVisible}, focused {draft.IsKeyboardFocused}, revealed {composer.Clip==null}, active {IsActive}, foreground ours {Desktop.Foreground()==handle}"));
         draft.Text = "Can you hear me?";
         SetExpanded(false);
         SetExpanded(true);
-        await Task.Delay(350);
+        await Checks.Until(()=>draft.IsKeyboardFocused && composer.Clip==null);
         Checks.Check(draft.Text=="Can you hear me?" && draft.IsKeyboardFocused && composer.Clip==null,
             "Rapid fold and reopen retains the draft and focus");
         Submit(draft.Text);
-        await Task.Delay(350);
+        await Checks.Until(()=>!composer.IsVisible && answer.Words=="I can read your message");
         Checks.Check(!composer.IsVisible && launcher.IsVisible && draft.Text=="" && answer.Words=="I can read your message",
             "Submitting folds back into the mark while retaining the reply");
         Reset();
@@ -285,7 +292,7 @@ partial class Bar
         Submit("Can you hear me?",true);
         Submit("make it red");
         Submit("make it way bigger");
-        await Task.Delay(750);
+        await Checks.Until(()=>((Border)answer.Children[0]).Clip==null);
         Checks.Check(((Border)answer.Children[0]).Clip==null,"Write-on reveal removes clip after animation");
         Reset();
         Submit("/demo");

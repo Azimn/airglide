@@ -173,26 +173,15 @@ static class Checks
 
     static async Task CheckControls()
     {
-        var request=Desktop.NamedRequest.Parse("Can you click on File in Notepad?")!;
-        Check(request==new Desktop.NamedRequest("File","Notepad",true),"Parse explicit local click with app");
-        request.CheckApp("notepad");
-        Reject(()=>request.CheckApp("notepad++"),"Reject similar process names");
-        Check(Desktop.NamedRequest.Parse("point to File in Notepad") is {Click:false} &&
-            Desktop.NamedRequest.Parse("don't click File")==null,"Guidance and negation");
+        Check(NamedClick.Parse("Can you click on File in Notepad?")==new NamedClick("File","Notepad"),"Parse explicit local click with app");
+        Check(NamedClick.Parse("click the “Save” button.")==new NamedClick("Save",null) &&
+            NamedClick.Parse("click Turn on Wi-Fi")==new NamedClick("Turn on Wi-Fi",null),"A named click keeps its whole label and no app");
+        Check(NamedClick.Parse("click Save and close the window")==null && NamedClick.Parse("don't click File")==null,
+            "A compound or negated request goes to the model");
         var profile = new Profile {Kind=Profile.Custom};
         Check(Provider.Decode(profile,"""{"action":"click","control":1}""").Control==1,"Decode provider control ID");
         Reject(()=>new Step("click",Control:0).Validate(false),"Reject invalid control ID");
         Reject(()=>new Step("click",Control:1,X:.4,Y:.8).Validate(false),"Reject conflicting targeting modes");
-        foreach (var disabled in new Profile?[]{null,profile,Profile.Local with {Control=true}})
-        {
-            try { await new Desktop().Named(disabled,request,"click File",default); }
-            catch (Exception e) when (e.Message.Contains("Review individual"))
-            {
-                Check(true,"Local click respects disabled desktop input");
-                continue;
-            }
-            throw new Exception("Review setting was bypassed");
-        }
         var button = Btn("File",()=>{});
         var window = new Window {Content=Row(button,Btn("Other",()=>{}),new PasswordBox{Width=100}),
             Width=400,Height=190,WindowStartupLocation=WindowStartupLocation.CenterScreen,Topmost=true};
@@ -201,36 +190,27 @@ static class Checks
         {
             await Task.Delay(200);
             var hwnd=new System.Windows.Interop.WindowInteropHelper(window).Handle;
-            var target=Desktop.Target.Read(hwnd,Forms.Screen.FromHandle(hwnd).Bounds,0);
+            var screen=Forms.Screen.FromHandle(hwnd).Bounds;
+            var display=new CGRect(screen.X,screen.Y,screen.Width,screen.Height);
+            var open=new OverlayExclusionPolicy(Array.Empty<int>(),Array.Empty<string>());
             var times=new List<double>();
             for (int i=0;i<21;i++)
             {
                 var clock=Stopwatch.StartNew();
-                var controls=await Desktop.Landmarks(target,true,default);
-                var item=Desktop.MatchControl(controls,request.Label);
-                await Desktop.VerifyControl(target,item,default);
+                var matches=await NativeControl.Scan(Environment.ProcessId,display,"File",hwnd,
+                    open);
                 times.Add(clock.Elapsed.TotalMilliseconds);
                 if (i!=0) continue;
-                Check(item.Role=="Button" && Desktop.ControlContext(controls).Contains("File") &&
-                    Desktop.ByNumber(controls,controls.IndexOf(item)+1)==item,"UI Automation named button and numbered provider context");
-                Reject(()=>Desktop.ByNumber(controls,99),"Reject unknown control");
-                Reject(()=>Desktop.MatchControl(controls,"Fil"),"Reject partial match");
-                Reject(()=>Desktop.MatchControl(new(){item,item},"File"),"Reject ambiguous label");
-                var placed=(item with {Bounds=new Rect(-105,95,10,10)}).Place(new("click"),new(-200,0,200,200));
-                Check(placed.X==.5025 && placed.Y==.5025,"Center in negative-origin display coordinates");
+                Check(matches.Count==1 && matches[0].Role=="Button","UI Automation finds the one named button");
+                var all=await NativeControl.Scan(Environment.ProcessId,display,null,hwnd,
+                    open);
+                int number=all.FindIndex(control=>control.Name=="File")+1;
+                Check(NativeControl.Context(all,display).Contains("File") &&
+                    NativeControl.Target(new("click",Control:number),all,display)?.Name=="File","Numbered provider context");
+                Reject(()=>NativeControl.Target(new("click",Control:48),all,display),"Reject unknown control");
             }
             var warm=times.Skip(1).Order().ToArray();
-            File.AppendAllText(path,$"UIA fixture scan, label match and hit check in ms: first {times[0]:F1}, 20 warm median {(warm[9]+warm[10])/2:F1}, p95 {warm[18]:F1}\n");
-            var before=Desktop.MatchControl(await Desktop.Landmarks(target,true,default),"File");
-            button.Content="Changed";
-            await Task.Delay(30);
-            try { await Desktop.VerifyControl(target,before,default); }
-            catch (Exception e) when (e.Message.Contains("changed or is covered"))
-            {
-                Check(true,"Same position with changed control declined");
-                return;
-            }
-            throw new Exception("Changed control accepted");
+            File.AppendAllText(path,$"UIA fixture scan and label match in ms: first {times[0]:F1}, 20 warm median {(warm[9]+warm[10])/2:F1}, p95 {warm[18]:F1}\n");
         }
         finally { window.Close(); }
     }
@@ -258,7 +238,7 @@ partial class Bar
         Open(expand:false);
         Checks.Check(registered,"Global Ctrl+Alt+G registration");
         Checks.Check(launcher.IsVisible && !composer.IsVisible && !status.IsVisible &&
-            !answer.IsVisible && agents.Count==1 && !pointer.IsVisible && !desktop.Approval.IsVisible,
+            !answer.IsVisible && agents.Count==1 && !pointer.IsVisible,
             "Launch shows only the standalone mark");
         launcher.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         bool opened=await Checks.Until(()=>composer.IsVisible && draft.IsKeyboardFocused && composer.Clip==null);

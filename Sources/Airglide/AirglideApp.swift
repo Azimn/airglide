@@ -13,6 +13,7 @@ private final class CommandPanel: NSPanel {
     private var measured = CGSize(width: 90, height: 90)
     private var settle: Task<Void, Never>?
     private var dragOrigin: CGPoint?
+    private var dragStart: CGPoint?
     private var dock: PanelDock?
     private weak var owner: Worker?
 
@@ -43,12 +44,18 @@ private final class CommandPanel: NSPanel {
         contentView = controls
     }
 
+    // SwiftUI reports the drag in window coordinates, and the window moves with the drag.
+    // Measure on the screen instead, so moving the panel never feeds back into the drag.
     private func movePanel(_ translation: CGSize, ended: Bool) {
         guard let screen else { return }
         let origin = dragOrigin ?? anchor
-        let result = PanelPlacement.dragged(from: origin, translation: translation, in: screen.visibleFrame,
+        let mouse = NSEvent.mouseLocation
+        let start = dragStart ?? CGPoint(x: mouse.x - translation.width, y: mouse.y + translation.height)
+        let moved = PanelPlacement.screenTranslation(from: start, to: mouse)
+        let result = PanelPlacement.dragged(from: origin, translation: moved, in: screen.visibleFrame,
                                             panelWidth: measured.width, panelHeight: measured.height)
         dragOrigin = ended ? nil : origin
+        dragStart = ended ? nil : start
         anchor = result.anchor
         dock = result.dock
         resize()

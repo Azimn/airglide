@@ -356,6 +356,9 @@ sealed class MovieDesk : IMovieDesk
     internal bool ShowsPreview => preview.Source != null;
     internal string RevealText => reveal.Visibility == Visibility.Visible ? reveal.Content as string ?? "" : "";
     internal string InspectorText(Adjustment key) => inspector[key].value.Text;
+#if DEBUG
+    internal BitmapSource Picture() => EditingPictures.Render((FrameworkElement)window!.Content, window.Background);
+#endif
     internal void PressCancel() => ((Button)exporting.Children[2]).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 #endif
 }
@@ -441,17 +444,24 @@ static class StudioChecks
         MovieDesk.AllowExternalPlayer = false;
         try
         {
+            var clock = Stopwatch.StartNew();
             string opened = await Soon(tools.Perform($"open clip \"{clipPath}\"", display), "opening the clip");
+            EditingPictures.Note($"Movie desk: opened a {length:0} s clip of {new FileInfo(clipPath).Length:N0} bytes in {clock.ElapsedMilliseconds} ms on the {(real ? "ffmpeg" : "stand-in")} encoder, display {display.Id} {display.Frame.Width:0}x{display.Frame.Height:0}");
             await Settle();
             Checks.Check(opened == "Opened Fixture Clip" && studio.IsOpen && desk is { IsVisible: true, ShowsPreview: true } &&
                 Math.Abs(studio.Duration - length) < .5 && tools.ActiveDomain == EditingDomain.Movie,
                 "A quoted clip path opens the editor window with its first frame");
 
+            clock.Restart();
             await Soon(tools.Perform("Put the playhead at four seconds", display), "seek");
             await Soon(tools.Perform("Cut there", display), "cut");
             await Soon(tools.Perform("Zoom in a little", display), "zoom");
             string more = await Soon(tools.Perform("Go ten more", display), "follow-up");
+            EditingPictures.Note($"Movie desk: seek, cut and two zoom edits took {clock.ElapsedMilliseconds} ms");
             await Settle();
+            var desk0 = desk!.Picture();
+            EditingPictures.Save(desk0, "editing-studio");
+            EditingPictures.Note($"Movie desk: window picture {desk0.PixelWidth}x{desk0.PixelHeight} px");
             Checks.Check(studio.State is { Start: 4, Zoom: 125, Last: Adjustment.Zoom } && more == "Zoom  125%" &&
                 desk!.InspectorText(Adjustment.Zoom) == "125%", "Seek, trim and a relative follow-up reach the inspector");
 
@@ -481,7 +491,9 @@ static class StudioChecks
                 Directory.GetFiles(folder, "*.mp4").Select(System.IO.Path.GetFileName).SequenceEqual(new[] { "Fixture Clip.mp4" }),
                 "Canceling an export in progress stops it and leaves no file behind");
 
+            clock.Restart();
             string saved = await Soon(tools.Perform("Let's export this and title it I Love Me", display), "retry with the corrected name");
+            long exportMs = clock.ElapsedMilliseconds;
             await Settle();
             string output = System.IO.Path.Combine(folder, "I Love Me.mp4");
             Checks.Check(saved.Contains("I Love Me.mp4") && saved.Contains("replaced canceled \"Premature Draft\"") && File.Exists(output) &&
@@ -493,6 +505,7 @@ static class StudioChecks
             using var second = new Studio(engine);
             var report = await Soon(second.VerifyExport(output, length - 4), "reopening the export");
             string verified = await Soon(tools.Perform("verify export", display), "verify export");
+            EditingPictures.Note($"Movie desk: export of {length - 4:0} s took {exportMs} ms, {report.FileSizeBytes:N0} bytes · {report.Summary}");
             Checks.Check(report is { IsPlayable: true, HasVideo: true, FileSizeBytes: > 0 } && Math.Abs(report.Duration - (length - 4)) < .5 &&
                 verified.StartsWith("Verified I Love Me.mp4") && (!real || report is { HasAudio: true, VideoWidth: 640, VideoHeight: 360 }),
                 "The exported file reopens and decodes with the trimmed length → " + report.Summary);

@@ -173,7 +173,8 @@ sealed class LocalMediaVault
         string expanded = path;
         if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
             expanded = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[1..].TrimStart('/', '\\'));
-        return new UriBuilder { Scheme = Uri.UriSchemeFile, Host = "", Path = Path.GetFullPath(expanded) }.Uri;
+        // A literal percent sign in a file name stays one, as URL(fileURLWithPath:) keeps it on the Mac.
+        return new UriBuilder { Scheme = Uri.UriSchemeFile, Host = "", Path = Path.GetFullPath(expanded).Replace("%", "%25") }.Uri;
     }
 
     /// The file path an address stands for.
@@ -234,7 +235,11 @@ sealed class LocalMediaVault
             throw new UserIssue($"Local media file not found: {name}");
         if (!IsReadable(canonical))
             throw new UserIssue($"Access denied reading {name}. Check Windows file permissions.");
-        return FileUrl(canonical);
+        // The address handed on must name the very path that was checked.
+        var resolved = FileUrl(canonical);
+        if (!PathComparer.Equals(Canonicalize(PathOf(resolved)), canonical))
+            throw new UserIssue($"Access denied: '{name}' is outside explicitly selected local media.");
+        return resolved;
     }
 
     public async Task<IReadOnlyList<LocalMediaItem>> Discover(string? matching = null, Uri? explicitRoot = null, CancellationToken token = default)

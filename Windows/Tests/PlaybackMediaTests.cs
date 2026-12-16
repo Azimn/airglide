@@ -197,6 +197,35 @@ public sealed class PlaybackMediaTests
         finally { Directory.Delete(folder, true); }
     }
 
+    [Fact]
+    public async Task NamesWithPercentSignsAreFoundAndStayInside()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "AirglidePlaybackTools-" + Guid.NewGuid());
+        Directory.CreateDirectory(Path.Combine(folder, "a%2F..%2Fb"));
+        try
+        {
+            var names = new List<string> { "Movie%201.mp4", "50%25off.mp4", "a%41.mp4", "Clip #1 100%.mp4" };
+            if (!OperatingSystem.IsWindows()) names.Add("x?y.mp4");
+            foreach (string name in names) File.WriteAllBytes(Path.Combine(folder, name), new byte[16]);
+            string planted = Path.Combine(folder, "a%2F..%2Fb", "c%2F..%2F..%2Fd.mp4");
+            File.WriteAllBytes(planted, new byte[16]);
+            var vault = new LocalMediaVault(new FixedDecoder());
+            vault.Authorize(LocalMediaVault.FileUrl(folder));
+
+            foreach (string name in names)
+            {
+                string path = Path.Combine(folder, name);
+                Assert.Equal(path, LocalMediaVault.PathOf(LocalMediaVault.FileUrl(path)));
+                Assert.Equal(name, (await vault.Inspect(LocalMediaVault.FileUrl(path))).FileName);
+            }
+            var found = (await vault.Discover()).Select(item => item.FileName).ToList();
+            Assert.Equal(names.Append("c%2F..%2F..%2Fd.mp4").Order(StringComparer.Ordinal), found.Order(StringComparer.Ordinal));
+            // A name that looks like an escaped way out of the folder is only a name inside it.
+            Assert.Equal(planted, LocalMediaVault.PathOf(vault.ResolveAuthorized(planted)));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
     sealed class FixedDecoder : MediaDecoder
     {
         public Task<MediaProbe> Probe(string path, CancellationToken token = default) =>

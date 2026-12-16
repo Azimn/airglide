@@ -152,9 +152,11 @@ public class VoiceEditing
     {
         var detector = new Utterance();
         var chunk = Enumerable.Repeat(0.08f, 1600).ToArray();
-        foreach (double level in new[] { 0.0, 0.8, 0.8, 0, 0, 0, 0.9, 0, 0, 0 })
+        // Half a second of quiet inside a sentence does not end it.
+        foreach (double level in new[] { 0.0, 0.8, 0.8, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0 })
             Assert.Null(detector.Append(chunk, 16000, level));
-        Assert.NotNull(detector.Append(chunk, 16000, 0));
+        var ended = Enumerable.Range(0, 3).Select(_ => detector.Append(chunk, 16000, 0)).OfType<float[]>().ToList();
+        Assert.Single(ended);
         Assert.Null(detector.Append(chunk, 16000, 0));
     }
 }

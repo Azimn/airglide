@@ -438,6 +438,7 @@ sealed partial class Speech
         catch (Exception e) { output.TryComplete(e); }
     }
 
+    static readonly int Pause=(int)(new VoiceEndpoint.Timing().Pause.TotalMilliseconds/20);
     static async Task Detect(ChannelReader<byte[]> input,ChannelWriter<byte[]> output,Action<double> level,Func<bool> muted,CancellationToken token)
     {
         try
@@ -473,7 +474,8 @@ sealed partial class Speech
                 }
                 else quiet++;
                 phrase.Write(bytes);
-                if (quiet>=19 || phrase.Length>32000*20) Flush();
+                // The same pause ends a sentence in every speech engine.
+                if (quiet>=Pause || phrase.Length>32000*20) Flush();
             }
             Flush();
             output.TryComplete();

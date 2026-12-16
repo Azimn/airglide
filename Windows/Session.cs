@@ -244,6 +244,28 @@ partial class Bar
 }
 
 #if DEBUG
+static class CheckProgress
+{
+    static Timer? timer;
+
+    // While the checks run, their report is copied where the workflow prints it even when a run times out.
+    [System.Runtime.CompilerServices.ModuleInitializer]
+    internal static void Start()
+    {
+        if (Program.Option("--test") is not { } report) return;
+        timer = new Timer(_ =>
+        {
+            try
+            {
+                string folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
+                Directory.CreateDirectory(folder);
+                File.Copy(report,Path.Combine(folder,"checks-progress.txt"),true);
+            }
+            catch (IOException) { }
+        },null,20000,20000);
+    }
+}
+
 static class SessionChecks
 {
     static async Task Until(Func<bool> done, int milliseconds = 3000)
@@ -450,6 +472,82 @@ static class SessionDesktopChecks
         {
             bar.Dispose();
             ActionExecutionChecks.CloseNotepads(started);
+        }
+    }
+}
+
+static class SessionPictures
+{
+    // Draws the bars as they sit on the display, over a plain backdrop, at twice the size.
+    static void Picture(string name, IEnumerable<Window> windows)
+    {
+        var shown = windows.Where(window => window.IsVisible && window.Content is FrameworkElement { ActualWidth: > 0 }).ToList();
+        if (shown.Count == 0) { Checks.Skip("No bar was on screen for " + name); return; }
+        const double margin = 24, scale = 2;
+        double left = shown.Min(window => window.Left), top = shown.Min(window => window.Top);
+        double width = shown.Max(window => window.Left + window.ActualWidth) - left + 2 * margin;
+        double height = shown.Max(window => window.Top + ((FrameworkElement)window.Content).ActualHeight) - top + 2 * margin;
+        var visual = new DrawingVisual();
+        using (var context = visual.RenderOpen())
+        {
+            context.DrawRectangle(new LinearGradientBrush(Color.FromRgb(0x2E,0x3B,0x4E),Color.FromRgb(0x5B,0x6B,0x80),90),null,
+                new Rect(0,0,width,height));
+            foreach (var window in shown)
+            {
+                var content = (FrameworkElement)window.Content;
+                content.UpdateLayout();
+                context.DrawRectangle(new VisualBrush(content) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top },
+                    null,new Rect(window.Left - left + margin,window.Top - top + margin,content.ActualWidth,content.ActualHeight));
+            }
+        }
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(width * scale),(int)(height * scale),
+            96 * scale,96 * scale,PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        string folder = Path.Combine(Environment.CurrentDirectory,"artifacts");
+        Directory.CreateDirectory(folder);
+        using var file = File.Create(Path.Combine(folder,name + ".png"));
+        encoder.Save(file);
+    }
+
+    [Check]
+    static async Task TheBarIsPicturedInEachState()
+    {
+        var bar = new Bar(new());
+        try
+        {
+            bar.Open(expand:false);
+            var session = bar.Session;
+            await Task.Delay(700);
+            Picture("session-bar-idle",bar.Team);
+            bar.Open();
+            session.Draft = "Draft a note about Friday's launch";
+            await Task.Delay(700);
+            Picture("session-bar-composer",bar.Team);
+            session.Draft = "";
+            bar.Submit("Can you hear me?");
+            await Checks.Until(() => bar.Reads.Length > 0);
+            await Task.Delay(900);
+            Picture("session-bar-reply",bar.Team);
+            bar.Submit("Show my task history");
+            await Checks.Until(() => bar.Team.Exists(agent => agent.Asking));
+            await Task.Delay(700);
+            Checks.Check(bar.Team.Exists(agent => agent.Asking),"The review shows on the bar of the assistant that asks");
+            Picture("session-bar-review",bar.Team);
+            session.DenyReview();
+            await Checks.Until(() => !session.Running);
+            bar.Submit("/demo");
+            bar.Submit("Meanwhile, can you hear me?");
+            await Checks.Until(() => bar.Team.Count == 2 && bar.Team.All(agent => agent.IsVisible));
+            await Task.Delay(900);
+            Picture("session-bar-two-agents",bar.Team);
+            Checks.Check(bar.Team.Count == 2,"Two assistants are pictured side by side");
+        }
+        finally
+        {
+            bar.Dispose();
+            bar.Hide();
         }
     }
 }

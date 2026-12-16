@@ -343,10 +343,12 @@ sealed class VoicePreferences : DockPanel
                 "Loading voices without a key asks for the key");
 
             view.key.Password="fixture";
+            fixture.Delay=200;
             Click(view.load);
             Checks.Check(!view.form.IsEnabled && view.stop.Visibility==Visibility.Visible && !view.save.IsEnabled,
                 "The page is busy and offers Stop while voices load");
             await view.Pending.WaitAsync(TimeSpan.FromSeconds(5));
+            fixture.Delay=0;
             Checks.Check(view.message.Text=="" && view.picker.Items.Count==3 && view.picker.Visibility==Visibility.Visible &&
                 ((ComboBoxItem)view.picker.SelectedItem).Content is "Custom" && ((ComboBoxItem)view.picker.Items[1]).Content is "Adam",
                 "Both pages of voices are listed by name beside the custom voice ID");

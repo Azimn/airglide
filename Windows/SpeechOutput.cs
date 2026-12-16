@@ -16,33 +16,6 @@ sealed partial class SpeechOutput
     static partial void StoredKey(ref bool stored) => stored = Vault.Read(SpeechSettings.Account).Length > 0;
 }
 
-static partial class TranslationHandoff
-{
-    public static Task<TranslationResult> Handoff(string utterance,string targetLanguage,Profile settings,string? key=null,
-        string workspace="",CancellationToken token=default) =>
-        Handoff(utterance,targetLanguage,(prompt,cancel)=>ProviderText.Message(settings,key,prompt,cancel),workspace,token);
-}
-
-static partial class RecapHandoff
-{
-    public static Task<RecapDeck> Handoff(string request,IReadOnlyList<string> sessionEvents,RecapDeck currentDeck,
-        Profile settings,string? key=null,bool largeText=true,CancellationToken token=default) =>
-        Handoff(request,sessionEvents,currentDeck,(prompt,cancel)=>ProviderText.Message(settings,key,prompt,cancel),largeText,token);
-}
-
-file static class ProviderText
-{
-    /// Asks the selected model with text only and returns the message of its answer.
-    public static async Task<string> Message(Profile profile,string? key,string prompt,CancellationToken token)
-    {
-        if (key==null) return (await Provider.Next(profile,prompt,"",token)).Message ?? "";
-        using var request=Provider.Request(profile,key,prompt,"");
-        using var response=await Provider.Http.SendAsync(request,token);
-        response.EnsureSuccessStatusCode();
-        return Provider.Decode(profile,await response.Content.ReadAsStringAsync(token)).Message ?? "";
-    }
-}
-
 #if DEBUG
 static class SpeechOutputChecks
 {

@@ -929,3 +929,36 @@ static partial class RecapHandoff
         return Decode(raw, currentDeck, largeText);
     }
 }
+
+static partial class TranslationHandoff
+{
+    public static Task<TranslationResult> Handoff(string utterance, string targetLanguage, Profile settings, string? key = null,
+        string workspace = "", CancellationToken token = default) =>
+        Handoff(utterance, targetLanguage, settings, key, null, workspace, token);
+
+    internal static Task<TranslationResult> Handoff(string utterance, string targetLanguage, Profile settings, string? key,
+        HttpClient? session, string workspace = "", CancellationToken token = default) =>
+        Handoff(utterance, targetLanguage, (prompt, cancel) => ProviderText.Message(settings, key, session, prompt, cancel), workspace, token);
+}
+
+static partial class RecapHandoff
+{
+    public static Task<RecapDeck> Handoff(string request, IReadOnlyList<string> sessionEvents, RecapDeck currentDeck,
+        Profile settings, string? key = null, bool largeText = true, CancellationToken token = default) =>
+        Handoff(request, sessionEvents, currentDeck, settings, key, null, largeText, token);
+
+    internal static Task<RecapDeck> Handoff(string request, IReadOnlyList<string> sessionEvents, RecapDeck currentDeck,
+        Profile settings, string? key, HttpClient? session, bool largeText = true, CancellationToken token = default) =>
+        Handoff(request, sessionEvents, currentDeck,
+            (prompt, cancel) => ProviderText.Message(settings, key, session, prompt, cancel), largeText, token);
+}
+
+file static class ProviderText
+{
+    /// Asks the selected model the way the run loop does, without a picture, and returns the message of its answer.
+    public static async Task<string> Message(Profile profile, string? key, HttpClient? session, string prompt, CancellationToken token)
+    {
+        var client = key == null ? await Provider.Load(profile, token) : new Provider(profile, key, session);
+        return (await client.Next(prompt, Array.Empty<byte>(), Array.Empty<string>(), Array.Empty<Step>(), token: token)).Message ?? "";
+    }
+}

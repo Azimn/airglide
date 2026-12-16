@@ -467,7 +467,7 @@ partial class Bar
 
     void Refresh()
     {
-        speak.Content = prefs.Voice.Enabled ? "" : "";
+        speak.Content = session.Output.Enabled ? "" : "";
         logo.Busy = mic != null || worker.Busy;
         logo.State = Presentation.State;
         launcher.ToolTip = worker.Prompt.Length == 0 ? "Airglide" : worker.Prompt;

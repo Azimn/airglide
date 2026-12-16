@@ -456,4 +456,14 @@ public class WorkerStateTests
         release.SetResult();
         Assert.True(await later!);
     }
+
+    [Fact]
+    public async Task OnlyAStopIsSwallowedByAWorkerTask()
+    {
+        var stopped = WorkerTask.Run(token => Task.Delay(Timeout.Infinite, token));
+        stopped.Cancel();
+        await stopped.Value;
+        var timedOut = WorkerTask.Run(_ => Task.FromException(new TaskCanceledException("The request timed out.")));
+        await Assert.ThrowsAsync<TaskCanceledException>(() => timedOut.Value);
+    }
 }

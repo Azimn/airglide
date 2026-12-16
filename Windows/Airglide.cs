@@ -254,13 +254,17 @@ sealed partial class Bar : Window, IDisposable
         session.FocusBar = () => agents.Find(agent => agent.assistant == session.Current)?.SetExpanded(true);
         session.OpenSettings = () => Configure();
         session.OpenVoice = ConfigureVoice;
+        // Voice settings once lived with the models. They move to the speech output the first time.
+        if (!UserDefaults.Standard.Has(SpeechSettings.StorageKey) && prefs.Voice.Enabled)
+            try { session.SetOutput(session.Output with { Enabled = true, VoiceID = prefs.Voice.VoiceID, Model = prefs.Voice.Model }); }
+            catch (Exception e) { session.Status = "Voice · " + e.Message; }
         session.OpenRules = ShowRules;
         coaching = new CoachingOverlayView(session.Annotations,() => desktop.Screen,
             id => session.Annotations.Dismiss(id));
+        // A callout on a control follows it as its window moves, in the app the person works in.
+        coaching.FollowControls(() => desktop.FrontWindow);
         session.Changed += () =>
         {
-            // The older settings window and the speaker button read the voice from the preferences.
-            if (settings == null) prefs.Voice = session.Output;
             foreach (var agent in agents.ToArray()) agent.Redraw();
         };
         session.Meter.Changed += () =>

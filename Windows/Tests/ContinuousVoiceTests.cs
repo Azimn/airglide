@@ -446,9 +446,9 @@ public class ContinuousVoiceTests
         {
             new(0.15, 0),
             new(0.35, 0.35f), // Utterance 1 (Mandarin)
-            new(0.45, 0),
+            new(0.9, 0),
             new(0.35, 0.35f), // Utterance 2 (Duplicate Mandarin -> deduped)
-            new(0.45, 0),
+            new(0.9, 0),
             new(0.35, 0.35f), // Utterance 3 (Revised Mandarin)
             new(0.45, 0)
         });
@@ -597,7 +597,7 @@ public class ContinuousVoiceTests
         {
             new(0.1, 0),
             new(0.3, 0.35f), // Echo of host read-aloud -> suppressed
-            new(0.45, 0),
+            new(0.9, 0),
             new(0.3, 0.35f), // Distinct new Mandarin command -> allowed
             new(0.45, 0)
         });

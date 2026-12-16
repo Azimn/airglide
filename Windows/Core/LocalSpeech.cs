@@ -16,7 +16,8 @@ static class CommandLine
 sealed class Utterance
 {
     public double VoiceThreshold = 0.065;
-    public double SilenceSeconds = 0.38;
+    // The same pause ends a sentence in both speech engines.
+    public double SilenceSeconds = new VoiceEndpoint.Timing().Pause.TotalSeconds;
     public double MaxSeconds = 18;
     public double MinVoicedSeconds = 0.12;
     public double LeadInSeconds = 0.18;
@@ -210,9 +211,7 @@ sealed partial class LocalSpeech
                 return;
             }
             sounds.Append(rate, () => chunk);
-            double power = 0;
-            foreach (float sample in chunk) power += (double)sample * sample;
-            double level = Math.Min(1, Math.Sqrt(power / chunk.Length) * 10);
+            double level = SoundFloor.Level(chunk);
             onLevel(level);
             if (detector.Append(chunk, rate, level) is not { } samples) return;
             string? language = SpeechLocale.WhisperLanguageCode(Locale);
@@ -251,7 +250,7 @@ sealed partial class LocalSpeech
                 }
                 else await Task.Yield();
             }
-            Consume(new float[(int)(rate * 0.4)], rate);
+            Consume(new float[(int)(rate * (detector.SilenceSeconds + 0.05))], rate);
             if (decode is { } last) await last;
             if (generation == token)
             {

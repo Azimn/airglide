@@ -201,7 +201,7 @@ static partial class VoiceChecks
     [Check]
     static async Task LocalSpeechHearsARecordedFile()
     {
-        string wav = Recording((0.15, 0), (0.35, 0.35f), (0.45, 0), (0.35, 0.35f), (0.45, 0), (0.35, 0.35f), (0.45, 0));
+        string wav = Recording((0.15, 0), (0.35, 0.35f), (0.9, 0), (0.35, 0.35f), (0.9, 0), (0.35, 0.35f), (0.45, 0));
         try
         {
             int thread = Environment.CurrentManagedThreadId;

@@ -1,74 +1,161 @@
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
-using Drawing=System.Drawing;
 
 namespace Airglide;
 
-sealed class SideDesk
+// The window half of the side desk: a panel that never takes focus, the keyboard,
+// the clipboard or the pointer away from the display the person is working on.
+sealed partial class SideDesk
 {
     Window? panel;
     readonly Desktop pointer=new();
-    readonly Forms.Screen screen;
-    readonly Drawing.Rectangle bounds;
-    public SideDesk(Forms.Screen display) { screen=display; bounds=display.Bounds; }
 
+    public SideDesk(Forms.Screen display) : this(SystemDisplays.Display(display)) { }
+
+    /// The request without its placement words, or nothing when it does not name another display.
     public static string? Request(string words)
     {
-        var match=Regex.Match(words,@"(?i)\b(?:over on|on|onto|to) (?:the |my |your )?(?:other|second|secondary|external) (?:screen|monitor|display)\b");
-        if (!match.Success) return null;
-        return (words[..match.Index].Trim(' ',',','.',':')+" "+words[(match.Index+match.Length)..].Trim(' ',',','.',':','?','!')).Trim();
+        var request=new DisplayRequest(words);
+        return request.Secondary ? request.Prompt : null;
     }
-    public static Step? Note(string words,Step? previous)
+    public static Step? Note(string words,Step? previous)=>DisplayRequest.Note(words,previous);
+
+    partial void ScreenMatches(DisplayDescriptor descriptor,ref bool matches)
     {
-        var match=Regex.Match(words,@"(?i)^(?:please )?(write|type|append|add)(?: a note(?: saying| that says)?)?[: ]+(.+)$");
-        if (!match.Success) return null;
-        string body=match.Groups[2].Value;
-        if (match.Groups[1].Value.ToLowerInvariant() is "append" or "add")
-        {
-            if (previous?.Action!="document") throw new Exception("Write a note on the other screen first.");
-            body=previous.Text+"\n"+body;
-        }
-        return new("document",Title:"Notes",Text:body);
+        var display=descriptor.Desktop;
+        matches=SystemDisplays.Screen(display) is { } screen && SystemDisplays.Area(screen.Bounds)==display.Bounds;
     }
 
-    public void Close() { panel?.Close(); pointer.Clear(); }
-    public void Show(Step content)
+    partial void OrderOut()
     {
-        if (!Forms.Screen.AllScreens.Any(s=>s.DeviceName==screen.DeviceName && s.Bounds==bounds))
-            throw new Exception("The display changed. Ask again.");
-        var area=screen.WorkingArea;
-        bool fresh=panel==null;
-        if (fresh)
+        var window=panel;
+        panel=null;
+        window?.Close();
+        pointer.Clear();
+    }
+
+    partial void Present(Step content,object? image,DisplayDescriptor descriptor)
+    {
+        var frame=PanelFrame(descriptor);
+        double scale=descriptor.Scale;
+        if (panel==null)
         {
-            panel=new Window { ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None,
-                ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,Topmost=true };
-            panel.Closed+=(_,_)=>{panel=null; pointer.Clear();};
-            panel.SourceInitialized+=(_,_)=>Desktop.NoActivate(new WindowInteropHelper(panel).Handle);
+            var created=new Window { ShowActivated=false,ShowInTaskbar=false,WindowStyle=WindowStyle.None,
+                ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,Topmost=true,
+                Focusable=false,WindowStartupLocation=WindowStartupLocation.Manual };
+            created.Closed+=(_,_)=>{ if (panel==created) { panel=null; IsOpen=false; pointer.Clear(); } };
+            created.SourceInitialized+=(_,_)=>Desktop.NoActivate(new WindowInteropHelper(created).Handle);
+            panel=created;
         }
-        var window=panel!;
-        double scale=VisualTreeHelper.GetDpi(Application.Current.MainWindow).DpiScaleX;
-        window.Width=Math.Min(960,area.Width*.82/scale);
-        window.Height=Math.Min(680,area.Height*.8/scale);
-        window.Left=(area.Left+area.Width/2)/scale-window.Width/2;
-        window.Top=(area.Top+area.Height/2)/scale-window.Height/2;
+        var window=panel;
+        window.Width=frame.Width/scale;
+        window.Height=frame.Height/scale;
+        window.Left=frame.X/scale;
+        window.Top=frame.Y/scale;
         var view=new DockPanel {Margin=new(28)};
         var heading=new DockPanel {Margin=new(0,0,0,22)};
-        var close=Glyph("\uE711",Close,"Close");
+        var close=Glyph("",Close,"Close second display window");
+        close.Focusable=false;
         DockPanel.SetDock(close,Dock.Right);
         heading.Children.Add(close);
         heading.Children.Add(new Mark(32));
-        heading.Children.Add(new TextBlock {Text=content.Title??"Airglide",FontSize=20,Margin=new(12,1,0,0),FontWeight=FontWeights.SemiBold});
+        heading.Children.Add(new TextBlock {Text=content.Title??"Airglide",FontSize=20,Margin=new(12,1,0,0),
+            FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
         DockPanel.SetDock(heading,Dock.Top);
         view.Children.Add(heading);
-        if (content.Action is "bar" or "donut") view.Children.Add(new Image {Source=Tools.Render(content)});
+        var picture=image as ImageSource ?? (content.Action is "bar" or "donut" ? Tools.Render(content) : null);
+        if (picture!=null) view.Children.Add(new Image {Source=picture});
         else view.Children.Add(new ScrollViewer {Content=new TextBlock {Text=content.Text,TextWrapping=TextWrapping.Wrap,
-            FontSize=24,LineHeight=34},VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+            FontSize=24,LineHeight=34},VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Focusable=false});
         window.Content=new Border {Child=view,Background=Brushes.White,CornerRadius=new(24)};
         window.Show();
+        // Place the panel in the pixels of its own display, whatever scale the other displays use.
+        nint handle=new WindowInteropHelper(window).Handle;
+        const uint noZOrder=0x0004,noActivate=0x0010;
+        SetWindowPos(handle,0,(int)Math.Round(frame.X),(int)Math.Round(frame.Y),
+            (int)Math.Round(frame.Width),(int)Math.Round(frame.Height),noZOrder|noActivate);
         var move=new TranslateTransform();
         view.RenderTransform=move;
         Ease(move,TranslateTransform.YProperty,16,0,300);
-        pointer.Screen=bounds;
+        var bounds=descriptor.Bounds;
+        pointer.Screen=new((int)bounds.X,(int)bounds.Y,(int)bounds.Width,(int)bounds.Height);
         pointer.Show(new("point","",.73,.25));
     }
+
+    [DllImport("user32")] static extern bool SetWindowPos(nint window,nint after,int x,int y,int width,int height,uint flags);
+
+#if DEBUG
+    [StructLayout(LayoutKind.Sequential)] struct Edges { public int Left,Top,Right,Bottom; }
+    [DllImport("user32")] static extern bool GetWindowRect(nint window,out Edges edges);
+    [DllImport("user32")] static extern int GetWindowLong(nint window,int index);
+
+    sealed class Scripted : DisplayTopologyProviding
+    {
+        public DisplayTopology? Topology;
+        public DisplayTopology CurrentTopology()=>Topology??DisplayTopology.Current();
+    }
+
+    [Check]
+    static async Task SidePanelKeepsFocusCursorAndContentAcrossDisplayChanges()
+    {
+        var topology=DisplayTopology.Current();
+        var host=SystemDisplays.Host();
+        // With one display the panel is exercised on that display. A real second display is used when present.
+        var resolution=DisplayRequest.ResolveSecondary(host,topology,allowSingleDisplayFallback:true);
+        if (resolution.IsFallback) Checks.Check(true,"SKIP  Drawing on a real second display needs a second display");
+        var target=resolution.Display;
+        var descriptor=topology.Descriptor(target.Id)!;
+        var provider=new Scripted();
+        var control=new HumanControlCoordinator(secureInputCheck:()=>false);
+        var side=new SideDesk(target,provider);
+        var cursor=Forms.Cursor.Position;
+        nint foreground=Desktop.Foreground();
+        var note=new Step("document",Title:"Notes",Text:"Launch at noon");
+        try
+        {
+            side.Show(note,host:resolution.IsFallback ? null : host,control:control);
+            await Task.Delay(350);
+            nint handle=new WindowInteropHelper(side.panel!).Handle;
+            Checks.Check(side.IsOpen && side.panel!.IsVisible && side.LastFocusCheck?.Preserved==true &&
+                Desktop.Foreground()==foreground && Forms.Cursor.Position==cursor && !side.panel.IsActive,
+                "The side panel opens without taking focus, the active window or the cursor");
+            Checks.Check((GetWindowLong(handle,-20)&0x08000000)!=0,"The side panel can never become the active window");
+            GetWindowRect(handle,out var edges);
+            var placed=new CGRect(edges.Left,edges.Top,edges.Right-edges.Left,edges.Bottom-edges.Top);
+            var expected=PanelFrame(descriptor);
+            Checks.Check(descriptor.VisibleFrame.Contains(placed.InsetBy(2,2)) &&
+                Math.Abs(placed.MidX-expected.MidX)<=2 && Math.Abs(placed.MidY-expected.MidY)<=2,
+                $"The side panel is centered inside its display's work area at {descriptor.Scale:0.##}× scale");
+            Checks.Check(control.Owner is ControlOwner.Idle && control.LastContention==null &&
+                control.ObserveHumanTyping(host.Id)==null,
+                "Drawing on the side panel never claims the shared pointer or keyboard");
+
+            // The display disappears: the window closes and the content waits for a retry.
+            var seen=new List<SideDeskTopologyEvent>();
+            side.ObserveDisplayChanges(host,seen.Add);
+            provider.Topology=new(topology.Displays.Where(d=>d.Id!=target.Id || resolution.IsFallback)
+                .Select(d=>d.Id==target.Id ? new DisplayDescriptor(d.Id,d.Bounds,d.Frame,d.VisibleFrame,d.IsMain,d.IsBuiltin,
+                    true,null,true,d.Name,d.Scale) : d));
+            DisplayTopology.NotifyScreenParametersChanged();
+            Checks.Check(seen.Count==1 && seen[0] is SideDeskTopologyEvent.Disconnected {PreservedContent:true}
+                or SideDeskTopologyEvent.BecameMirrored {PreservedContent:true} or SideDeskTopologyEvent.Invalid {PreservedContent:true} &&
+                !side.IsOpen && side.panel==null && side.LastContent==note,
+                "A display that disconnects or becomes mirrored closes the panel and keeps its content");
+            string issue="";
+            try { side.Show(note,host:host); } catch (UserIssue e) { issue=e.Message; }
+            Checks.Check(issue.Length>0 && !side.IsOpen,"Nothing is drawn while the display is unavailable: "+issue);
+
+            // The display returns and the same content opens again.
+            provider.Topology=null;
+            side.Show(side.LastContent!,host:resolution.IsFallback ? null : host);
+            await Task.Delay(200);
+            Checks.Check(side.IsOpen && side.panel!=null && Desktop.Foreground()==foreground && Forms.Cursor.Position==cursor,
+                "The content opens again after the display returns, still without taking focus");
+            var payload=side.HandoffToPrimary();
+            Checks.Check(payload?.Content==note && !side.IsOpen && side.panel==null,
+                "Handing back to the main display closes the panel and returns its content");
+        }
+        finally { side.Close(); }
+    }
+#endif
 }

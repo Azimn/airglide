@@ -452,7 +452,7 @@ sealed partial class Worker
         var target = new CGPoint(Math.Min(size.Width - 1, (step.X ?? 0) * size.Width),
             Math.Min(size.Height - 1, (step.Y ?? 0) * size.Height));
         var move = new Flight(Flight?.Target ?? CursorHome, target) { Click = step.Action == "click" };
-        if (step.Action == "point") move = move with { Callout = step.Message };
+        if (step.Action == "point") move = move with { Callout = step.Message.Length == 0 ? null : step.Message };
         if (step.Action == "highlight" && step.Width is { } width && step.Height is { } height)
             move = move with { Highlight = new CGRect(target, new CGSize(width * size.Width, height * size.Height)) };
         Flight = move;

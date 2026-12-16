@@ -232,6 +232,77 @@ static partial class PlaybackChecks
         finally { Remove(folder); }
     }
 
+    /// Describes the tone the next check writes itself, so that check needs no media tools.
+    sealed class ToneDecoder : MediaDecoder
+    {
+        public Task<MediaProbe> Probe(string path, CancellationToken token = default) =>
+            Task.FromResult(new MediaProbe(3, false, true, null));
+        public Task<DecodedFrame?> Frame(string path, double seconds, int width, int height, CancellationToken token = default) =>
+            Task.FromResult<DecodedFrame?>(null);
+    }
+
+    [Check]
+    static async Task WindowsPlaysASelectedSoundFile()
+    {
+        string folder = Scratch();
+        try
+        {
+            // Three seconds of a quiet 440 Hz tone, written as a plain WAV file.
+            string tone = Path.Combine(folder, "Tone.wav");
+            const int rate = 8000, count = rate * 3;
+            using (var writer = new BinaryWriter(File.Create(tone)))
+            {
+                writer.Write(Encoding.ASCII.GetBytes("RIFF")); writer.Write(36 + count * 2); writer.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+                writer.Write(16); writer.Write((short)1); writer.Write((short)1); writer.Write(rate); writer.Write(rate * 2);
+                writer.Write((short)2); writer.Write((short)16); writer.Write(Encoding.ASCII.GetBytes("data")); writer.Write(count * 2);
+                for (int index = 0; index < count; index++) writer.Write((short)(Math.Sin(index * 2 * Math.PI * 440 / rate) * 2000));
+            }
+
+            var vault = new LocalMediaVault(new ToneDecoder());
+            var transport = new WindowsMediaTransport();
+            var tools = new PlaybackTools(vault, new LocalAVMediaPlayer(vault, transport));
+            Desktop desktop = new() { Screen = Forms.Screen.PrimaryScreen!.Bounds };
+            tools.AuthorizeLocalMedia(LocalMediaVault.FileUrl(tone));
+
+            var clock = Stopwatch.StartNew();
+            string reply = await tools.Perform("Open local media " + tone, desktop);
+            Checks.Check(reply == "Opened local media 'Tone.wav' (duration=0:03.0, hasAudio=true)." && clock.Elapsed < TimeSpan.FromSeconds(8),
+                "A selected sound file opens without waiting on Windows forever → " + reply);
+
+            await tools.Perform("Mute audio", desktop);
+            await tools.Perform("Resume playback", desktop);
+            await Task.Delay(500);
+            var verification = await tools.VerifyAdvancingPosition(300);
+            reply = await tools.Perform("Pause playback", desktop);
+            var rested = await tools.InspectPlaybackState();
+            await Task.Delay(250);
+            var later = await tools.InspectPlaybackState();
+            Checks.Check(later == rested with { ObservedAt = later.ObservedAt } &&
+                later is { Transport: PlaybackTransportState.Paused, IsMuted: true, PositionSeconds: >= 0 and < 3 } && !verification.AudibleConfirmed,
+                "A paused player rests exactly where it stopped, and muted playback is never called audible → " + reply);
+            if (transport.Rendering && !verification.PositionAdvanced)
+                Checks.Check(!verification.Verified, "SKIP  Playing through Windows (it opened the file but did not advance it, as happens without an audio output), and playback is reported as unverified");
+            else
+            {
+                Checks.Check(verification.Verified && later.PositionSeconds > 0.3, "Playback advances while it plays");
+                if (transport.Rendering) Checks.Check(true, "Windows itself played the file");
+                else Checks.Check(true, "SKIP  Playing through Windows, so a clock kept time (" + (transport.Failure ?? "the file did not open") + ")");
+            }
+
+            reply = await tools.Perform("Seek player to 1.5 and pause", desktop);
+            var sought = await tools.InspectPlaybackState();
+            Checks.Check(sought.PositionSeconds == 1.5 && reply == "Seeked 'Tone.wav' to 0:01.5 [paused].", reply);
+            string outside = "";
+            try { await tools.Perform("Seek player to 9", desktop); }
+            catch (UserIssue issue) { outside = issue.Message; }
+            Checks.Check(outside == "Seek target 9.00s is outside media duration.", outside);
+            await tools.Perform("Stop playback", desktop);
+            Checks.Check((await tools.InspectPlaybackState()) is { Transport: PlaybackTransportState.Stopped, PositionSeconds: 0 },
+                "Stopping returns the player to the start");
+        }
+        finally { Remove(folder); }
+    }
+
     [Check]
     static async Task SoundIsAttributedToItsSource()
     {

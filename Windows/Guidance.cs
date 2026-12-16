@@ -115,6 +115,8 @@ sealed partial class Desktop
         Shape.Shape? border;
         Shape.Shape[] arrowMain = Array.Empty<Shape.Shape>(), arrowArm = Array.Empty<Shape.Shape>();
         double labelWidth, borderLength, arrowLength, noteWidth, noteHeight;
+        // The flight is timed from its first drawn frame, so building it never eats the start of the motion.
+        long? began;
         bool ticking;
 
         public FlightStage(Flight flight, CGRect display, double scale, CGSize bounds)
@@ -123,21 +125,20 @@ sealed partial class Desktop
             this.display = display;
             this.scale = scale;
             this.bounds = bounds;
-            var first = FlightPose.At(flight, Elapsed, reduce);
+            var first = FlightPose.At(flight, 0, reduce);
             var content = PointerContent();
             if (flight.Highlight is CGRect box)
                 highlight = Overlay.Rent(HighlightContent(box), Pixels(FlightWindows.HighlightFrame(box)));
             if (flight.Callout is { Length: > 0 } note) callout = CalloutOverlay(note);
             pointer = Overlay.Rent(content, Pixels(FlightWindows.PointerFrame(first.Point, labelWidth)));
             Apply(first);
-            if (!reduce && Elapsed < flight.SettledElapsed)
+            if (!reduce)
             {
                 ticking = true;
                 CompositionTarget.Rendering += Frame;
             }
         }
 
-        double Elapsed => Math.Max(0, (DateTimeOffset.UtcNow - flight.Start).TotalSeconds);
         CGRect Pixels(CGRect local) => FlightWindows.ToPixels(local, display, scale);
 
         public (nint, CGRect)[] Windows => new[] { pointer, highlight, callout }.Where(o => o != null)
@@ -145,7 +146,8 @@ sealed partial class Desktop
 
         void Frame(object? sender, EventArgs args)
         {
-            double elapsed = Elapsed;
+            began ??= Stopwatch.GetTimestamp();
+            double elapsed = Stopwatch.GetElapsedTime(began.Value).TotalSeconds;
             Apply(FlightPose.At(flight, Math.Min(elapsed, flight.SettledElapsed), false));
             if (elapsed >= flight.SettledElapsed) Rest();
         }

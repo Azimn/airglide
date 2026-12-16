@@ -362,7 +362,11 @@ sealed partial class SoundMonitor
         }
 
         public void Analyze(float[] samples, double rate) => queue.Writer.TryWrite((samples, rate, null));
-        public void Mark(Action marker) => queue.Writer.TryWrite((null, 0, marker));
+        public void Mark(Action marker)
+        {
+            // A closed stream has nothing left to wait for.
+            if (!queue.Writer.TryWrite((null, 0, marker))) marker();
+        }
         public void Close() => queue.Writer.TryComplete();
     }
 

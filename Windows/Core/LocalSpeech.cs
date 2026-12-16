@@ -366,7 +366,9 @@ sealed partial class LocalSpeech
             int context = Math.Min(1500, Math.Max(384, (int)(samples.Length / rate * 50) + 120));
             var args = WhisperArguments(model, url, context, language);
             byte[] output = await LocalProcess.Whisper.Run(args, token).ConfigureAwait(false);
-            return Encoding.UTF8.GetString(output).Trim();
+            string text = Encoding.UTF8.GetString(output).Trim();
+            // The decoder labels a sound that is not speech in brackets, such as [BLANK_AUDIO].
+            return text.StartsWith('[') && text.EndsWith(']') ? "" : text;
         }
         finally
         {

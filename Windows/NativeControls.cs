@@ -93,7 +93,10 @@ sealed partial class NativeControl
         if (token.IsCancellationRequested || !IsFront(window, pid)) return new();
 
         var liveControls = outcome.Controls.Where(control => control.Surface.IsLiveOuter).ToList();
-        if (ordinalQuery == null) return liveControls;
+        // A label names one control the same way pointing at it does, so a tab never competes with its button.
+        if (ordinalQuery == null)
+            return label == null ? liveControls : ControlGrounder.OneTarget(liveControls, control => control.Frame,
+                control => control.Role, control => control.PreferredAction.IsNativeScoped);
 
         var nodes = liveControls.Select((control, index) => control.ToControlNode(index + 1, pid));
         var lists = SnapshotSelector.OrderedLists(nodes);

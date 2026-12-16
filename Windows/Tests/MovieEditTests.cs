@@ -61,6 +61,8 @@ public class MovieEditTests
             Edit.ParseSequence("saturation 120 and go ten more", null));
         Assert.Equal(new[] { Edit.Undo }, Edit.ParseSequence("No, I don't like that. Go back.", null));
         Assert.Empty(Edit.ParseSequence("What a lovely day", null));
+        Assert.Equal(new[] { Edit.Export("I Love Me") }, Edit.ParseSequence("Let's export this and title it I Love Me", null));
+        Assert.Equal(new[] { Edit.Cut, Edit.Export("Short Cut") }, Edit.ParseSequence("cut there and export as short cut", null));
         Assert.Equal(new[] { Edit.Seek(4), Edit.Cut }, Edit.ParseSequence("Go to 0:04; cut there", null));
     }
 

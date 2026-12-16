@@ -486,6 +486,7 @@ static class StudioChecks
             await Settle();
             string output = System.IO.Path.Combine(folder, "I Love Me.mp4");
             Checks.Check(saved.Contains("I Love Me.mp4") && saved.Contains("replaced canceled \"Premature Draft\"") && File.Exists(output) &&
+                Directory.GetFiles(folder, "*.mp4").Length == 2 &&
                 studio.Exported == output && desk!.RevealText == "Show I Love Me.mp4 in File Explorer",
                 "Retrying with the corrected name saves that file → " + saved);
 

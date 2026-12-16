@@ -95,7 +95,8 @@ sealed record Edit(string Name, double Amount = 0, bool Relative = false, string
                     if (edit.Control is Adjustment key) runningLast = key;
                     results.Add(edit);
                 }
-                if (results.Count > 1) return results;
+                // "Export this and title it …" names one export, it does not ask for two.
+                if (results.Count > 1 && results.Count(edit => edit.Name == "export") <= 1) return results;
             }
             // Several sentences that are each an edit are several edits, not one read across the pauses.
             var spoken = ParseClauses(words, last);

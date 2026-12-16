@@ -194,6 +194,7 @@ public class EditingToolsTests : IDisposable
             string exportReply = await tools.Perform("Let's export this and title it I Love Me", display);
             Assert.Contains("I Love Me.mp4", exportReply);
             Assert.Contains("replaced canceled \"Premature Draft\"", exportReply);
+            Assert.False(File.Exists(Path.Combine(tempDir, "Sequence.mp4")));
             var report = Assert.IsType<ExportReport>(tools.Studio.LastExportReport);
             Assert.True(report.IsPlayable);
             Assert.True(report.HasVideo);

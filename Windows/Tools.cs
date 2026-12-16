@@ -1,0 +1,156 @@
+global using System.Globalization;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
+
+namespace Airglide;
+
+/// The Windows half of the local tools: it opens the chart window, Notepad, File Explorer
+/// and Calculator. The grammar, the chart data and the saved files live in Core/Tools.cs.
+partial class Tools
+{
+    BitmapSource? lastImage;
+    Window? chartView;
+
+    partial void Forked(Tools copy) => copy.chartView = null;
+
+    /// Opens the last reply, document or chart on the other display.
+    public string ShowLast(SideDesk side, string? fallback)
+    {
+        if (LastOutput != null) side.Show(LastOutput);
+        else if (!string.IsNullOrEmpty(fallback)) side.Show(new("answer", Text: fallback));
+        else throw new UserIssue("Select a reply, document or chart to open on the other screen.");
+        return "Opened on the other screen";
+    }
+
+    public async Task<Result> OnSide(string prompt, string lastReply, Profile? profile, SideDesk side, Desktop desktop, CancellationToken token)
+    {
+        if (DisplayRequest.IsTransferCommand(prompt.ToLowerInvariant().Trim('.', '!', '?', ' ')))
+            return new(ShowLast(side, lastReply));
+        var step = DisplayRequest.Note(prompt, LastOutput) ?? Direct(prompt);
+        if (step == null && profile?.Kind == Profile.Tools)
+            step = await (await Provider.Load(profile, token)).Plan(prompt, Context, token);
+        token.ThrowIfCancellationRequested();
+        if (step == null) throw new UserIssue("Try “write a note saying Hello on the other screen” or select Windows tools.");
+        return await Perform(step, desktop, token, side);
+    }
+
+    public async Task<Result> Perform(Step step, Desktop desktop, CancellationToken token, SideDesk? side = null)
+    {
+        if (step.Action == "answer")
+        {
+            string reply = KeepAnswer(step);
+            lastImage = null;
+            side?.Show(step);
+            return new(reply);
+        }
+        if (step.Action == "summary") step = Summary();
+        if (step.Action == "reveal" && side != null) throw new UserIssue("File Explorer requires foreground mode.");
+        string message = "";
+        async Task Produce()
+        {
+            switch (step.Action)
+            {
+                case "bar": case "donut":
+                    var chart = Chart(step);
+                    var rendered = ChartArtRenderer.RenderPNG(new ChartArt(chart));
+                    KeepChart(step, chart, rendered.Data);
+                    lastImage = Render(LastOutput!);
+                    if (side != null) { side.Show(LastOutput!); break; }
+                    ShowChart(chart.Title, lastImage, desktop);
+                    message = $"Opened {chart.Title} in Airglide";
+                    break;
+                case "document":
+                    var (title, file) = KeepDocument(step);
+                    lastImage = null;
+                    if (side != null) { side.Show(LastOutput!); break; }
+                    await Launch("notepad.exe", file, desktop, token);
+                    message = $"Opened {title} in Notepad";
+                    break;
+                case "reveal":
+                    await Launch("explorer.exe", RevealFolder(), desktop, token);
+                    message = "Here are your files";
+                    break;
+                case "calculate":
+                    var (expression, result) = KeepCalculation(step);
+                    lastImage = null;
+                    if (side != null)
+                    {
+                        // The other display shows the answer in Airglide's own panel.
+                        var shown = new Step("answer", Text: result, Title: "Calculator");
+                        KeepAnswer(shown);
+                        side.Show(shown);
+                        break;
+                    }
+                    if (await Calculator.Enter(expression, desktop, token)) { message = $"Calculated {expression}"; break; }
+                    string value = result[(result.IndexOf('=') + 2)..];
+                    OpenView("Airglide Calculator", new StackPanel { Margin = new(28), Children = {
+                        new TextBlock { Text = expression, Foreground = Ink("#566678"), FontSize = 20 },
+                        new TextBlock { Text = value, FontWeight = FontWeights.SemiBold, FontSize = 43, TextWrapping = TextWrapping.Wrap }
+                    } }, 490, 220, desktop);
+                    message = result;
+                    break;
+                default: throw new UserIssue("Unknown tool.");
+            }
+        }
+        if (side == null) await desktop.Exclusive(Produce, token);
+        else { await Produce(); message = "Opened on the other screen"; }
+        return new(message);
+    }
+
+    /// Shows a chart in its window. A revision replaces the picture in the window that is already open.
+    void ShowChart(string title, BitmapSource image, Desktop desktop)
+    {
+        if (chartView is { IsLoaded: true } open)
+        {
+            open.Title = title;
+            open.Content = new Image { Source = image };
+            desktop.MarkWindow(new WindowInteropHelper(open).Handle);
+            return;
+        }
+        var view = chartView = OpenView(title, new Image { Source = image }, 790, 510, desktop);
+        view.Closed += (_, _) => { if (chartView == view) chartView = null; };
+    }
+
+    /// Windows that hold results stay visible to captures, unlike the bar and its overlays.
+    internal const string Content = "Airglide content";
+
+    static Window OpenView(string title, UIElement view, int width, int height, Desktop desktop)
+    {
+        var window = new Window { Title = title, Content = view, Tag = Content, Width = Math.Min(width, SystemParameters.WorkArea.Width),
+            Height = Math.Min(height, SystemParameters.WorkArea.Height - 120), WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        window.Show();
+        desktop.MarkWindow(new WindowInteropHelper(window).Handle);
+        return window;
+    }
+
+    static async Task Launch(string app, string path, Desktop desktop, CancellationToken token)
+    {
+        var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), app));
+        info.ArgumentList.Add(path);
+        using var process = Process.Start(info) ?? throw new UserIssue($"Missing {app}.");
+        for (int i = 0; i < 30 && !process.HasExited; i++)
+        {
+            process.Refresh();
+            if (process.MainWindowHandle != 0) { desktop.MarkWindow(process.MainWindowHandle); break; }
+            await Task.Delay(30, token);
+        }
+    }
+
+    /// Opens File Explorer with one file selected, for drafts and exports.
+    public static void RevealFile(string path)
+    {
+        if (!File.Exists(path)) throw new UserIssue("Create a chart or document first.");
+        Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+            $"/select,\"{path}\""))?.Dispose();
+    }
+
+    /// The chart as shown in Airglide's windows: the saved picture's layout on a 1200 by 700 canvas.
+    public static BitmapSource Render(Step data)
+    {
+        var chart = data.Labels != null && data.Values != null ? new ChartData(data, null) : throw new UserIssue("Provide two to eight labeled, nonnegative values.");
+        return VisualRendering.Fitted(new ChartArt(chart).Scene(), 1200, 700);
+    }
+
+    /// The last chart exactly as it was saved, at 1560 by 930.
+    public BitmapSource? LastImage => lastImage;
+}

@@ -1,0 +1,91 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['Windows/**', '.github/workflows/windows.yml']
+  pull_request:
+    paths: ['Windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core tests on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Run the platform-neutral tests
+        run: dotnet test Windows/Tests --nologo
+      - name: Compile the Windows app
+        run: dotnet build Windows/Airglide.csproj --nologo
+
+  desktop:
+    name: Build and desktop checks
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: Windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Publish the portable build
+        run: ./build.ps1
+      - name: Build with checks
+        run: dotnet build Airglide.csproj --no-restore
+      - name: Run the built-in desktop checks
+        run: |
+          $binary = "./bin/Debug/net8.0-windows/win-x64/Airglide.exe"
+          $result = Start-Process $binary -ArgumentList "--test", "$PWD/checks.txt", "--animate", "--recordable" -PassThru -Wait
+          Get-Content ./checks.txt
+          if ($result.ExitCode -ne 0 -or !(Select-String -Path ./checks.txt -SimpleMatch "All selected checks passed.")) {
+            throw "Windows checks failed"
+          }
+      - name: Print the measurements and small previews of the pictures
+        if: always() && startsWith(github.ref, 'refs/heads/claude/')
+        run: |
+          # Work branches print what the checks saved, so a reviewer can read it from the log.
+          Get-ChildItem artifacts -Filter *.txt -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object {
+            Write-Output "REPORT-BEGIN $($_.Name)"
+            Get-Content $_.FullName
+            Write-Output "REPORT-END"
+          }
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem artifacts -Filter *.png -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -First 60 | ForEach-Object {
+            $image = [System.Drawing.Image]::FromFile($_.FullName)
+            $scale = [Math]::Min(1.0, 720.0 / $image.Width)
+            $small = New-Object System.Drawing.Bitmap $image, ([int][Math]::Max(1, $image.Width * $scale)), ([int][Math]::Max(1, $image.Height * $scale))
+            $stream = New-Object System.IO.MemoryStream
+            $small.Save($stream, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            Write-Output "PREVIEW-BEGIN $($_.Name)"
+            [Convert]::ToBase64String($stream.ToArray(), 'InsertLineBreaks')
+            Write-Output "PREVIEW-END"
+            $small.Dispose(); $image.Dispose(); $stream.Dispose()
+          }
+      - name: Keep the check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-checks
+          path: |
+            Windows/checks.txt
+            Windows/artifacts/**
+          if-no-files-found: ignore

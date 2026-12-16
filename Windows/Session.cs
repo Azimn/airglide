@@ -20,7 +20,8 @@ partial class Bar
 
         public CGSize Size => new(Math.Max(1,primary.desktop.Screen.Width),Math.Max(1,primary.desktop.Screen.Height));
         public string? ActiveApp => Front();
-        public bool MovieMode => Program.Option("--movie") != null;
+        public bool MovieMode => MovieFile != null;
+        public string? MovieFile => Program.Option("--movie");
         public SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display) => (worker, token) =>
         {
             var desktop = For(worker).desktop;
@@ -32,17 +33,6 @@ partial class Bar
             }
             return worker.Tools.OnSide(prompt,last?.Text ?? "",profile,worker.Side,desktop,token);
         };
-
-        public SessionWork? Edit(string prompt)
-        {
-            string words = Regex.Replace(prompt.ToLowerInvariant(),@"[,!?]","").Trim(' ','.');
-            if (Airglide.Edit.Parse(words) is not { } edit) return null;
-            return async (worker, token) =>
-            {
-                worker.Progress = edit.Name == "export" ? "Exporting movie" : "Editing";
-                return new(await primary.studio.Run(edit,token));
-            };
-        }
 
         static PermissionsCoordinator? permissions;
         static PermissionSnapshot Permissions

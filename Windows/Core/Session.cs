@@ -48,6 +48,8 @@ interface ISessionDesktop
     string? ActiveApp { get; }
     /// True when the app was started to edit one movie.
     bool MovieMode { get; }
+    /// The movie the app was started with, or nothing.
+    string? MovieFile { get; }
     /// Airglide may send input to other apps (Desktop Control).
     bool CanControl { get; }
     /// Airglide may read the screen (Screen Capture).
@@ -89,7 +91,6 @@ interface ISessionDesktop
     /// Translates one utterance with the model in use.
     Task<TranslationResult> Translate(string text, string language, Profile? config, CancellationToken token);
     SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display);
-    SessionWork? Edit(string prompt);
     /// Returns false when the front window was already in that state.
     bool SetFullScreen(bool enabled);
     /// The window in front, and a control in it, as an approval is given for them.
@@ -120,6 +121,8 @@ sealed class Session
         set { status = value; Publish(); }
     }
     public IReadOnlyList<Worker> Workers => team.Workers;
+    /// The running, finished and earlier tasks, for the task list.
+    public TaskOverviewSnapshot Snapshot() => team.Snapshot();
     public Worker? Selected => team.Selected;
     public Worker? PendingWorker { get; private set; }
     readonly WorkLane inputLane;
@@ -366,6 +369,9 @@ sealed class Session
         SilenceReply();
         Annotations.DismissAll();
         team.StopAll(inputLane: inputLane);
+        foreach (var pending in closing.Values) pending.Cancel();
+        closing.Clear();
+        hovered.Clear();
         team = new WorkerCoordinator();
         UpdatePanels();
         ResolveApproval(false);
@@ -383,7 +389,7 @@ sealed class Session
 
     // All requests hold the input lane until the decision and the target recheck.
     async Task Confirm(Step step, Worker worker, CancellationToken token, string? controlName = null,
-        CGRect? controlFrame = null, bool required = false)
+        CGRect? controlFrame = null, bool required = false, Step? command = null)
     {
         token.ThrowIfCancellationRequested();
         if (takeover.ExplicitHumanControl)
@@ -395,6 +401,19 @@ sealed class Session
         {
             var context = Desktop.ReviewContext(worker.Title, Settings, Target(), automatic) with { DraftOnly = worker.Plan.DraftOnly };
             switch (ReviewPolicy.Evaluate(step, controlName, context))
+            {
+                case ReviewDecision.Allow: return;
+                case ReviewDecision.MissingConsent missing: throw new UserIssue(missing.Message);
+                case ReviewDecision.Block block: throw new UserIssue(block.Message);
+                case ReviewDecision.RequireReview needed: request = needed.Request; break;
+                default: throw new UserIssue("Review dismissed.");
+            }
+        }
+        else if (command != null)
+        {
+            // A local tool asks first only where the review policy says so.
+            var context = Desktop.ReviewContext(worker.Title, Settings, Target(), automatic) with { DraftOnly = worker.Plan.DraftOnly };
+            switch (ReviewPolicy.EvaluateCommand(command, context))
             {
                 case ReviewDecision.Allow: return;
                 case ReviewDecision.MissingConsent missing: throw new UserIssue(missing.Message);
@@ -712,12 +731,19 @@ sealed class Session
                 RunRequest("In parallel, task history", false, history: snapshot);
                 return true;
             }
-            var report = team.SpawnWorker(select: false);
+            var report = Workers.FirstOrDefault(worker => worker.IsTaskList && !worker.Running);
+            if (report == null)
+            {
+                if (Workers.Count >= WorkerCoordinator.MaxAssistants) { Status = WorkerCoordinator.AtCapacity; return true; }
+                report = team.SpawnWorker(select: false);
+                report.IsTaskList = true;
+            }
             report.Title = "Tasks";
             report.LocalOnlyReply = true;
             report.Result = new Reply(snapshot.FormattedReport(query == TaskListQuery.FullHistory));
             UpdatePanels();
             Select(report);
+            CloseWhenDone(report);
             return true;
         }
         if (text is "stop" or "disconnect" or "emergency stop") { Stop(); return true; }
@@ -783,26 +809,29 @@ sealed class Session
     }
 
     /// Stops one task at its next safe boundary and leaves the others alone.
-    public void CancelTask(Worker worker)
+    public void CancelTask(Worker worker, bool clearWaiting = true)
     {
+        if (clearWaiting) worker.Waiting.Clear();
         if (PendingWorker == worker) ResolveApproval(false);
         if (Selected == worker) SilenceReply();
         Annotations.DismissWorker(worker.Id);
         team.CancelWorker(worker.Id, "Stopped by user", inputLane);
         worker.Progress = "Stopped";
         Publish();
+        if (clearWaiting) CloseWhenDone(worker);
     }
 
     static readonly Regex correction = new(@"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*");
 
-    void RunRequest(string input, bool spoken, Rule? sourceRule = null, TaskOverviewSnapshot? history = null)
+    void RunRequest(string input, bool spoken, Rule? sourceRule = null, TaskOverviewSnapshot? history = null,
+        Worker? waiting = null)
     {
         var request = new Assignment(input);
         string goal = request.Prompt;
         if (!request.Parallel && Selected is { Running: true } interrupted && correction.Match(goal) is { Success: true } prefix)
         {
             string previousGoal = interrupted.Title;
-            CancelTask(interrupted);
+            CancelTask(interrupted, clearWaiting: false);
             interrupted.Previous.Add("Interrupted request: " + Prefix(previousGoal));
             goal = goal[prefix.Length..];
         }
@@ -878,10 +907,8 @@ sealed class Session
             Status = e.Message;
             return;
         }
-        var movie = tool == null && !secondary && !preview && !hearingCheck && target == null && direct == null && click == null
-            ? Desktop.Edit(prompt) : null;
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
-            direct == null && (Desktop.MovieMode || movie != null);
+            direct == null && (Desktop.MovieMode || Edit.Parse(prompt, Adjustment.Zoom) != null);
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
             direct != null || target != null || click != null || edit != null))
         {
@@ -900,8 +927,39 @@ sealed class Session
             return;
         }
 
+        // A request without a parallel cue waits for the busy assistant instead of starting another one.
+        if (waiting == null && !request.Parallel && Selected is { Running: true } busy)
+        {
+            if (hearingCheck && !secondary)
+            {
+                string answer = spoken ? "Yes, I can hear you" : "I can read your message";
+                Status = answer;
+                if (spoken) narration.SpeakReply(answer);
+                return;
+            }
+            if (busy.Waiting.Count >= WorkerCoordinator.MaxWaiting)
+            {
+                Status = WorkerCoordinator.QueueFull;
+                return;
+            }
+            busy.Waiting.Add(new WaitingRequest(input, spoken, sourceRule));
+            ShowWaiting(busy);
+            return;
+        }
         Worker worker;
-        if (!request.Parallel && Selected is { Running: false } idle) worker = idle;
+        if (waiting != null) worker = waiting;
+        else if (!request.Parallel && Selected is { Running: false } idle) worker = idle;
+        else if (Workers.Count >= WorkerCoordinator.MaxAssistants)
+        {
+            // At the cap a finished extra assistant takes the request, or it is refused.
+            if (Workers.Skip(1).LastOrDefault(other => !other.Running && PendingWorker != other) is not { } free)
+            {
+                Status = WorkerCoordinator.AtCapacity;
+                return;
+            }
+            worker = free;
+            free.IsTaskList = false;
+        }
         else
         {
             worker = team.SpawnWorker(request.Parallel ? null : Selected, select: false);
@@ -912,6 +970,7 @@ sealed class Session
         if (secondary && !Compact) Fold();
         if (!Compact && worker != Selected) Fold();
         team.Select(worker);
+        KeepOpen(worker);
         Annotations.DismissWorker(worker.Id);
         worker.ClearCursor();
         ulong generation = worker.BeginTask(prompt);
@@ -920,6 +979,7 @@ sealed class Session
         if (hearingCheck && !secondary)
         {
             Finish(worker, new("done", spoken ? "Yes, I can hear you" : "I can read your message"), null);
+            StartWaiting(worker);
             return;
         }
 
@@ -948,7 +1008,7 @@ sealed class Session
                     throw new UserIssue("Couldn’t identify a unique visible control. Try the exact label.");
                 else if (!local && direct is { Action: "calculate" } sum) step = new("done", Calculator.Evaluate(sum.Text));
                 else if (local) step = await RunTool(worker, config, display, token);
-                else if (direct != null && nativeActions) step = new("done", await Execute(direct, worker, display, true, token));
+                else if (direct != null && nativeActions) step = new("done", await Execute(direct, worker, display, token));
                 else step = await RunVision(worker, config!, display, last, token);
                 token.ThrowIfCancellationRequested();
                 if (!worker.IsCurrent(generation)) return;
@@ -972,8 +1032,84 @@ sealed class Session
                 }
                 Publish();
             }
+            StartWaiting(worker);
         });
         begin.SetResult();
+    }
+
+    readonly Dictionary<Guid, CancellationTokenSource> closing = new();
+    readonly Dictionary<Guid, DateTimeOffset?> hovered = new();
+
+    /// How long a finished extra assistant stays before it closes itself.
+    public static TimeSpan CloseDelay(Worker worker)
+    {
+        double seconds = Math.Clamp(5 + 0.05 * (worker.Result?.Text.Length ?? 0), 8, 30);
+        if (worker.Status is WorkerStatus.Failed or WorkerStatus.Cancelled) seconds = Math.Max(12, seconds);
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    /// The pointer entered or left an assistant's bar. A bar under the pointer stays open.
+    public void Hover(Worker worker, bool over)
+    {
+        // Nothing while the pointer is over the bar, then the moment it left.
+        if (over) hovered[worker.Id] = null;
+        else if (hovered.ContainsKey(worker.Id)) hovered[worker.Id] = Now();
+    }
+
+    /// Keeps an assistant open, as a click on its mark does.
+    public void KeepOpen(Worker worker)
+    {
+        if (closing.Remove(worker.Id, out var pending)) pending.Cancel();
+    }
+
+    // A finished assistant other than the first closes itself after a while, unless the person still uses it.
+    void CloseWhenDone(Worker worker)
+    {
+        KeepOpen(worker);
+        if (worker.Running || worker.Waiting.Count > 0 || Workers.Count < 2 || Workers[0] == worker || !Workers.Contains(worker)) return;
+        var source = closing[worker.Id] = new CancellationTokenSource();
+        _ = Close(source.Token);
+
+        async Task Close(CancellationToken token)
+        {
+            try
+            {
+                await Sleep((int)CloseDelay(worker).TotalMilliseconds, token);
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (worker.Running || !Workers.Contains(worker) || Workers.Count < 2 || Workers[0] == worker) return;
+                    bool hover = hovered.TryGetValue(worker.Id, out var left) && (left is not { } since || Now() < since + TimeSpan.FromSeconds(3));
+                    bool kept = hover || PendingWorker == worker || Selected == worker && (Speaking || Synthesizing || Draft.Length > 0);
+                    if (!kept) break;
+                    await Sleep(1000, token);
+                }
+                closing.Remove(worker.Id);
+                hovered.Remove(worker.Id);
+                Remove(worker);
+            }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    // The next request waiting on an assistant starts when its task ends.
+    void StartWaiting(Worker worker)
+    {
+        if (!worker.Running && worker.Waiting.Count == 0) CloseWhenDone(worker);
+        if (worker.Running || worker.Waiting.Count == 0 || !Workers.Contains(worker)) return;
+        var next = worker.Waiting[0];
+        worker.Waiting.RemoveAt(0);
+        RunRequest(next.Input, next.Spoken, next.SourceRule, waiting: worker);
+        if (worker.Waiting.Count > 0) ShowWaiting(worker);
+    }
+
+    void ShowWaiting(Worker worker)
+    {
+        var first = worker.Waiting[0].Input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string words = string.Join(' ', first.Take(5)) + (first.Length > 5 ? "…" : "");
+        string note = "Next: " + words + (worker.Waiting.Count > 1 ? $" · {worker.Waiting.Count} waiting" : "");
+        if (Selected == worker) Status = note;
+        Publish();
     }
 
     static Step Done(Result result) => new("done", result.Message, Style: result.Style);
@@ -1099,6 +1235,7 @@ sealed class Session
 
     public void Remove(Worker worker)
     {
+        KeepOpen(worker);
         Annotations.DismissWorker(worker.Id);
         if (worker.HasEditor) worker.Editor.Close();
         if (Selected == worker)
@@ -1230,14 +1367,14 @@ sealed class Session
         return point;
     }
 
-    async Task<string> Execute(Step command, Worker worker, Desktop display, bool confirmNative, CancellationToken token)
+    async Task<string> Execute(Step command, Worker worker, Desktop display, CancellationToken token)
     {
         worker.Progress = Tools.Progress(command.Action);
         if (command.Action == "answer") return (await Desktop.Perform(command, worker, display, token)).Message;
         return await inputLane.Run(worker.Id, async () =>
         {
             if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
-            if (confirmNative) await Confirm(new Step("done", Tools.Progress(command.Action)), worker, token);
+            await Confirm(new Step("done", Tools.Progress(command.Action)), worker, token, command: command);
             try { return (await Desktop.Perform(command, worker, display, token)).Message; }
             finally { inputLane.DidChangeDesktop(); }
         }, token);
@@ -1250,7 +1387,23 @@ sealed class Session
             token.ThrowIfCancellationRequested();
             string prompt = worker.Title;
             string message;
-            if (Desktop.Edit(prompt) is { } movie) message = (await movie(worker, token)).Message;
+            var studio = worker.Editor.Studio;
+            if (Edit.Parse(prompt, studio.State.Last) != null || worker.Editing)
+            {
+                worker.Progress = "Editing movie";
+                message = await inputLane.Run(worker.Id, async () =>
+                {
+                    var edit = Edit.Parse(prompt, studio.State.Last) ?? throw new UserIssue("The current edit changed. Try again.");
+                    if (edit.Name == "export") await Confirm(new Step("done", prompt), worker, token, required: true);
+                    var placement = Desktop.Placement(display);
+                    if (Desktop.MovieFile is { } movie && !studio.IsOpen && edit != Edit.Open)
+                        await studio.Open(movie, placement, token: token);
+                    return await studio.Perform(edit, placement, step =>
+                    {
+                        if (!token.IsCancellationRequested) worker.Fly(step, display.Bounds.Size, 3);
+                    }, token);
+                }, token);
+            }
             else
             {
                 Step command;
@@ -1262,7 +1415,7 @@ sealed class Session
                 }
                 else throw new UserIssue("Choose a model in Settings to continue.");
                 token.ThrowIfCancellationRequested();
-                message = await Execute(command, worker, display, false, token);
+                message = await Execute(command, worker, display, token);
             }
             token.ThrowIfCancellationRequested();
             if (worker.FollowUps.Count == 0) return new Step("done", message);

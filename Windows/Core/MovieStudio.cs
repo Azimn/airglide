@@ -191,7 +191,6 @@ sealed class Studio : IDisposable
 
     readonly IMovieEngine engine;
     readonly List<Movie> history = new();
-    readonly SemaphoreSlim lane = new(1);
     readonly CancellationTokenSource lifetime = new();
     IMovieDesk? desk;
     string? source;
@@ -359,24 +358,6 @@ sealed class Studio : IDisposable
         return message;
     }
 
-    /// One edit from the bar. The editor opens itself when it has to, and edits never overlap.
-    public async Task<string> Run(Edit edit, CancellationToken cancel)
-    {
-        if (edit == Edit.CancelExport) return await Perform(edit, default, null, cancel);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancel);
-        var token = linked.Token;
-        await lane.WaitAsync(token);
-        try
-        {
-            if (!IsOpen && edit != Edit.Open)
-            {
-                if (source != null && desk != null) desk.Present(default);
-                else await Open(default(DesktopDisplay), token);
-            }
-            return await Perform(edit, default, null, token);
-        }
-        finally { lane.Release(); }
-    }
 
     public async Task<ExportReport> VerifyExport(string url, double? expectedDuration = null, string? canceledPriorTitle = null,
         CancellationToken token = default)

@@ -109,14 +109,28 @@ sealed partial class Desktop
         {
             return await Inspect(()=>
             {
+                // A breadth-first walk with a budget: a large or slow tree gives the controls found so far.
                 var result = new List<Landmark>();
-                var root = Element.FromHandle(target.Window);
-                using var scope = Metadata().Activate();
-                var items = root.FindAll(TreeScope.Descendants,eligible);
-                foreach (Element item in items)
+                var cache = Metadata();
+                var walker = TreeWalker.ControlViewWalker;
+                var clock = Stopwatch.StartNew();
+                int budget = 320;
+                long deadline = required ? 900 : 200;
+                var queue = new Queue<Element>();
+                queue.Enqueue(Element.FromHandle(target.Window).GetUpdatedCache(cache));
+                while (queue.Count > 0 && budget > 0 && clock.ElapsedMilliseconds < deadline)
                 {
-                    if (Describe(item) is not Landmark control || !target.Display.Contains(control.Center)) continue;
-                    if (GetAncestor(WindowFromPoint(control.Center),2) == target.Window) result.Add(control);
+                    var node = queue.Dequeue();
+                    for (var child = walker.GetFirstChild(node,cache); child != null && budget > 0 &&
+                        clock.ElapsedMilliseconds < deadline; child = walker.GetNextSibling(child,cache))
+                    {
+                        budget--;
+                        var info = child.Cached;
+                        if (info.IsPassword || info.IsOffscreen) continue;
+                        queue.Enqueue(child);
+                        if (Describe(child) is not Landmark control || !target.Display.Contains(control.Center)) continue;
+                        if (GetAncestor(WindowFromPoint(control.Center),2) == target.Window) result.Add(control);
+                    }
                 }
                 return result;
             },token,required ? 1300 : 300);

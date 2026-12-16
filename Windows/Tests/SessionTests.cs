@@ -57,7 +57,7 @@ sealed class FakeDesktop : ISessionDesktop
 
     public SessionWork OnSide(string prompt, Reply? last, Profile? profile, DesktopDisplay display) =>
         Work("side " + display.Id + " " + prompt);
-    public SessionWork? Edit(string prompt) => prompt.StartsWith("zoom") ? Work("edit " + prompt, "Editing") : null;
+    public string? MovieFile => null;
 
     public bool CanControl { get; set; } = true;
     public bool CanCapture { get; set; }
@@ -305,7 +305,7 @@ public class SessionTests
         var expected = new (string prompt, string reply)[]
         {
             ("open notepad on the other screen", "side 2 open notepad"), ("open notepad", "open Notepad"),
-            ("click File", "Pressed File · Notes changed"), ("zoom in", "edit zoom in"),
+            ("click File", "Pressed File · Notes changed"),
             ("calculate 2+2", "direct calculate 2+2"), ("where is File", "Located File")
         };
         foreach (var (prompt, reply) in expected)
@@ -351,20 +351,16 @@ public class SessionTests
         await session.Current.Finished();
         Assert.Equal("direct write a note", session.Reply?.Text);
         Assert.Single(model.Asked);
-        desktop.Gate = new();
+        // A movie edit goes to the assistant's own editor, which needs a clip first.
         session.Submit("zoom in");
         var editor = session.Current;
-        Assert.True(editor.Editing && editor.Running);
-        Assert.Equal("Editing", editor.Progress);
-        session.Submit("zoom out");
-        Assert.Single(session.Workers);
-        Assert.Equal(new[] { "zoom out" }, editor.FollowUps);
-        var first = desktop.Gate;
-        desktop.Gate = null;
-        first.SetResult(new("Zoomed"));
+        Assert.True(editor.Editing);
         await editor.Finished();
-        Assert.Equal(new[] { "direct write a note", "edit zoom in", "edit zoom out" }, desktop.Calls);
-        Assert.Equal("edit zoom out", session.Reply?.Text);
+        Assert.Equal("Open the editor first.", session.Status);
+        Assert.Equal(new[] { "direct write a note" }, desktop.Calls);
+        session.Submit("Can you hear me?");
+        session.Submit("Okay, get rid of that.");
+        Assert.Null(session.Reply);
     });
 
     [Fact]
@@ -423,23 +419,131 @@ public class SessionTests
         first.Previous.Add("Earlier turn");
         Assert.True(first.Running);
         Assert.Equal(Tools.Progress("calculate"), first.Progress);
+        // A hearing check while busy is answered at once, without another assistant.
         session.Submit("Can you hear me?");
+        Assert.Single(session.Workers);
+        Assert.Equal("I can read your message", session.Status);
+        // A plain request waits its turn on the busy assistant.
+        session.Submit("calculate 2+2");
+        Assert.Single(session.Workers);
+        Assert.Equal("Next: calculate 2+2", session.Status);
+        session.Submit("calculate 3+3");
+        session.Submit("calculate 4+4");
+        Assert.Equal("Next: calculate 2+2 · 3 waiting", session.Status);
+        session.Submit("calculate 5+5");
+        Assert.Equal(WorkerCoordinator.QueueFull, session.Status);
+        Assert.Equal(3, first.Waiting.Count);
+        // An explicit parallel cue still starts another one.
+        session.Submit("While you are doing that, hear me", true);
         Assert.Equal(2, session.Workers.Count);
         Assert.Equal(2, layouts);
-        Assert.NotSame(first, session.Current);
-        Assert.Equal("I can read your message", session.Reply?.Text);
-        Assert.Contains("Earlier turn", session.Current.Previous);
-        session.Submit("While you are doing that, hear me", true);
-        Assert.Equal(3, session.Workers.Count);
         Assert.DoesNotContain("Earlier turn", session.Current.Previous);
         Assert.Equal("Yes, I can hear you", session.Reply?.Text);
+        session.Submit("In parallel, can you hear me");
+        session.Submit("In parallel, can you hear me");
+        Assert.Equal(3, session.Workers.Count);
+        session.Select(session.Workers[1]);
         desktop.Gate.SetResult(new("5"));
         await first.Finished();
+        // The finished task starts the next one on the same assistant, until none is waiting.
+        Assert.Equal(WorkerStatus.Completed, first.History[0].Status);
+        Assert.Equal(new[] { "direct calculate 1+1", "direct calculate 2+2", "direct calculate 3+3", "direct calculate 4+4" },
+            desktop.Calls);
         Assert.Equal("5", first.Result?.Text);
+        Assert.Empty(first.Waiting);
         session.Stop();
         Assert.Empty(session.Workers);
         Assert.Single(session.Assistants);
         Assert.Null(session.Reply);
+    });
+
+    [Fact]
+    public void AtThreeAssistantsAFinishedOneIsReusedOrTheRequestIsRefused() => MainActor.Run(() =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        desktop.Gate = new();
+        session.Submit("calculate 1+1");
+        session.Submit("in parallel, calculate 2+2");
+        session.Submit("in parallel, can you hear me");
+        Assert.Equal(3, session.Workers.Count);
+        var idle = session.Workers[2];
+        session.Submit("in parallel, calculate 3+3");
+        Assert.Equal(3, session.Workers.Count);
+        Assert.Same(idle, session.Current);
+        Assert.True(idle.Running);
+        session.Submit("in parallel, calculate 4+4");
+        Assert.Equal(WorkerCoordinator.AtCapacity, session.Status);
+        Assert.Equal(3, session.Workers.Count);
+        session.Stop();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public void FinishedExtraAssistantsCloseThemselvesUnlessStillInUse() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = Sessions.Make();
+        async Task Pass(int milliseconds)
+        {
+            for (int passed = 0; passed < milliseconds; passed += 100)
+            {
+                desktop.Clock.Advance(Math.Min(100, milliseconds - passed));
+                await Task.Delay(1);
+            }
+        }
+        desktop.Gate = new();
+        session.Submit("calculate 1+1");
+        var primary = session.Current;
+        session.Submit("Meanwhile, can you hear me?");
+        var extra = session.Current;
+        Assert.Equal(2, session.Workers.Count);
+        Assert.Equal(TimeSpan.FromSeconds(8), Session.CloseDelay(extra));
+        await Pass(7900);
+        Assert.Contains(extra, session.Workers);
+        // The pointer over its bar keeps it, and for three seconds after it leaves.
+        session.Hover(extra, true);
+        await Pass(5000);
+        Assert.Contains(extra, session.Workers);
+        session.Hover(extra, false);
+        await Pass(2000);
+        Assert.Contains(extra, session.Workers);
+        await Pass(2000);
+        await Task.Yield();
+        Assert.DoesNotContain(extra, session.Workers);
+        Assert.Contains(session.Snapshot().Historical, entry => entry.Prompt.Contains("hear me"));
+        // The first assistant never closes itself.
+        desktop.Gate.SetResult(new("2"));
+        await primary.Finished();
+        await Pass(60000);
+        Assert.Contains(primary, session.Workers);
+        // A new task or a click on the mark cancels a pending close; a draft in the composer keeps it open.
+        session.Submit("Meanwhile, can you hear me?");
+        var kept = session.Current;
+        session.KeepOpen(kept);
+        await Pass(20000);
+        Assert.Contains(kept, session.Workers);
+        session.Submit("Meanwhile, can you hear me?");
+        var drafting = session.Current;
+        drafting.Draft = "write a";
+        await Pass(20000);
+        Assert.Contains(drafting, session.Workers);
+        drafting.Draft = "";
+        await Pass(1500);
+        Assert.DoesNotContain(drafting, session.Workers);
+        Assert.True(Session.CloseDelay(new Worker { Result = new Reply(new string('x', 1000)) }) == TimeSpan.FromSeconds(30));
+        session.Stop();
+    });
+
+    [Fact]
+    public void TheTaskListReusesOneAssistant() => MainActor.Run(() =>
+    {
+        var (session, _, _) = Sessions.Make();
+        session.Submit("Can you hear me?");
+        session.Submit("list the current tasks");
+        var report = session.Current;
+        session.Submit("list the current tasks");
+        Assert.Same(report, session.Current);
+        Assert.Equal(2, session.Workers.Count);
+        return Task.CompletedTask;
     });
 
     [Fact]

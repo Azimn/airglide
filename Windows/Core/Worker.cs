@@ -76,6 +76,9 @@ sealed class WorkerTask
     public void Cancel() => source.Cancel();
 }
 
+/// A request waiting for a busy assistant.
+sealed record WaitingRequest(string Input, bool Spoken, Rule? SourceRule);
+
 sealed partial class Worker
 {
     public Guid Id { get; } = Guid.NewGuid();
@@ -135,6 +138,10 @@ sealed partial class Worker
     /// True once the editor exists, so a worker that never edited is never asked about it.
     public bool HasEditor => editor != null;
     public LiveTranslationState Translation = new();
+    /// Requests made while this assistant was busy, started in order when it is free.
+    public List<WaitingRequest> Waiting = new();
+    /// True for the assistant that shows the task list, which the next task list reuses.
+    public bool IsTaskList { get; set; }
     public RecapDeck Recap = new();
 
     public WorkerStatus Status { get; private set; } = WorkerStatus.Idle;

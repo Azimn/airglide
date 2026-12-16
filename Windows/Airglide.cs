@@ -41,6 +41,7 @@ class Program
                 bar.Open(expand:false);
                 if (preview) bar.Submit("/demo");
             }
+            bar.StartWatchers();
             return app.Run();
         }
         catch (Exception e) { MessageBox.Show(e.Message,"Airglide"); return 1; }
@@ -84,7 +85,6 @@ sealed partial class Bar : Window, IDisposable
     readonly Shown worker;
     readonly Preferences prefs;
     readonly Voice voice;
-    readonly Studio studio;
     readonly Desktop desktop;
     readonly Bar primary;
     readonly List<Bar> agents;
@@ -120,7 +120,6 @@ sealed partial class Bar : Window, IDisposable
         primary = source?.primary ?? this;
         agents = source?.agents ?? new();
         voice = source?.voice ?? new();
-        studio = source?.studio ?? new();
         desktop = source?.desktop.Fork() ?? new();
         if (source != null) session = source.session;
         else
@@ -166,6 +165,7 @@ sealed partial class Bar : Window, IDisposable
         launcher.RenderTransform = new TransformGroup { Children = { logoScale, logoSlide } };
         launcher.Click += (_,_) =>
         {
+            session.KeepOpen(assistant);
             if (expanded) { session.Fold(); return; }
             session.Select(assistant);
             session.Expand();
@@ -193,6 +193,9 @@ sealed partial class Bar : Window, IDisposable
         usage.Margin = new(0,4,0,0);
         usage.Visibility = Visibility.Collapsed;
         root.Children.Add(usage);
+        // A finished assistant does not close itself while the pointer is over its bar.
+        MouseEnter += (_,_) => session.Hover(assistant,true);
+        MouseLeave += (_,_) => session.Hover(assistant,false);
         PreviewKeyDown += (_,e) =>
         {
             if (e.Key == Key.Enter && draft.IsKeyboardFocused) Submit(draft.Text);
@@ -387,6 +390,36 @@ sealed partial class Bar : Window, IDisposable
     }
 
     Window? voicePage;
+    EmergencyEscape? escape;
+    NetworkStatus? network;
+    ConnectivityWatcher? connectivity;
+    string offline = "";
+
+    /// Starts what only the running app watches: double Escape for an emergency stop and the network.
+    public void StartWatchers()
+    {
+        escape = new EmergencyEscape(new EscapeKeyMonitor());
+        escape.Triggered += () => Dispatcher.BeginInvoke(ResetSession);
+        escape.Start();
+        network = new NetworkStatus();
+        connectivity = new ConnectivityWatcher(new ConnectionMonitor(),network,() => EscapeKeyMonitor.Now,
+            () => session.Settings is { } model && model.Endpoint.Length > 0 ? model.Url : null);
+        connectivity.Changed += feedback => Dispatcher.BeginInvoke(() =>
+        {
+            if (feedback.State is ConnectionState.Offline)
+            {
+                offline = feedback.PrimaryLabel;
+                if (!session.Running) session.Status = offline;
+            }
+            else if (offline.Length > 0)
+            {
+                if (session.Status == offline) session.Status = "";
+                offline = "";
+            }
+        });
+        network.Start();
+        connectivity.Start();
+    }
 
     // Voice output has its own page: the voice, the key and when replies are read aloud.
     void ConfigureVoice()
@@ -600,7 +633,9 @@ sealed partial class Bar : Window, IDisposable
         if (registered) UnregisterHotKey(handle,1);
         tray?.Dispose();
         coaching?.Dispose();
-        studio.Dispose();
+        escape?.Dispose();
+        connectivity?.Dispose();
+        network?.Dispose();
     }
     CoachingOverlayView? coaching;
 }

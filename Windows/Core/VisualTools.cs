@@ -239,7 +239,7 @@ abstract record VisualIntent
         // Live diagramming
         if (lower.Contains("draw what we talk about") || lower.StartsWith("start live diagram", StringComparison.Ordinal) ||
             lower.StartsWith("start diagram in excalidraw", StringComparison.Ordinal) || lower.StartsWith("open live diagram", StringComparison.Ordinal))
-            return new StartLiveDiagram(ExtractAfterColon(trimmed));
+            return new StartLiveDiagram(ExtractLiveDiagramTitle(trimmed));
         var prefix = Regex.Match(trimmed, @"(?i)^(?:add red summary to diagram|add summary to diagram)(?:\s*[:,]\s*|\s+)", Plain);
         if (prefix.Success && trimmed[prefix.Length..].Trim() is { Length: > 0 } summary)
             return new AddDiagramTopic(summary, null, true);
@@ -336,11 +336,19 @@ abstract record VisualIntent
         return match.Success && match.Groups[1].Value.Trim() is { Length: > 0 } body ? body : null;
     }
 
-    // What follows the lead-in's colon, or the comma a speech recognizer writes in its place.
+    // A title follows the colon, or the comma a speech recognizer writes in its place right after the lead-in:
+    // "Start live diagram, Roadmap". Other commas stay part of the request, so "draw what we talk about in a
+    // graphical way, live" keeps the default title.
+    static string? ExtractLiveDiagramTitle(string text)
+    {
+        if (text.Contains(':')) return ExtractAfterColon(text);
+        var lead = Regex.Match(text, @"(?i)^(?:start live diagram|start diagram in excalidraw|open live diagram)\s*,", Plain);
+        return lead.Success && text[lead.Length..].Trim() is { Length: > 0 } tail ? tail : null;
+    }
+
     static string? ExtractAfterColon(string text)
     {
         int index = text.IndexOf(':');
-        if (index < 0) index = text.IndexOf(',');
         return index >= 0 && text[(index + 1)..].Trim() is { Length: > 0 } tail ? tail : null;
     }
 

@@ -278,7 +278,6 @@ sealed partial class Bar : Window, IDisposable
             items.Add(new Forms.ToolStripSeparator());
             items.Add("Quit Airglide",null,(_,_)=>{ tray.Visible = false; Application.Current.Shutdown(); });
         };
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += ScreenChanged;
         voice.Failure = msg => notice = msg;
     }
 
@@ -288,6 +287,8 @@ sealed partial class Bar : Window, IDisposable
         if (msg == 0x21) desktop.Remember();
         if (msg == 6 && (wParam & 65535) != 0) desktop.Remember(lParam);
         if (msg == 0x312 && wParam == 1) { Toggle(); handled = true; }
+        // WM_DISPLAYCHANGE: a display was added, removed or resized.
+        if (msg == 0x7E) Dispatcher.BeginInvoke(ScreenChanged);
         return 0;
     }
     void Toggle() { if (IsVisible) HideSession(); else Open(); }
@@ -302,7 +303,7 @@ sealed partial class Bar : Window, IDisposable
     public void Permissions() => AccessSetup.Present(prefs,session.LaunchSettings,() => Configure());
 
     // A display that moved or went away takes the bars on it and the other-screen panels with it.
-    void ScreenChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() =>
+    void ScreenChanged()
     {
         foreach (var assistant in session.Workers)
             if (assistant.Side is { } side && !Forms.Screen.AllScreens.Any(screen =>
@@ -311,7 +312,7 @@ sealed partial class Bar : Window, IDisposable
         if (!IsVisible) return;
         if (!Forms.Screen.AllScreens.Any(screen => screen.Bounds == desktop.Screen)) { HideSession(); return; }
         ArrangeAgents();
-    });
+    }
     void HideSession()
     {
         SetExpanded(false);
@@ -542,7 +543,6 @@ sealed partial class Bar : Window, IDisposable
         if (registered) UnregisterHotKey(handle,1);
         tray?.Dispose();
         coaching?.Dispose();
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= ScreenChanged;
         studio.Dispose();
     }
     CoachingOverlayView? coaching;

@@ -476,7 +476,7 @@ partial class Bar
         bool shown = status.Visibility == Visibility.Visible && !leaving;
         bool changed = badge.Text != state;
         badge.Text = state;
-        badge.MaxWidth = Math.Max(80,Width-140);
+        badge.MaxWidth = double.IsNaN(Width) ? 260 : Math.Max(80,Width-140);
         badge.TextWrapping = TextWrapping.Wrap;
         stop.Content = logo.Busy ? "" : "";
         stop.ToolTip = logo.Busy ? "Stop this task" : this == primary ? "Dismiss reply" : "Close this Airglide";

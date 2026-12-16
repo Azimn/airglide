@@ -497,14 +497,17 @@ sealed partial class Bar : Window, IDisposable
         if (!ReferenceEquals(shownReply,assistant.Result))
         {
             shownReply = assistant.Result;
+            Session.Trace?.Invoke("redraw reply");
             answer.Write(shownReply?.Text ?? "",shownReply?.Style);
         }
         if (!ReferenceEquals(shownFlight,assistant.Flight))
         {
+            Session.Trace?.Invoke("redraw flight " + (assistant.Flight == null ? "none" : "shown"));
             shownFlight = assistant.Flight;
             if (shownFlight == null) desktop.Clear();
             else desktop.Show(Guide(shownFlight));
         }
+        Session.Trace?.Invoke("redraw draft");
         if (draft.Text != assistant.Draft)
         {
             syncing = true;
@@ -515,7 +518,9 @@ sealed partial class Bar : Window, IDisposable
         review.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
         usage.Visibility = assistant.Status == WorkerStatus.Paused && assistant.UsageResume != null
             ? Visibility.Visible : Visibility.Collapsed;
+        Session.Trace?.Invoke("redraw refresh");
         Refresh();
+        Session.Trace?.Invoke("redrawn");
     }
 
     // A worker's pointer in the fractions of the display the overlay draws with.

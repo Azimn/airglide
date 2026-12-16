@@ -56,6 +56,13 @@ final class Session: ObservableObject {
     private var nextAppTrigger = ContinuousClock.now
     private let localSpeech = LocalSpeech()
     private var endpoint = VoiceEndpoint()
+    /// The listening timings. Tests may shorten them.
+    var listeningTiming: VoiceEndpoint.Timing {
+        get { endpoint.timing }
+        set { endpoint.timing = newValue }
+    }
+    /// The command field holds unfinished spoken words that the next speech continues.
+    private var spokenDraft = false
     private var room = SoundFloor()
     private var lastLevel: ContinuousClock.Instant?
     private var voiceTask: Task<Void, Never>?
@@ -325,7 +332,7 @@ final class Session: ObservableObject {
                     try Task.checkCancellation()
                     status = ""
                     try await localSpeech.start(model: model, file: CommandLine.value("--voice-file"), sounds: sounds,
-                        onText: { [weak self] in self?.voiceCommand($0) },
+                        onText: { [weak self] in self?.heardLocal($0) },
                         onLevel: { [weak self] in self?.updateLevel($0) },
                         onError: { [weak self] in self?.voiceError($0) },
                         onEnd: { [weak self] in self?.stopVoice() })
@@ -342,6 +349,7 @@ final class Session: ObservableObject {
         voiceTask?.cancel()
         let turn = UUID()
         voiceTurn = turn
+        endpoint.newTranscript()
         voiceTask = Task {
             do {
                 if afterIdle { try await Task.sleep(for: .milliseconds(150)) }
@@ -382,31 +390,100 @@ final class Session: ObservableObject {
     private func heard(_ words: String, final: Bool) {
         guard listening, !speaking else { return }
         if words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            if final && !endpoint.isOpen { startDictation(afterIdle: true) }
+            // The recognizer ended its task. Listening goes on with a new one; open words are kept.
+            if final { startDictation(afterIdle: true) }
             return
         }
-        guard endpoint.hear(words, at: .now) || final else { return }
+        collect(words, at: .now, final: final)
+        // A final ends the recognizer's task, not the request: keep collecting with a new task.
+        if final && listening { startDictation() }
+    }
+
+    /// Whisper decodes an utterance after its own pause, so it joins the request already settled.
+    private func heardLocal(_ words: String) {
+        guard listening, !speaking else { return }
+        collect(words, at: ContinuousClock.now - endpoint.timing.pause, final: true)
+    }
+
+    /// Adds words to the open request and judges them at the next pause.
+    private func collect(_ words: String, at now: ContinuousClock.Instant, final: Bool) {
+        if !endpoint.isOpen && spokenDraft && !draft.isEmpty { endpoint.carry(draft) }
+        guard endpoint.hear(words, at: now, final: final) else { return }
+        if Self.stopsListening(endpoint.text) {
+            voiceCommand(endpoint.finish())
+            return
+        }
         if !running && reply == nil { status = endpoint.text }
         silence?.cancel()
-        silence = Task {
-            if !final {
-                // The sentence ends on a real pause: no new words and no sound.
-                do {
-                    while let due = endpoint.deadline, ContinuousClock.now < due {
-                        try await Task.sleep(until: due, clock: .continuous)
-                    }
-                } catch { return }
+        silence = Task { [weak self] in
+            // A pause alone never cuts a request short: unfinished words keep listening.
+            while let self, !Task.isCancelled {
+                guard let due = self.endpoint.deadline else { return }
+                if ContinuousClock.now < due {
+                    do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
+                    continue
+                }
+                guard let outcome = self.endpoint.settle(at: .now, isCommand: { self.recognizesCommand($0) }) else {
+                    continue
+                }
+                self.settle(outcome)
+                return
             }
-            guard !Task.isCancelled, endpoint.isOpen else { return }
-            voiceCommand(endpoint.finish())
-            if listening { startDictation() }
         }
+    }
+
+    private func settle(_ outcome: VoiceEndpoint.Outcome) {
+        switch outcome {
+        case .submit(let words):
+            if spokenDraft {
+                draft = ""
+                spokenDraft = false
+            }
+            voiceCommand(words)
+            if listening && CommandLine.value("--whisper") == nil { startDictation() }
+        case .drop:
+            if !running && reply == nil { status = "" }
+        case .draft(let words):
+            draft = words
+            spokenDraft = true
+            status = "Finish the request by voice or typing"
+        }
+    }
+
+    private static let stopListeningPhrases: Set<String> = ["stop listening", "停止监听", "停止聆听"]
+
+    private static func stopsListening(_ words: String) -> Bool {
+        stopListeningPhrases.contains(words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)))
+    }
+
+    /// True when the words run as a command on their own, checked with the same parsers as runRequest.
+    private func recognizesCommand(_ input: String) -> Bool {
+        let text = input.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let sessionCommands: Set<String> = [
+            "stop", "disconnect", "emergency stop", "停止", "取消", "read that aloud", "read it aloud", "read last reply",
+            "listen in mandarin", "listen in english", "用英语听", "用中文听", "go ahead and take control"
+        ]
+        if Self.stopsListening(text) || sessionCommands.contains(text) { return true }
+        if TaskListQuery.parse(input) != nil || Interruption.parse(input) != nil || RuleDirective.parse(input) != nil {
+            return true
+        }
+        let request = Assignment(input)
+        let prompt = DisplayRequest(request.prompt).prompt
+        guard !prompt.isEmpty else { return false }
+        let check = prompt.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if ["can you hear me", "hey airglide, can you hear me", "hey airglide can you hear me"].contains(check)
+            || (request.parallel && check == "hear me") { return true }
+        if Reply.parseFollowUp(prompt) != nil { return true }
+        if NamedClick(prompt) != nil || TargetQuery(prompt)?.intent == .locate || FocusedEdit(prompt) != nil { return true }
+        if MacCommand.direct(prompt) != nil || MovieEdit.parse(prompt, last: .zoom) != nil { return true }
+        if ConversationTool(prompt, current: request.parallel ? standby : current, spoken: true) != nil { return true }
+        return AppTarget.resolve(prompt) != nil
     }
 
     private func voiceCommand(_ words: String) {
         guard !narration.shouldIgnoreHeardInput(words) else { return }
         let normalized = words.lowercased().trimmingCharacters(in: .punctuationCharacters)
-        if ["stop listening", "停止监听", "停止聆听"].contains(normalized) {
+        if Self.stopListeningPhrases.contains(normalized) {
             stopVoice()
             return
         }
@@ -426,6 +503,7 @@ final class Session: ObservableObject {
         voiceTurn = UUID()
         sounds.stop()
         endpoint.cancel()
+        spokenDraft = false
         room.reset()
         lastLevel = nil
         voiceTask?.cancel()
@@ -453,6 +531,7 @@ final class Session: ObservableObject {
                 startDictation()
             }
             draft = ""
+            spokenDraft = false
             fold()
         }
         status = ""

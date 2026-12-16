@@ -3,8 +3,23 @@ namespace Airglide;
 public class Actions
 {
     [Fact]
+    public void TestNativeButtonLabels()
+    {
+        Assert.Equal("Continue", NativeControl.ControlName(null, null, "  Continue ", null));
+        Assert.Equal("7", NativeControl.ControlName(null, null, null, "Seven"));
+        Assert.Null(NativeControl.ControlName(null, null, null, "SevenPercent"));
+        Assert.Equal(NativeControl.Digit("seven"), NativeControl.Digit("7"));
+        Assert.Null(NativeControl.Digit("17"));
+    }
+
+    [Fact]
     public void TestNativeControlReferences()
     {
+        var click = Assert.IsType<NamedClick>(NamedClick.Parse("Click the Save button in Notepad."));
+        Assert.Equal("Save", click.Label);
+        Assert.Equal("Notepad", click.App);
+        Assert.Equal("7", NamedClick.Parse("click on 7")?.Label);
+        Assert.Null(NamedClick.Parse("Please explain how to click Save"));
         var step = new Step("click", Control: 1).Validated();
         Assert.Equal(1, step.Control);
         Assert.Throws<UserIssue>(() => DesktopInput.FromAction(step));

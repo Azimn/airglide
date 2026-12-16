@@ -74,6 +74,8 @@ sealed class ReviewPanel : Border
         string? app = AppName(target.Process);
         var title = new StringBuilder(256);
         GetWindowText(target.Window, title, title.Capacity);
+        var type = new StringBuilder(256);
+        GetClassName(target.Window, type, type.Capacity);
         return new ReviewContext(
             Prompt: prompt,
             Provider: profile == null || ReferenceEquals(profile, Profile.Offline) ? ReviewPolicy.Demo : profile.Kind,
@@ -85,7 +87,8 @@ sealed class ReviewPanel : Border
             DraftOnly: draftOnly,
             HasAccessibility: permissions.Snapshot.CanControlDesktop,
             HasScreenRecording: permissions.Snapshot.CanCaptureScreen,
-            AllowActionsSetting: profile?.Control == true);
+            AllowActionsSetting: profile?.Control == true,
+            WindowClass: type.Length == 0 ? null : type.ToString());
     }
 
     /// Shows a request and waits for the decision. While it waits, a target that no longer
@@ -282,6 +285,7 @@ sealed class ReviewPanel : Border
     }
 
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(nint window, StringBuilder text, int count);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder text, int count);
 }
 
 #if DEBUG

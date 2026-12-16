@@ -424,4 +424,36 @@ public class ReviewPolicyTests
         Assert.Equal(CreditState.UsingCredits, state?.CreditState);
         Assert.NotNull(tracker.ActivePause);
     }
+
+    [Fact]
+    public void AutomaticModeStillReviewsCommandsSendChordsAndPermanentDeletes()
+    {
+        ReviewContext In(string app, string? windowClass = null) =>
+            new(Prompt: "Tidy up", Provider: Profile.Anthropic, AppName: app, AutomaticActionsEnabled: true, WindowClass: windowClass);
+        ReviewRequest Asks(Step step, ReviewContext context) =>
+            Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.Evaluate(step, context)).Request;
+
+        Assert.Equal("Run a command in WindowsTerminal", Asks(new Step("type", Text: "rm -rf ~"), In("WindowsTerminal")).ActionLabel);
+        Asks(new Step("key", Text: "return"), In("powershell"));
+        Asks(new Step("key", Text: "return"), In("Windows Terminal"));
+        Asks(new Step("type", Text: "dir"), In("Console", "ConsoleWindowClass"));
+        Asks(new Step("type", Text: "del *\n"), In("cmd.exe"));
+        var send = Asks(new Step("key", Text: "ctrl+enter"), In("OUTLOOK"));
+        Assert.Equal((ConsequenceCategory.OutboundSend, "Send with Ctrl+Enter"), (send.Category, send.ActionLabel));
+        var erase = Asks(new Step("key", Text: "shift+delete"), In("explorer"));
+        Assert.Equal((ConsequenceCategory.PermanentDeletion, "Delete with Shift+Delete"), (erase.Category, erase.ActionLabel));
+        Asks(new Step("key", Text: "alt+backspace"), In("notepad"));
+
+        // A draft-only limit still blocks a send chord outright.
+        Assert.IsType<ReviewDecision.Block>(ReviewPolicy.Evaluate(new Step("key", Text: "ctrl+return"),
+            In("OUTLOOK") with { DraftOnly = true }));
+        // A line break where Enter would send asks too.
+        Asks(new Step("type", Text: "See you\nthen"), In("Slack") with { Prompt = "Reply to Ana in Slack and send it" });
+
+        // Ordinary input still runs automatically.
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.Evaluate(new Step("type", Text: "Shopping list"), In("notepad")));
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.Evaluate(new Step("key", Text: "return"), In("notepad")));
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.Evaluate(new Step("key", Text: "shift+return"), In("notepad")));
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.Evaluate(new Step("type", Text: "line one\nline two"), In("notepad")));
+    }
 }

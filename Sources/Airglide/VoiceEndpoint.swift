@@ -142,6 +142,7 @@ struct VoiceEndpoint {
     }
 
     mutating func finish() -> String {
+        Timings.speechEnded(started: startedAt, lastWords: changedAt)
         let spoken = text
         cancel()
         return spoken

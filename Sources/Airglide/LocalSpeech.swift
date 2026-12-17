@@ -316,6 +316,8 @@ final class LocalSpeech {
             let level = min(1, rms * 10)
             onLevel(level)
             guard let samples = self.detector.append(chunk, rate: rate, level: level) else { return }
+            Timings.whisperEnded(speechSeconds: Double(samples.count) / rate - self.detector.leadInSeconds,
+                                 pauseSeconds: self.detector.silenceSeconds)
             let language = SpeechLocale.whisperLanguageCode(for: self.locale)
             let pending = self.decode
             self.decode = Task { [weak self] in

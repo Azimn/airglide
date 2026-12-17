@@ -55,6 +55,8 @@ struct QueuedRequest {
     var queuedAt = Date()
     /// The rest of "open Calculator and add 2 and 2". It names a new app only when one matches outright.
     var afterOpen = false
+    /// The request's timing record while it waits, when Airglide runs with --timings.
+    var timing = Timings.queued()
 
     init(input: String, spoken: Bool, sourceRule: Rule? = nil) {
         self.input = input
@@ -371,6 +373,7 @@ final class Worker: Identifiable, ObservableObject {
         at now: Date = Date()
     ) -> Bool {
         guard self.generation == generation else { return false }
+        Timings.replied(result?.text)
         task = nil
         self.result = result
         error = nil
@@ -393,6 +396,7 @@ final class Worker: Identifiable, ObservableObject {
     @discardableResult
     func fail(message: String, generation: UInt64, at now: Date = Date()) -> Bool {
         guard self.generation == generation else { return false }
+        Timings.failed(message)
         clearCursor()
         followUps.removeAll()
         task = nil
@@ -600,10 +604,12 @@ final class WorkLane {
     }
 
     func didChangeDesktop() {
+        Timings.acted(.desktopChange)
         revision += 1
     }
 
     func didChangeDesktop(by workerID: UUID) {
+        Timings.acted(.desktopChange)
         revision += 1
         lastChangedByWorkerID = workerID
     }

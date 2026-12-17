@@ -63,6 +63,7 @@ final class BenchRecorder {
             // Away from Calculator the app looks at the real front app, which in this test process is not Calculator.
             return nil
         }
+        if case .calculation = step, !BenchText.same(front, "Calculator") { return nil }
         if case .tool(.visual(.startLiveDiagram(let title))) = step {
             // The stand-in draws nothing, so the diagram the start begins is begun here, without its window.
             _ = session?.selected?.visual.startLiveDiagram(title: title)

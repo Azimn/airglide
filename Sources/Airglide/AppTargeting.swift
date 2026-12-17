@@ -130,6 +130,12 @@ struct AppLaunchOutcome: Equatable {
     let events: [LaunchEvent]
     let reusedProcess: Bool
     let recoveredFromWrongApp: Bool
+
+    /// The same outcome with more events after its own.
+    func adding(_ more: [LaunchEvent]) -> AppLaunchOutcome {
+        AppLaunchOutcome(target: target, handle: handle, content: content, events: events + more,
+                         reusedProcess: reusedProcess, recoveredFromWrongApp: recoveredFromWrongApp)
+    }
 }
 
 @MainActor
@@ -805,55 +811,70 @@ struct AppFolders: Sendable {
 final class AppLaunchCoordinator {
     static let shared = AppLaunchCoordinator()
 
-    private final class InFlight {
-        let target: AppTarget
-        var repeatEvents: [LaunchEvent] = []
-        var task: Task<AppLaunchOutcome, Error>?
+    /// The launch in flight for each app, by lower-cased bundle identifier, when it began, and the repeat requests
+    /// that joined it. Plain values only: nothing here holds the task that refers to it.
+    private var launches: [String: Task<AppLaunchOutcome, Error>] = [:]
+    private var launchStarts: [String: ContinuousClock.Instant] = [:]
+    private var joinedEvents: [String: [LaunchEvent]] = [:]
 
-        init(target: AppTarget) {
-            self.target = target
-        }
+    /// True when no launch is in flight and nothing about an earlier one is kept.
+    var isIdle: Bool {
+        launches.isEmpty && launchStarts.isEmpty && joinedEvents.isEmpty
     }
-
-    private var active: [String: InFlight] = [:]
 
     func open(_ target: AppTarget, bounds: CGRect, prompt: String? = nil,
               policy: AppLaunchPolicy = .default, driver: WorkspaceDriver) async throws -> AppLaunchOutcome {
         let key = target.bundle.lowercased()
-        if let existing = active[key], let task = existing.task {
+        // A repeat request joins a launch still within its own time limit. One that was given up on, or whose
+        // Launch Services call never came back, stays out of the way, so no open waits on another open's launch.
+        if let existing = launches[key], !existing.isCancelled, let started = launchStarts[key],
+           ContinuousClock.now - started < policy.timeout + .seconds(2) {
             let repeatEvent = LaunchEvent.repeatRequestObserved(prompt: prompt ?? target.name, whileInFlight: true)
-            existing.repeatEvents.append(repeatEvent)
-            var outcome = try await task.value
-            if !outcome.events.contains(repeatEvent) {
-                outcome = AppLaunchOutcome(
-                    target: outcome.target,
-                    handle: outcome.handle,
-                    content: outcome.content,
-                    events: outcome.events + [repeatEvent],
-                    reusedProcess: outcome.reusedProcess,
-                    recoveredFromWrongApp: outcome.recoveredFromWrongApp
-                )
-            }
-            return outcome
+            joinedEvents[key, default: []].append(repeatEvent)
+            let outcome = try await existing.value
+            return outcome.events.contains(repeatEvent) ? outcome : outcome.adding([repeatEvent])
         }
 
-        let slot = InFlight(target: target)
+        // The task gets its own copies of everything it needs, and refers to nothing that refers back to it.
+        let launchTarget = target
+        let launchBounds = bounds
+        let launchPolicy = policy
+        let launchDriver = driver
         let task = Task<AppLaunchOutcome, Error> { @MainActor in
-            try await Self.performOpen(target: target, bounds: bounds, policy: policy, driver: driver, slot: slot)
+            try await AppLaunchCoordinator.performOpen(target: launchTarget, bounds: launchBounds, policy: launchPolicy,
+                                                       driver: launchDriver)
         }
-        slot.task = task
-        active[key] = slot
-        defer { active.removeValue(forKey: key) }
+        launches[key] = task
+        launchStarts[key] = ContinuousClock.now
+        joinedEvents[key] = []
 
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
+        let outcome: AppLaunchOutcome
+        do {
+            outcome = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch {
+            _ = endLaunch(key, task)
+            throw error
         }
+        let joined = endLaunch(key, task)
+        return joined.isEmpty ? outcome : outcome.adding(joined)
+    }
+
+    /// Forgets the launch for the key when it is still this task's, and returns the repeat requests that joined it.
+    private func endLaunch(_ key: String, _ task: Task<AppLaunchOutcome, Error>) -> [LaunchEvent] {
+        guard launches[key] == task else { return [] }
+        let joined = joinedEvents[key] ?? []
+        launches[key] = nil
+        launchStarts[key] = nil
+        joinedEvents[key] = nil
+        return joined
     }
 
     private static func performOpen(target: AppTarget, bounds: CGRect, policy: AppLaunchPolicy,
-                                    driver: WorkspaceDriver, slot: InFlight) async throws -> AppLaunchOutcome {
+                                    driver: WorkspaceDriver) async throws -> AppLaunchOutcome {
         var events: [LaunchEvent] = []
         var observedWrongBundle: String?
         var lastWrongSignature: String?
@@ -978,7 +999,7 @@ final class AppLaunchCoordinator {
                     events.append(.recovered(fromBundle: wrong, toBundle: target.bundle, pid: handle.pid))
                     recovered = true
                 }
-                let finalEvents = events + slot.repeatEvents
+                let finalEvents = events
                 return AppLaunchOutcome(
                     target: target,
                     handle: handle,
@@ -1028,7 +1049,7 @@ final class AppLaunchCoordinator {
 
             case .existingTabMismatch:
                 recordContent(content)
-                let finalEvents = events + slot.repeatEvents
+                let finalEvents = events
                 return AppLaunchOutcome(
                     target: target,
                     handle: handle,
@@ -1112,6 +1133,7 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
               let windows = value as? [AXUIElement] else { return (false, true) }
         let attribute = kAXMinimizedAttribute as CFString
         for window in windows {
+            AXUIElementSetMessagingTimeout(window, 0.2)
             var minimized: CFTypeRef?
             if AXUIElementCopyAttributeValue(window, attribute, &minimized) == .success,
                minimized as? Bool == true {
@@ -1226,9 +1248,13 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
         guard AXUIElementCopyAttributeValue(appElement, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
               let menuBarRef, CFGetTypeID(menuBarRef) == AXUIElementGetTypeID() else { return nil }
         let menuBar = menuBarRef as! AXUIElement
+        // Every element gets the short timeout: one the app does not answer would otherwise hold the main
+        // thread for the system's default of several seconds, on each check while an app is still launching.
+        AXUIElementSetMessagingTimeout(menuBar, 0.15)
         var childrenRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(menuBar, kAXChildrenAttribute as CFString, &childrenRef) == .success,
               let children = childrenRef as? [AXUIElement], children.count > 1 else { return nil }
+        AXUIElementSetMessagingTimeout(children[1], 0.15)
         var titleRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(children[1], kAXTitleAttribute as CFString, &titleRef) == .success else {
             return nil
@@ -1244,6 +1270,7 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
         }
         guard let windowRef, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return nil }
         let window = windowRef as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.15)
         var titleRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success else {
             return nil

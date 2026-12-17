@@ -17,6 +17,7 @@ if [ -z "${SDKROOT:-}" ] && [ "$dev" = /Library/Developer/CommandLineTools ] \
     fi
     export SDKROOT="$older"
     echo "Building with $older: the Command Line Tools have no SwiftUI macro plugin for the macOS $default SDK."
+    echo "Warning: a build made with only the Command Line Tools is known to crash when Airglide opens an app. Use Xcode for a build you keep." >&2
   fi
 fi
 swift build -c release

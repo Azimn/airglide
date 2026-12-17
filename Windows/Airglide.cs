@@ -119,6 +119,16 @@ sealed partial class Bar : Window, IDisposable
 
     public Bar(Preferences prefs, Profile? launch = null) : this(null,null,prefs,launch) { }
 
+#if DEBUG
+    /// The recognizer the session of a new bar listens with, for checks that play a recording to it. The app never sets it.
+    internal static Func<SoundMonitor,Dictation>? Hearing;
+    static Dictation Hear(SoundMonitor sounds) => Hearing?.Invoke(sounds) ?? new Speech(sounds);
+    static Func<string?> SpeechFile => Hearing != null ? () => null : LocalSpeech.Model;
+#else
+    static Dictation Hear(SoundMonitor sounds) => new Speech(sounds);
+    static Func<string?> SpeechFile => LocalSpeech.Model;
+#endif
+
     Bar(Bar? source, Airglide.Worker? forked, Preferences prefs, Profile? launch = null, bool reserve = false)
     {
         this.prefs = prefs;
@@ -130,8 +140,8 @@ sealed partial class Bar : Window, IDisposable
         else
         {
             var sounds = new SoundMonitor();
-            session = new Session(new Host(this),new Speech(sounds),prefs,sounds: sounds,
-                inputLane: Desktop.Lane,takeover: Desktop.Takeover) { LaunchSettings = launch, SpeechModel = LocalSpeech.Model };
+            session = new Session(new Host(this),Hear(sounds),prefs,sounds: sounds,
+                inputLane: Desktop.Lane,takeover: Desktop.Takeover) { LaunchSettings = launch, SpeechModel = SpeechFile };
             StartupTimer.Mark("session built");
         }
         assistant = forked ?? session.Current;

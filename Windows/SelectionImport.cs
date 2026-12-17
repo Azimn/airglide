@@ -41,7 +41,10 @@ sealed class FocusedSelection : SelectionSource
         GetWindowThreadProcessId(window, out int owner);
         if (owner == Environment.ProcessId && !ownWindows) return SelectionImport.Verify("");
         // The reads run on the one UI Automation thread, so the interface thread never waits on another app.
-        return SelectionImport.Verify(await NativeAutomation.Run(Read, Limit, token));
+        string text;
+        try { text = await NativeAutomation.Run(Read, Limit, token); }
+        catch (Exception e) when (e is COMException or InvalidCastException or ArgumentException) { text = ""; }
+        return SelectionImport.Verify(text);
     }
 
     string Read(IUIAutomation ui, CancellationToken stop)

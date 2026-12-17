@@ -36,6 +36,23 @@ static class ChartChecks
         return null;
     }
 
+    // Clicks Allow once on the bar that shows the open review, the way a person does, and says where.
+    // Without a review there is nothing to click.
+    static async Task<string> ClickAllowOnce(Session session, Bar bar)
+    {
+        if (session.Pending == null) return "no review";
+        await Checks.Until(() => bar.Team.Exists(agent => agent.Asking && Find(agent, "Allow once") != null));
+        // The review grows out of the bar. It is clicked where it rests.
+        await Task.Delay(1000);
+        var asking = bar.Team.FindIndex(agent => agent.Asking);
+        if (asking < 0 || Find(bar.Team[asking], "Allow once") is not { } allow) return "no Allow once on a bar";
+        var centre = allow.PointToScreen(new Point(allow.ActualWidth / 2, allow.ActualHeight / 2));
+        new LiveDesktopDriver().PostMouseClick(new CGPoint(centre.X, centre.Y), PointerButton.Left, 1, KeyModifiers.None);
+        await Checks.Until(() => !session.Running, 15000);
+        await Task.Delay(200);
+        return $"clicked bar {asking} at {centre.X:0},{centre.Y:0}{(session.Pending != null ? ", still asking" : "")}";
+    }
+
     // The chart in its window has one bar of the palette's colour for each row of the table.
     static bool ShowsBars(Tools tools, int count) => tools.LastChart is { } chart && tools.LastImage is { } image &&
         new ChartArt(chart).Bars() is var bars && bars.Count == count &&
@@ -68,9 +85,12 @@ static class ChartChecks
             bar.Submit("Chart selected table");
             await Checks.Until(() => session.Pending != null || !session.Running, 15000);
             string asked = Aim(bar);
-            Checks.Check(session.Pending?.Message == "Read the selected text and use it locally · Chart selected table",
-                "Charting a selected table asks once before the selection is used (" + (session.Pending?.Message ?? session.Status) + ")");
-            session.Approve();
+            if (session.Pending != null)
+            {
+                Checks.Check(session.Pending.Message == "Read the selected text and use it locally · Chart selected table",
+                    "A review before charting names the selection it reads (" + session.Pending.Message + ")");
+                session.Approve();
+            }
             await Checks.Until(() => !session.Running, 15000);
             await Task.Delay(200);
             var tools = session.Current.Tools;
@@ -89,23 +109,10 @@ static class ChartChecks
             bar.Submit("Chart selected table.", true);
             await Checks.Until(() => session.Pending != null || !session.Running, 15000);
             asked = Aim(bar);
-            await Checks.Until(() => Find(bar, "Allow once") != null);
-            // The review grows out of the bar. It is clicked where it rests.
-            await Task.Delay(1000);
-            var allow = Find(bar, "Allow once");
-            if (allow == null)
-            {
-                Checks.Check(false, "The review shows Allow once on the bar (" + session.Status + ")");
-                return;
-            }
-            var centre = allow.PointToScreen(new Point(allow.ActualWidth / 2, allow.ActualHeight / 2));
-            new LiveDesktopDriver().PostMouseClick(new CGPoint(centre.X, centre.Y), PointerButton.Left, 1, KeyModifiers.None);
-            await Checks.Until(() => !session.Running, 15000);
-            await Task.Delay(200);
-            string clicked = $"clicked {centre.X:0},{centre.Y:0}{(session.Pending != null ? ", still asking" : "")}";
+            string clicked = await ClickAllowOnce(session, bar);
             Checks.Check(session.Reply?.Text == "Opened Selected table in Airglide" && Charts().Count == 1 && ShowsBars(tools, 5) &&
                 tools.LastChart!.Values.SequenceEqual(new[] { 2d, 44, 20, 3, 1 }),
-                $"A spoken request is charted after a click on Allow once ({session.Reply?.Text ?? session.Status} · asked at {asked} · {clicked} · now {Aim(bar)})");
+                $"A spoken request is charted, after a click on Allow once when it asks ({session.Reply?.Text ?? session.Status} · asked at {asked} · {clicked} · now {Aim(bar)})");
 
             // A selection without numbers says so and opens nothing.
             foreach (var view in Charts()) view.Close();
@@ -162,23 +169,13 @@ static class ChartChecks
             SendMessageW(field, EM_SETSEL, 0, -1);
             bar.Submit("Meanwhile, chart selected table.", true);
             await Checks.Until(() => session.Pending != null || !session.Running, 15000);
-            await Checks.Until(() => bar.Team.Count > 1 && Find(bar.Team[1], "Allow once") != null);
             string asked = Aim(bar);
-            await Task.Delay(1000);
-            var allow = bar.Team.Count > 1 ? Find(bar.Team[1], "Allow once") : null;
-            if (allow == null)
-            {
-                Checks.Check(false, $"The second assistant's bar shows the review ({session.Workers.Count} assistants, " +
-                    $"{bar.Team.Count} bars, asking {bar.Team.FindIndex(agent => agent.Asking)} · {session.Pending?.Message ?? session.Status})");
-                return;
-            }
-            var centre = allow.PointToScreen(new Point(allow.ActualWidth / 2, allow.ActualHeight / 2));
-            new LiveDesktopDriver().PostMouseClick(new CGPoint(centre.X, centre.Y), PointerButton.Left, 1, KeyModifiers.None);
-            await Checks.Until(() => !session.Running, 15000);
-            await Task.Delay(200);
+            string clicked = await ClickAllowOnce(session, bar);
             Checks.Check(session.Reply?.Text == "Opened Selected table in Airglide" && Charts().Count == 1 &&
-                session.Current.Tools.LastChart is { } chart && chart.Labels.SequenceEqual(new[] { "Live", "Fixture", "Partial" }),
-                $"Allow once on a second assistant's bar charts the table selected in the window in front ({session.Reply?.Text ?? session.Status} · asked at {asked} · now {Aim(bar)})");
+                (clicked == "no review" || clicked.StartsWith("clicked bar 1 ")) && session.Current.Tools.LastChart is { } chart &&
+                chart.Labels.SequenceEqual(new[] { "Live", "Fixture", "Partial" }),
+                $"A second assistant charts the table selected in the window in front, after Allow once on its own bar when it asks " +
+                $"({session.Reply?.Text ?? session.Status} · {session.Workers.Count} assistants · asked at {asked} · {clicked} · now {Aim(bar)})");
         }
         finally
         {

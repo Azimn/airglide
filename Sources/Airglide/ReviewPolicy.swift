@@ -486,6 +486,12 @@ enum ReviewPolicy {
         let targetLabel = controlName ?? action.message ?? action.text ?? ""
         var category = classifyControlLabel(targetLabel, prompt: context.prompt, appName: context.appName)
 
+        // Closing, quitting or saving with a shortcut changes an app or a file, so it is reviewed as a file or app action.
+        if category == .standardInput, action.action == .key,
+           action.text.flatMap(KeyShortcut.named)?.changesFilesOrApps == true {
+            category = .systemOrExportEffect
+        }
+
         // Check keyboard submission in an outbound messaging/mail app (e.g. Return/Tab on Send).
         if category == .standardInput, action.action == .key,
            let key = action.text?.lowercased(), ["return", "tab"].contains(key) {
@@ -525,14 +531,14 @@ enum ReviewPolicy {
             return .requireReview(request)
         }
 
-        // Standard input: automaticActionsEnabled skips review, otherwise requires review.
+        // Standard input and file or app actions: automaticActionsEnabled skips review, otherwise requires review.
         if context.automaticActionsEnabled {
-            return .allow(notice: nil)
+            return .allow(notice: category == .systemOrExportEffect ? .transientShield(provider: context.provider) : nil)
         }
 
         let actionLabel = controlName.map { "Click “\($0)”" + (context.appName.map { " in \($0)" } ?? "") } ?? action.label
         let request = makeRequest(
-            category: .standardInput,
+            category: category,
             actionLabel: actionLabel,
             context: context,
             shortcutHint: nil,

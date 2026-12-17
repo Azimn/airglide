@@ -77,6 +77,8 @@ final class Session: ObservableObject {
     private var silence: Task<Void, Never>?
     private var job: Task<Void, Never>?
     private let reviewGate = ReviewGate()
+    /// Models that refused a picture this session, by provider, endpoint and model. They are sent none again.
+    private var picturesRefused: Set<String> = []
     /// The clock behind extra assistants that close by themselves, and the wait until a time on it.
     /// Tests replace both.
     var closeClock: () -> ContinuousClock.Instant = { ContinuousClock.now }
@@ -296,7 +298,8 @@ final class Session: ObservableObject {
     }
 
     // All requests hold inputLane until the decision and target recheck.
-    private func confirm(_ step: Action, worker: Worker, control: NativeControl? = nil, required: Bool = false) async throws {
+    private func confirm(_ step: Action, worker: Worker, control: NativeControl? = nil, required: Bool = false,
+                         question: String? = nil) async throws {
         try Task.checkCancellation()
         guard !takeover.explicitHumanControl else {
             throw UserIssue("You have control. Say “go ahead and take control” to resume.")
@@ -330,7 +333,7 @@ final class Session: ObservableObject {
         }
         worker.setStatus(.waitingForApproval, progress: "Needs approval")
         pendingWorker = worker
-        pending = Action(action: .done, x: step.x, y: step.y, message: request.actionLabel)
+        pending = Action(action: .done, x: step.x, y: step.y, message: question ?? request.actionLabel)
         defer {
             pendingWorker = nil
             pending = nil
@@ -516,6 +519,8 @@ final class Session: ObservableObject {
         if HearingCheck.matches(prompt, parallel: request.parallel) { return true }
         if Reply.parseFollowUp(prompt) != nil { return true }
         if NamedClick(prompt) != nil || TargetQuery(prompt)?.intent == .locate || FocusedEdit(prompt) != nil { return true }
+        // String matching only: "quit Safari" counts as said in full, and the app name is checked when it runs.
+        if ShortcutRequest(prompt, isApp: { _ in true }) != nil { return true }
         if MacCommand.direct(prompt) != nil || MovieEdit.parse(prompt, last: .zoom) != nil { return true }
         if ConversationTool(prompt, current: request.parallel ? standby : current, spoken: true) != nil { return true }
         return AppTarget.resolve(prompt) != nil
@@ -757,12 +762,18 @@ final class Session: ObservableObject {
            MovieEdit.parseSequence(prompt, last: conversation.editor.studio.state.last).count == 1,
            MovieEdit.parse(prompt, last: conversation.editor.studio.state.last) != nil,
            !prompt.contains("/") { tool = nil }
+        // "Close this tab", "copy that" or "scroll down" is one shortcut in the front app, decided here with no model.
+        // An open movie keeps its own edits, such as "undo" and "zoom in".
+        let movieOpen = conversation.editor.studio.isOpen || CommandLine.value("--movie") != nil
+        let shortcut = placement.secondary || tool != nil || direct != nil || click != nil || edit != nil || hearingCheck
+            || (movieOpen && MovieEdit.parse(prompt, last: .zoom) != nil)
+            ? nil : ShortcutRequest(prompt, isApp: { AppTarget.isKnownOrRunning($0) })
         // An explicit app name is a local Launch Services request. It needs neither
         // a screenshot nor a model's permission to synthesize keyboard input.
         // "Open Calculator and add 2 and 2" opens the app the same way and runs the rest after it.
         let opening: (target: AppTarget, open: String?, rest: String?)?
         do {
-            if !placement.secondary && tool == nil && direct == nil && click == nil && edit == nil {
+            if !placement.secondary && tool == nil && direct == nil && click == nil && edit == nil && shortcut == nil {
                 // After an app opens, "open a new tab" asks for something in it, not for an app called "new tab".
                 if let app = afterOpen ? AppTarget.resolve(prompt) : try AppTarget.resolveOrFail(prompt) {
                     opening = (app, nil, nil)
@@ -779,11 +790,11 @@ final class Session: ObservableObject {
         let target = opening?.target
         // An export goes to the movie editor only with a movie open or named, never a misheard diagram export.
         let movieMode = local && tool == nil && !placement.secondary && !hearingCheck &&
-            target == nil && direct == nil &&
+            target == nil && direct == nil && shortcut == nil &&
             (CommandLine.value("--movie") != nil ||
              (MovieEdit.parse(prompt, last: .zoom) != nil && !conversation.editor.exportsWithoutMovie(prompt)))
         guard settings.provider != .demo || hearingCheck || placement.secondary || movieMode || tool != nil ||
-                locate || direct != nil || target != nil || click != nil || edit != nil else {
+                locate || direct != nil || target != nil || click != nil || edit != nil || shortcut != nil else {
             status = "Choose a model in Settings to continue."
             if !spoken {
                 draft = prompt
@@ -893,8 +904,12 @@ final class Session: ObservableObject {
                             command = direct
                         } else if config.provider == .tools {
                             let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
-                            command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
-                                .roundChart(named: prompt)
+                            let planned = try await client(for: worker, config: config).plan(
+                                request, context: worker.tools.context, expectsAction: DesktopRequest.asksToAct(prompt))
+                            guard case .command(let chosen) = planned else {
+                                throw UserIssue("Shortcuts work only on the main screen.")
+                            }
+                            command = chosen.roundChart(named: prompt)
                         } else {
                             throw UserIssue("Try “write a note saying Hello on the other screen” or select Mac tools.")
                         }
@@ -914,6 +929,8 @@ final class Session: ObservableObject {
                     step = try await insertText(edit, worker: worker, display: display)
                 } else if let click {
                     step = try await clickControl(click, worker: worker, display: display, review: !nativeActions)
+                } else if let shortcut {
+                    step = try await pressShortcut(shortcut, worker: worker, display: display, review: !nativeActions)
                 } else if let target {
                     step = try await openApp(target, worker: worker, display: display)
                 } else if locate, let guidance = try await locateControl(worker, display: display) {
@@ -1322,6 +1339,75 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Presses the shortcut a request like "close this tab" asks for, in the front app or the app it names, after
+    /// the same review as other input. It asks first where the app may not do what was said, and presses nothing
+    /// blind: not into Airglide itself, not without a window, and not a paste or cut with nothing focused.
+    private func pressShortcut(_ request: ShortcutRequest, worker: Worker, display: Desktop, review: Bool,
+                               asking: Bool = false) async throws -> Action {
+        guard AXIsProcessTrusted() else { throw UserIssue(ShortcutRequest.needsAccessibility) }
+        releaseBar()
+        if let name = request.app {
+            // Closing or quitting an app that is not running would first launch it, so nothing is pressed.
+            try await bringForward(name, worker: worker, display: display, launching: false)
+        }
+        let state = Workspace(display)
+        guard state.front > 0, state.front != getpid() else { throw UserIssue(ShortcutRequest.needsFrontApp) }
+        let hasWindow = state.windows.contains { $0.pid == state.front }
+        switch request.need {
+        case .nothing: break
+        case .window:
+            guard hasWindow else { throw UserIssue(ShortcutRequest.needsWindow(state.frontName)) }
+        case .focus:
+            guard hasWindow else { throw UserIssue(ShortcutRequest.needsWindow(state.frontName)) }
+            guard Self.hasFocus(pid: state.front) else { throw UserIssue(ShortcutRequest.needsFocus) }
+        }
+        let (shortcut, uncertain) = try request.plan(frontBundle: state.frontBundle, frontName: state.frontName)
+        let question = uncertain ?? (asking ? "\(shortcut.label) in \(state.frontName)?" : nil)
+        let step = Action(action: .key, text: shortcut.text)
+        worker.progress = shortcut.label
+        return try await inputLane.run(workerID: worker.id) {
+            guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
+            try await confirm(step, worker: worker, required: review || question != nil, question: question)
+            try await ActionPace.current.beforeInput()
+            setBarVisible(false)
+            defer { setBarVisible(true) }
+            await Task.yield()
+            try Task.checkCancellation()
+            let current = Workspace(display)
+            guard CGDisplayBounds(display.id) == display.bounds, current.front == state.front,
+                  current.frontBundle == state.frontBundle else {
+                throw UserIssue("The target window changed. Try again.")
+            }
+            defer { inputLane.didChangeDesktop(by: worker.id) }
+            try await display.perform(shortcut.input, for: state.front, takeover: takeover)
+            return Action(action: .done, message: "Pressed \(shortcut.command ? shortcut.symbols : shortcut.name) in \(state.frontName)")
+        }
+    }
+
+    /// Brings the app a request names to the front the way "open" does, with no review. An unclear or missing name gets
+    /// the plain not-found line instead. Without `launching`, an app that is not running is reported rather than opened.
+    private func bringForward(_ name: String, worker: Worker, display: Desktop, launching: Bool) async throws {
+        let resolution = AppTarget.resolveResult("open " + name)
+        guard let target = resolution.target else {
+            throw resolution.failureIssue ?? UserIssue("Bring \(name) to the front, then try again.")
+        }
+        if !launching, NSRunningApplication.runningApplications(withBundleIdentifier: target.bundle).isEmpty {
+            throw UserIssue("\(target.name) isn’t open.")
+        }
+        if Workspace(display).frontBundle != target.bundle {
+            _ = try await openApp(target, worker: worker, display: display)
+        }
+    }
+
+    /// True when the app reports a focused field or item, the place a paste or cut acts on.
+    private static func hasFocus(pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var focused: CFTypeRef?
+        return AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success
+            && focused != nil
+    }
+
     private func client(for worker: Worker, config: Settings) async throws -> Client {
         let generation = worker.generation
         let launchKey = launchModel?.key(for: config)
@@ -1392,14 +1478,28 @@ final class Session: ObservableObject {
         case .deferCancellation: throw UserIssue("Stopped.")
         case .execute, .denyAccess: break
         }
+        // A request to act hears which switch or permission is missing, never a model's guess that it cannot act.
+        let asksToAct = DesktopRequest.asksToAct(worker.title)
+        if asksToAct, let blocker = capabilities.actingBlocker {
+            throw UserIssue(blocker)
+        }
+        // A request to act that names its app, as in "scroll down in Chrome", starts with that app in front.
+        if asksToAct, let name = DesktopRequest.namedApp(in: worker.title, isApp: { AppTarget.isKnownOrRunning($0) }) {
+            try await bringForward(name, worker: worker, display: display, launching: true)
+        }
         var request = ruleStore.modelRequest(prompt, activeApp: NSWorkspace.shared.frontmostApplication?.localizedName,
                                              taskID: worker.id.uuidString)
-        guard config.usesScreen && CGPreflightScreenCaptureAccess() else {
+        // Without a picture the model can still act through Accessibility: the front app, its windows and its
+        // listed controls, keys and typing. With neither it only answers.
+        let pictureKey = [config.provider.rawValue, config.endpoint, config.model].joined(separator: " ")
+        var seeing = config.usesScreen && CGPreflightScreenCaptureAccess() && !picturesRefused.contains(pictureKey)
+        guard seeing || capabilities.canExecuteDesktopActions else {
             let client = try await client(for: worker, config: config)
             let answer = try await client.next(prompt: request, jpeg: Data(), previous: worker.previous,
                                                history: [], reply: last)
             guard answer.action == .done else {
-                throw UserIssue("Enable screen context in Manage Models and Screen Recording in Permissions.")
+                throw UserIssue(capabilities.actingBlocker
+                                ?? "Enable screen context in Manage Models and Screen Recording in Permissions.")
             }
             return answer
         }
@@ -1409,18 +1509,60 @@ final class Session: ObservableObject {
         var history: [Action] = []
         var guardrail = PlanLoopGuard()
         let allowInput = effective.allowActions
+        let expectsAction = allowInput && asksToAct
+        var strict = false
+        // Said once, with the step's reply, when this model refuses pictures.
+        var notice: String?
+        func told(_ step: Action) -> Action {
+            guard let notice else { return step }
+            var step = step
+            step.message = [step.message, notice].compactMap { $0 }.joined(separator: " ")
+            return step
+        }
         for _ in 0..<10 {
             try Task.checkCancellation()
             let revision = inputLane.revision
             let state = Workspace(display)
             async let scan = allowInput ? NativeControl.scan(pid: state.front, display: display.bounds) : []
-            let image = try await display.screenshot()
+            let image: (jpeg: Data, pixels: [UInt8])
+            if seeing { image = try await display.screenshot() } else { image = (Data(), []) }
             let controls = await scan
             try Task.checkCancellation()
             guard revision == inputLane.revision else { continue }
             let context = state.summary + NativeControl.context(controls, display: display.bounds)
-            let proposed = try await client.next(prompt: request, jpeg: image.jpeg, previous: worker.previous,
-                                                 history: history, reply: last, workspace: context)
+            let proposed: Action
+            do {
+                proposed = try await client.nextOnce(prompt: request, jpeg: image.jpeg, previous: worker.previous,
+                                                     history: history, reply: last, workspace: context,
+                                                     expectsAction: expectsAction, withoutSight: !seeing, strict: strict)
+            } catch is ModelReplyIssue where !strict {
+                // Nothing ran for this step. It is asked once more, stricter, as the next of the ten steps.
+                strict = true
+                continue
+            } catch is PicturesRefused where seeing {
+                // Asked again without a picture, never with one again this session: from the control list, or as an answer.
+                picturesRefused.insert(pictureKey)
+                seeing = false
+                guard capabilities.canExecuteDesktopActions else {
+                    notice = Self.picturesRefusedAnswer
+                    let answer = try await client.next(prompt: request, jpeg: Data(), previous: worker.previous,
+                                                       history: [], reply: last)
+                    guard answer.action == .done else { throw UserIssue(Self.picturesRefusedAnswer) }
+                    return told(answer)
+                }
+                notice = Self.picturesRefusedControls
+                worker.progress = Self.picturesRefusedControls
+                continue
+            }
+            strict = false
+            // Without a picture a place on the screen would be a guess.
+            if !seeing { _ = try capabilities.blindStep(proposed) }
+            if proposed.action == .open {
+                // The app comes forward the way "open Calculator" does, with no review, and the next step looks again.
+                _ = try await openApp(try MacTools.app(proposed.text ?? ""), worker: worker, display: display)
+                history.append(proposed)
+                continue
+            }
             try Task.checkCancellation()
             guard revision == inputLane.revision else { continue }
             let control = try NativeControl.target(for: proposed, in: controls, display: display.bounds)
@@ -1440,13 +1582,13 @@ final class Session: ObservableObject {
                 if step.action == .point || step.action == .highlight {
                     worker.fly(step, in: display.bounds.size, duration: 5)
                 }
-                return step
+                return told(step)
             }
             guard effective.allowActions && AXIsProcessTrusted() else {
                 if step.x != nil { worker.fly(step, in: display.bounds.size, duration: 5) }
                 var guidance = step
                 guidance.message = "Guide only · \(step.label)"
-                return guidance
+                return told(guidance)
             }
             worker.progress = "Waiting for desktop"
             try await inputLane.run(workerID: worker.id) {
@@ -1474,10 +1616,11 @@ final class Session: ObservableObject {
                     try control.press(pid: state.front)
                 } else {
                     defer { inputLane.didChangeDesktop(by: worker.id) }
-                    let result = try await display.executeAndObserve(step, for: state.front,
-                                                                     baseline: image.pixels, takeover: takeover)
+                    let result = try await display.executeAndObserve(step, for: state.front, baseline: image.pixels,
+                                                                     policy: seeing ? .default : .fast, takeover: takeover)
                     if result.observation.outcome == .humanTakeover { throw UserIssue("You have control.") }
-                    if result.observation.outcome == .stalled {
+                    // Copy or save can leave the screen as it was, so only other input counts a still screen as stalled.
+                    if seeing, result.observation.outcome == .stalled, KeyShortcut.named(step.text ?? "")?.command != true {
                         throw UserIssue("Input attempted once. Check the window before retrying.")
                     }
                 }
@@ -1490,6 +1633,9 @@ final class Session: ObservableObject {
         }
         throw UserIssue("Paused after ten actions. Send a new request to continue.")
     }
+
+    static let picturesRefusedControls = "This model can’t read pictures, so Airglide is working from the list of controls instead. You can turn off “Use screen context” for it in Manage Models."
+    static let picturesRefusedAnswer = "This model can’t read pictures, so it answered without one. You can turn off “Use screen context” for it in Manage Models."
 
     func dismissReply(_ worker: Worker) {
         annotations.dismiss(workerID: worker.id)
@@ -1578,16 +1724,30 @@ final class Session: ObservableObject {
                     }
                 }
             } else {
-                let command: MacCommand
+                let planned: MacPlan
                 if let native = MacCommand.direct(prompt) {
-                    command = native
+                    planned = .command(native)
                 } else {
                     let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
-                    command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
-                        .roundChart(named: prompt)
+                    let answer = try await client(for: worker, config: config).plan(
+                        request, context: worker.tools.context, expectsAction: DesktopRequest.asksToAct(prompt))
+                    // A pie or donut the model chose follows the kind the user's own words name.
+                    if case .command(let chosen) = answer {
+                        planned = .command(chosen.roundChart(named: prompt))
+                    } else {
+                        planned = answer
+                    }
                 }
                 try Task.checkCancellation()
-                message = try await execute(command, worker: worker, display: display, confirmNative: false)
+                switch planned {
+                case .command(let command):
+                    message = try await execute(command, worker: worker, display: display, confirmNative: false)
+                case .shortcut(let shortcut):
+                    // A shortcut the model chose is always reviewed, naming the app it will reach.
+                    let pressed = try await pressShortcut(ShortcutRequest(shortcut), worker: worker, display: display,
+                                                          review: true, asking: true)
+                    message = pressed.message ?? shortcut.label
+                }
             }
             try Task.checkCancellation()
             guard !worker.followUps.isEmpty else { return Action(action: .done, message: message) }

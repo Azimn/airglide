@@ -155,6 +155,8 @@ struct AppTarget: Equatable {
         case let .resolved(target, _):
             return target
         case .ambiguous, .missing:
+            // "Open a new tab" or "open the file menu" names no app, so it goes on to the other commands or the model.
+            if case let .missing(query, _) = resolution, AppPromptParser.namesNoApp(query) { return nil }
             if let issue = resolution.failureIssue { throw issue }
             return nil
         case .notAnAppRequest, .webDestination:

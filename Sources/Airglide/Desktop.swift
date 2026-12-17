@@ -72,8 +72,9 @@ struct Desktop {
             guard let pixels = step.pixels else { throw failed }
             try driver.postScroll(at: point, deltaY: pixels, deltaX: 0)
         case .key:
-            guard let name = step.text, let code = DesktopKeyCode.code(for: name) else { throw failed }
-            try sendKey(code)
+            guard let name = step.text, let shortcut = KeyShortcut.named(name),
+                  let code = DesktopKeyCode.code(for: shortcut.key) else { throw failed }
+            try sendKey(code, modifiers: shortcut.modifiers)
         case .type:
             guard let text = step.text else { throw failed }
             try insert(text, into: pid, takeover: nil)

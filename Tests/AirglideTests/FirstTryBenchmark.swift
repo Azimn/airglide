@@ -174,6 +174,8 @@ final class BenchRecorder {
             effect.input = .init(kind: "key", value: action.text ?? "", app: nil)
         case .point, .highlight:
             effect.pointsAt = action.message ?? "a point"
+        case .open:
+            effect.openedApp = action.text
         case .done:
             effect.neutral = true
         }

@@ -207,8 +207,14 @@ protocol PermissionClient: AnyObject {
     func requestAccessibility() -> Bool
     func requestScreenRecording() -> Bool
     func openSettings(pane: String)
+    /// Keyboard in System Settings, where Dictation is turned on.
+    func openKeyboardSettings()
     func revealAppInFinder()
     func relaunchApp()
+}
+
+extension PermissionClient {
+    func openKeyboardSettings() {}
 }
 
 final class LivePermissionClient: PermissionClient {
@@ -247,6 +253,15 @@ final class LivePermissionClient: PermissionClient {
             NSWorkspace.shared.open(url)
         }
     }
+
+    func openKeyboardSettings() {
+        if let url = URL(string: Self.keyboardSettingsURL) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// The Keyboard pane of System Settings on macOS 13 and later.
+    static let keyboardSettingsURL = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
 
     func revealAppInFinder() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
@@ -351,6 +366,11 @@ final class PermissionsCoordinator: ObservableObject {
     func openSettings(for kind: PermissionKind) {
         client.openSettings(pane: kind.settingsPane)
         statusMessage = "Opened System Settings for \(kind.title). Return here or click Refresh after enabling."
+    }
+
+    func openDictationSettings() {
+        client.openKeyboardSettings()
+        statusMessage = "Opened System Settings for Keyboard. Turn on Dictation, then return here or click Refresh."
     }
 
     func revealAppInFinder() {

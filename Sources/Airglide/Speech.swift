@@ -238,6 +238,10 @@ final class Speech: Dictation {
     private var deduplicator = TranscriptDeduplicator()
     private var playbackGate = HostPlaybackGate()
     private var errorPolicy = SpeechErrorPolicy()
+    /// What the setup check reads to name Dictation off before the next try.
+    private let dictation: DictationMemory
+    /// Set once the recognizer has answered since listening started, so Dictation is known to be on.
+    private var answered = false
     private var typedGuardUntil: ContinuousClock.Instant?
     var typedSwitchGuard: Duration = .milliseconds(350)
 
@@ -255,7 +259,8 @@ final class Speech: Dictation {
          locale: Locale? = nil,
          errorPolicy: SpeechErrorPolicy = SpeechErrorPolicy(),
          deduplicator: TranscriptDeduplicator = TranscriptDeduplicator(),
-         playbackGate: HostPlaybackGate = HostPlaybackGate()) {
+         playbackGate: HostPlaybackGate = HostPlaybackGate(),
+         dictation: DictationMemory = DictationMemory()) {
         self.sounds = sounds
         self.backend = backend
         self.requestedLocale = locale
@@ -263,6 +268,7 @@ final class Speech: Dictation {
         self.errorPolicy = errorPolicy
         self.deduplicator = deduplicator
         self.playbackGate = playbackGate
+        self.dictation = dictation
     }
 
     var hostPlayback: HostPlaybackState { playbackGate.state }
@@ -316,6 +322,8 @@ final class Speech: Dictation {
         retryTask?.cancel()
         retryTask = nil
         callbacks = nil
+        if answered { DictationMemory.micRecognizing.withLock { $0 = false } }
+        answered = false
         deduplicator.reset()
         errorPolicy.reset()
         backend.stopAll()
@@ -503,6 +511,11 @@ final class Speech: Dictation {
             return
         case .emit(let text, let final):
             errorPolicy.recordSuccess()
+            if !answered {
+                answered = true
+                dictation.recordWorked()
+                DictationMemory.micRecognizing.withLock { $0 = true }
+            }
             if state != .listening { state = .listening }
             callbacks?.onText(text, final)
         }
@@ -510,6 +523,9 @@ final class Speech: Dictation {
 
     private func handleRecognitionError(_ error: Error) {
         guard active, !muted, !deduplicator.isTaskFinalized else { return }
+        if SpeechErrorPolicy.isDictationOff(error) {
+            dictation.recordOff()
+        }
         switch SpeechErrorPolicy.classify(error) {
         case .idleNoSpeech:
             switch deduplicator.accept("", final: true) {

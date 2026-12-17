@@ -246,6 +246,8 @@ struct AccessSetup: View {
             manageModels()
         case .testAgain:
             check.startTest()
+        case .dictationSettings:
+            coordinator.openDictationSettings()
         }
     }
 

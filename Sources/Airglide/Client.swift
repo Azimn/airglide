@@ -113,7 +113,7 @@ struct Client {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await ChatCompletionFields.exchange(request, provider: settings.provider, session: session)
         } catch {
             try Task.checkCancellation()
             let outcome = ProviderLimitParser.classify(error: error, provider: settings.provider)
@@ -182,7 +182,8 @@ struct Client {
         probeRequest.timeoutInterval = max(1, timeout)
         let started = ContinuousClock.now
         do {
-            let (data, response) = try await session.data(for: probeRequest)
+            let (data, response) = try await ChatCompletionFields.exchange(probeRequest, provider: settings.provider,
+                                                                           session: session, requireComplete: false)
             try Task.checkCancellation()
             let elapsed = started.duration(to: .now)
             let latencyMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
@@ -363,11 +364,11 @@ struct Client {
         switch settings.provider {
         case .demo: throw UserIssue("Select a provider.")
         case .tools:
-            body = [
+            body = ChatCompletionFields.adjusted([
                 "model": model, "temperature": 0, "max_tokens": 640,
                 "messages": [["role": "user", "content": prompt]],
                 "response_format": ["type": "json_object"]
-            ] as [String: Any]
+            ], request.url.map { ChatCompletionFields.adjustment(for: $0, model: model) } ?? [])
         case .chat:
             var parts: [[String: Any]] = [["type": "text", "text": prompt]]
             if !jpeg.isEmpty {

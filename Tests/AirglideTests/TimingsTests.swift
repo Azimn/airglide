@@ -110,11 +110,23 @@ final class TimingsTests: XCTestCase {
                                                         started: 2302, plan: 4900, firstAction: 5100, replyShown: 7010,
                                                         speechStarted: 7400, finished: 7010))
         XCTAssertEqual(record.firstActionKind, "input")
-        XCTAssertEqual(record.durations, TimingRecord.Durations(lastWordsToEndOfSpeech: 800, endOfSpeechToTranscript: 0,
-                                                                transcriptToPlan: 2600, planToFirstAction: 200,
-                                                                endOfSpeechToFirstAction: 2800, transcriptToFirstAction: 2800,
-                                                                replyToSpeech: 390, total: 4710, startedToFirstCall: 298,
-                                                                modelWait: 3900, reviewWait: 0, queueWait: nil))
+        let durations = record.durations
+        XCTAssertEqual(durations.lastWordsToEndOfSpeech, 800)
+        XCTAssertEqual(durations.endOfSpeechToTranscript, 0)
+        XCTAssertEqual(durations.transcriptToStarted, 2)
+        XCTAssertEqual(durations.transcriptToPlan, 2600)
+        XCTAssertEqual(durations.planToFirstAction, 200)
+        XCTAssertEqual(durations.planToFirstActionWithoutReview, 200)
+        XCTAssertEqual(durations.endOfSpeechToFirstAction, 2800)
+        XCTAssertEqual(durations.transcriptToFirstAction, 2800)
+        XCTAssertEqual(durations.replyToSpeech, 390)
+        XCTAssertEqual(durations.total, 4710)
+        XCTAssertEqual(durations.totalWithoutReview, 4710)
+        XCTAssertEqual(durations.startedToFirstCall, 298)
+        XCTAssertEqual(durations.modelWait, 3900)
+        XCTAssertEqual(durations.reviewWait, 0)
+        XCTAssertNil(durations.queueWait)
+        XCTAssertNil(durations.lastSoundToTranscript)
         XCTAssertEqual(record.screenshots, 2)
         XCTAssertEqual(record.tokens, TokenUsage(input: 3100, output: 70))
         XCTAssertEqual(record.usage, "reported")
@@ -154,7 +166,7 @@ final class TimingsTests: XCTestCase {
         m.outcome = .cancelled
         let record = TimingRecord(m, launch: launch)
         XCTAssertEqual(record.marks, TimingRecord.Marks(transcript: 0))
-        XCTAssertEqual(record.durations, TimingRecord.Durations(reviewWait: 0))
+        XCTAssertEqual(record.durations, TimingRecord.Durations(reviewWait: 0, keyRead: 0, catalogScan: 0))
         XCTAssertNil(record.firstActionKind)
         XCTAssertEqual(record.route, "built_in")
         XCTAssertEqual(record.outcome, "cancelled")
@@ -258,13 +270,73 @@ final class TimingsTests: XCTestCase {
         m.route = "open_app"
         m.started = at(4000)
         m.firstChange = at(4600)
-        m.reviewWait = .milliseconds(1500)
+        m.reviews = [at(4100)...at(4400), at(4450)...at(5650)]
         m.outcome = .done
         m.finished = at(4700)
         let record = TimingRecord(m, launch: launch)
         XCTAssertEqual(record.durations.queueWait, 4000)
         XCTAssertEqual(record.durations.reviewWait, 1500)
         XCTAssertEqual(record.durations.transcriptToPlan, 4000)
+        XCTAssertEqual(record.durations.planToFirstActionWithoutReview, 600 - 300 - 150)
+        XCTAssertEqual(record.reviews, 2)
+        XCTAssertEqual(record.marks.reviewShown, 4100)
+        XCTAssertEqual(record.marks.reviewResolved, 5650)
+    }
+
+    func testReviewTimeIsLeftOutWhereAsked() {
+        var m = marks("press the save button", source: .spoken, transcript: 1800)
+        m.speechStart = at(0)
+        m.lastWords = at(1000)
+        m.lastSound = at(1100)
+        m.deadline = at(1900)
+        m.endOfSpeech = at(1800)
+        m.route = "model"
+        m.started = at(1802)
+        m.calls = [call(sent: 1900, received: 3000, response: usage(900, 20), screenshots: 1)]
+        m.pointerShown = at(3100)
+        m.reviews = [at(3200)...at(7200)]
+        m.firstInput = at(7400)
+        m.outcome = .done
+        m.finished = at(9000)
+        let record = TimingRecord(m, launch: launch)
+        let durations = record.durations
+        XCTAssertEqual(record.marks.pointerShown, 3100)
+        XCTAssertEqual(record.marks.reviewShown, 3200)
+        XCTAssertEqual(record.marks.reviewResolved, 7200)
+        XCTAssertEqual(durations.reviewWait, 4000)
+        XCTAssertEqual(durations.planToFirstAction, 4400)
+        XCTAssertEqual(durations.planToFirstActionWithoutReview, 400)
+        XCTAssertEqual(durations.endOfSpeechToFirstAction, 5600)
+        XCTAssertEqual(durations.endOfSpeechToFirstActionWithoutReview, 1600)
+        XCTAssertEqual(durations.lastSoundToTranscript, 700)
+        XCTAssertEqual(durations.lastSoundToFirstAction, 6300)
+        XCTAssertEqual(durations.lastSoundToFirstActionWithoutReview, 2300)
+        XCTAssertEqual(durations.lastWordsToDeadline, 900)
+        XCTAssertEqual(durations.deadlineToTranscript, -100)
+        XCTAssertEqual(durations.total, 7200)
+        XCTAssertEqual(durations.totalWithoutReview, 3200)
+    }
+
+    func testFrameSizeIsReadFromTheJPEGHeader() {
+        let baseline = Timings.jpegSize(Self.jpeg(width: 1440, height: 900))
+        XCTAssertEqual(baseline?.width, 1440)
+        XCTAssertEqual(baseline?.height, 900)
+        let progressive = Timings.jpegSize(Self.jpeg(width: 1600, height: 1034, frame: 0xC2))
+        XCTAssertEqual(progressive?.width, 1600)
+        XCTAssertEqual(progressive?.height, 1034)
+        XCTAssertNil(Timings.jpegSize(Data("not a picture".utf8)))
+        XCTAssertNil(Timings.jpegSize(Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00])))
+        XCTAssertNil(Timings.jpegSize(Data()))
+    }
+
+    /// A JPEG header with a JFIF segment, a table and a frame of this size, followed by filler.
+    static func jpeg(width: Int, height: Int, frame: UInt8 = 0xC0) -> Data {
+        var bytes: [UInt8] = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00,
+                              0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x04, 0x00, 0x00]
+        bytes += [0xFF, frame, 0x00, 0x11, 0x08, UInt8(height >> 8), UInt8(height & 0xFF), UInt8(width >> 8),
+                  UInt8(width & 0xFF), 0x03]
+        bytes += [UInt8](repeating: 0x2A, count: 600)
+        return Data(bytes)
     }
 
     func testRouteFollowsTheOrderRunRequestUses() {
@@ -306,8 +378,13 @@ final class TimingsTests: XCTestCase {
         m.outcome = .done
         m.replyCharacters = 12
         m.actionPace = "Standard"
+        m.lastSound = at(1450)
+        m.deadline = at(2300)
+        m.finals = [RecognizerFinal(at: at(1200), changed: true), RecognizerFinal(at: at(1700), changed: false)]
+        m.automaticActions = false
+        m.calls[0].host = "api.example.com"
         let line = TimingRecord(m, launch: launch).line
-        let expected = #"{"request":1,"launch":"launch1","time":"2027-01-15T07:59:57.700Z","source":"spoken","text":"click the blue button","route":"vision","outcome":"done","message":null,"reply_characters":12,"first_action_kind":"input","marks_ms":{"speech_start":0,"last_words":1500,"end_of_speech":2300,"transcript":2300,"started":2302,"plan":4900,"first_action":5100,"reply_shown":5600,"speech_started":null,"finished":5600},"durations_ms":{"last_words_to_end_of_speech":800,"end_of_speech_to_transcript":0,"transcript_to_plan":2600,"plan_to_first_action":200,"end_of_speech_to_first_action":2800,"transcript_to_first_action":2800,"reply_to_speech":null,"total":3300,"started_to_first_call":298,"model_wait":2300,"review_wait":0,"queue_wait":null},"provider":"chat","model":"test-model","model_calls":1,"screenshots":1,"bytes_sent":401000,"screenshot_bytes_sent":400000,"bytes_received":300,"tokens":{"usage":"reported","input":1500,"output":40,"cached_input":null,"cache_write":null,"reasoning":null,"total":null},"calls":[{"sent_ms":2600,"received_ms":4900,"duration_ms":2300,"status":200,"bytes_sent":401000,"screenshot_bytes_sent":400000,"bytes_received":300,"usage":"reported","input_tokens":1500,"output_tokens":40,"cached_input_tokens":null,"cache_write_tokens":null,"reasoning_tokens":null,"total_tokens":null}],"action_pace":"Standard","app_version":"9.9.9","macos":"Version 15.0 (Build 24A335)","hardware":"Mac15,3","chip":"Apple M3"}"#
+        let expected = #"{"request":1,"launch":"launch1","time":"2027-01-15T07:59:57.700Z","source":"spoken","text":"click the blue button","route":"vision","outcome":"done","message":null,"reply_characters":12,"first_action_kind":"input","marks_ms":{"speech_start":0,"last_words":1500,"last_sound":1450,"deadline":2300,"judge_start":null,"judge_end":null,"end_of_speech":2300,"decode_start":null,"decode_end":null,"transcript":2300,"started":2302,"plan":4900,"pointer_shown":null,"review_shown":null,"review_resolved":null,"first_action":5100,"reply_shown":5600,"speech_started":null,"finished":5600},"durations_ms":{"last_words_to_end_of_speech":800,"last_words_to_deadline":800,"deadline_to_transcript":0,"judge":null,"decode":null,"end_of_speech_to_transcript":0,"last_sound_to_transcript":850,"transcript_to_started":2,"transcript_to_plan":2600,"plan_to_first_action":200,"plan_to_first_action_without_review":200,"end_of_speech_to_first_action":2800,"end_of_speech_to_first_action_without_review":2800,"last_sound_to_first_action":3650,"last_sound_to_first_action_without_review":3650,"transcript_to_first_action":2800,"reply_to_speech":null,"total":3300,"total_without_review":3300,"started_to_first_call":298,"model_wait":2300,"review_wait":0,"queue_wait":null,"key_read":0,"catalog_scan":0},"finals":[{"at_ms":1200,"text_changed":true},{"at_ms":1700,"text_changed":false}],"audio_ms":null,"catalog_scanned_while_judging":false,"reviews":0,"provider":"chat","model":"test-model","host":"api.example.com","model_calls":1,"screenshots":1,"captures":0,"ax_scans":0,"key_reads":0,"bytes_sent":401000,"screenshot_bytes_sent":400000,"bytes_received":300,"tokens":{"usage":"reported","input":1500,"output":40,"cached_input":null,"cache_write":null,"reasoning":null,"total":null},"calls":[{"sent_ms":2600,"received_ms":4900,"duration_ms":2300,"status":200,"bytes_sent":401000,"screenshot_bytes_sent":400000,"bytes_received":300,"instruction_characters":null,"build_ms":null,"key_read_ms":null,"capture_ms":null,"capture_width":null,"capture_height":null,"capture_jpeg_bytes":null,"scan_ms":null,"scan_controls":null,"first_byte_ms":null,"http_ms":null,"dns_ms":null,"connect_ms":null,"tls_ms":null,"reused_connection":null,"protocol":null,"usage":"reported","input_tokens":1500,"output_tokens":40,"cached_input_tokens":null,"cache_write_tokens":null,"reasoning_tokens":null,"total_tokens":null}],"action_pace":"Standard","automatic_actions":false,"speech_engine":"apple","app_version":"9.9.9","macos":"Version 15.0 (Build 24A335)","hardware":"Mac15,3","chip":"Apple M3"}"#
         XCTAssertEqual(line, expected)
         XCTAssertNotNil(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
     }
@@ -356,6 +433,118 @@ final class TimingsTests: XCTestCase {
     }
 
     // MARK: The recorder
+
+    @MainActor
+    func testSpokenRequestKeepsItsFinalsJudgementAndCatalogScan() async throws {
+        let recorder = TimingRecorder(launch: launch, output: Lines().output)
+        recorder.final(RecognizerFinal(at: at(150), changed: true))
+        recorder.final(RecognizerFinal(at: at(1200), changed: true))
+        recorder.final(RecognizerFinal(at: at(1600), changed: false))
+        recorder.judge(started: true, at: at(2300))
+        XCTAssertTrue(recorder.scannedWhileJudging(.milliseconds(40)))
+        recorder.judge(started: false, at: at(2345))
+        XCTAssertFalse(recorder.scannedWhileJudging(.milliseconds(5)))
+        recorder.heard(VoiceMarks(start: at(200), lastWords: at(1500), lastSound: at(1450), deadline: at(2300), end: at(2346)))
+        recorder.submitted("open safari", spoken: true, status: { "" }, at: at(2347))
+        let first = recorder.start("open safari", spoken: true, rule: false, queued: false, route: "open_app",
+                                   automatic: true, at: at(2349))
+        let record = TimingRecord(first.snapshot, launch: launch)
+        XCTAssertEqual(record.finals.map(\.at), [1000, 1400])
+        XCTAssertEqual(record.finals.map(\.changed), [true, false])
+        XCTAssertEqual(record.marks.lastSound, 1250)
+        XCTAssertEqual(record.marks.judgeStart, 2100)
+        XCTAssertEqual(record.durations.judge, 45)
+        XCTAssertEqual(record.durations.lastWordsToDeadline, 800)
+        XCTAssertEqual(record.durations.deadlineToTranscript, 47)
+        XCTAssertEqual(record.durations.lastSoundToTranscript, 897)
+        XCTAssertEqual(record.durations.catalogScan, 40)
+        XCTAssertTrue(record.catalogScannedWhileJudging)
+        XCTAssertEqual(record.automaticActions, true)
+        // The next words have their own marks: an old judgement and a last sound from before them stay out.
+        recorder.heard(VoiceMarks(start: at(5000), lastWords: at(5600), lastSound: at(100), end: at(6400)))
+        recorder.submitted("open notes", spoken: true, status: { "" }, at: at(6401))
+        let second = recorder.start("open notes", spoken: true, rule: false, queued: false, route: "open_app")
+        XCTAssertNil(second.snapshot.lastSound)
+        XCTAssertNil(second.snapshot.judgeStart)
+        XCTAssertTrue(second.snapshot.finals.isEmpty)
+    }
+
+    @MainActor
+    func testWhisperUtteranceKeepsItsDecoding() async throws {
+        let recorder = TimingRecorder(launch: launch, output: Lines().output)
+        recorder.decode(started: true, at: at(100))
+        recorder.decode(started: false, at: at(900))
+        recorder.heard(VoiceMarks(start: at(180), lastWords: at(2200), end: at(3000), audio: .milliseconds(2820)))
+        recorder.decode(started: true, at: at(3001))
+        recorder.decode(started: false, at: at(3900))
+        recorder.judge(started: true, at: at(3905))
+        recorder.judge(started: false, at: at(3910))
+        recorder.submitted("open safari", spoken: true, status: { "" }, at: at(3911))
+        let timing = recorder.start("open safari", spoken: true, rule: false, queued: false, route: "open_app")
+        let record = TimingRecord(timing.snapshot, launch: launch)
+        XCTAssertEqual(record.audio, 2820)
+        XCTAssertEqual(record.marks.decodeStart, 2821)
+        XCTAssertEqual(record.durations.decode, 899)
+        XCTAssertEqual(record.durations.judge, 5)
+        XCTAssertEqual(record.durations.endOfSpeechToTranscript, 911)
+    }
+
+    @MainActor
+    func testEachCallTakesItsCaptureScanKeyReadAndInstruction() async throws {
+        let lines = Lines()
+        let recorder = TimingRecorder(launch: launch, output: lines.output)
+        let timing = recorder.start("what is in the front window", spoken: false, rule: false, queued: false, route: "model")
+        let picture = Self.jpeg(width: 1440, height: 900)
+        timing.keyRead(.milliseconds(12))
+        timing.scanned(31, duration: .milliseconds(240))
+        timing.captured(picture, duration: .milliseconds(180))
+        timing.instruction(2073)
+        let body = Data(#"{"image":"\#(picture.base64EncodedString())"}"#.utf8)
+        let first = timing.call(body, provider: .chat, model: "test-model", host: "api.example.com")
+        let response = HTTPURLResponse(url: URL(string: "https://api.example.com")!, statusCode: 200, httpVersion: nil,
+                                       headerFields: nil)!
+        first.received(Data(usage(900, 20).utf8), response: response)
+        timing.measured(first.index, NetworkMarks(firstByte: 900, total: 1300, dns: 0, reusedConnection: true,
+                                                  protocolName: "h2"))
+        timing.captured(picture, duration: .milliseconds(170))
+        timing.instruction(869)
+        let second = timing.call(Data(#"{"text":"no image"}"#.utf8), provider: .chat, model: "test-model",
+                                 host: "api.example.com")
+        second.received(Data(usage(300, 9).utf8), response: response)
+        timing.replied("A text editor")
+        timing.ended()
+        recorder.flush()
+        let record = try XCTUnwrap(lines.records().first)
+        XCTAssertEqual(record["host"] as? String, "api.example.com")
+        XCTAssertEqual(record["captures"] as? Int, 2)
+        XCTAssertEqual(record["ax_scans"] as? Int, 1)
+        XCTAssertEqual(record["key_reads"] as? Int, 1)
+        XCTAssertEqual((record["durations_ms"] as? [String: Any])?["key_read"] as? Int, 12)
+        let calls = try XCTUnwrap(record["calls"] as? [[String: Any]])
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[0]["instruction_characters"] as? Int, 2073)
+        XCTAssertNotNil(calls[0]["build_ms"] as? Int)
+        XCTAssertEqual(calls[0]["key_read_ms"] as? Int, 12)
+        XCTAssertEqual(calls[0]["capture_ms"] as? Int, 180)
+        XCTAssertEqual(calls[0]["capture_width"] as? Int, 1440)
+        XCTAssertEqual(calls[0]["capture_height"] as? Int, 900)
+        XCTAssertEqual(calls[0]["capture_jpeg_bytes"] as? Int, picture.count)
+        XCTAssertEqual(calls[0]["scan_ms"] as? Int, 240)
+        XCTAssertEqual(calls[0]["scan_controls"] as? Int, 31)
+        XCTAssertEqual(calls[0]["first_byte_ms"] as? Int, 900)
+        XCTAssertEqual(calls[0]["http_ms"] as? Int, 1300)
+        XCTAssertEqual(calls[0]["dns_ms"] as? Int, 0)
+        XCTAssertTrue(calls[0]["connect_ms"] is NSNull)
+        XCTAssertEqual(calls[0]["reused_connection"] as? Bool, true)
+        XCTAssertEqual(calls[0]["protocol"] as? String, "h2")
+        // The second call sent no image, so no capture goes with it, and nothing was read for it.
+        XCTAssertEqual(calls[1]["instruction_characters"] as? Int, 869)
+        XCTAssertTrue(calls[1]["capture_ms"] is NSNull)
+        XCTAssertTrue(calls[1]["key_read_ms"] is NSNull)
+        XCTAssertTrue(calls[1]["scan_ms"] is NSNull)
+        XCTAssertTrue(calls[1]["reused_connection"] is NSNull)
+        XCTAssertEqual((record["tokens"] as? [String: Any])?["input"] as? Int, 1200)
+    }
 
     @MainActor
     func testRequestThatStartsNoTaskIsWrittenAtTheEndOfItsTurn() async throws {
@@ -449,6 +638,7 @@ final class TimingsTests: XCTestCase {
         let timing = recorder.start("what time is it", spoken: false, rule: false, queued: false, route: "model")
         let task = Timings.task(timing) {
             XCTAssertTrue(Timings.current === timing)
+            Timings.pointerShown()
             Timings.reviewStarted()
             Timings.reviewEnded()
             Timings.acted(.input)
@@ -463,6 +653,8 @@ final class TimingsTests: XCTestCase {
         XCTAssertEqual(records.first?["first_action_kind"] as? String, "input")
         XCTAssertEqual(records.first?["outcome"] as? String, "done")
         XCTAssertEqual(records.first?["reply_characters"] as? Int, 10)
+        XCTAssertEqual(records.first?["reviews"] as? Int, 1)
+        XCTAssertNotNil((records.first?["marks_ms"] as? [String: Any])?["pointer_shown"] as? Int)
         XCTAssertTrue(records.first?["message"] is NSNull)
         XCTAssertEqual(lines.all.first?.summary.hasPrefix("timings: request 1 route=text_answer done"), true)
     }
@@ -505,12 +697,14 @@ final class TimingsTests: XCTestCase {
         let recorder = TimingRecorder(launch: launch, output: lines.output)
         let timing = recorder.start("open safari", spoken: false, rule: false, queued: false, route: "open_app")
         let task = Timings.task(timing) {
+            Timings.reviewStarted()
             try? await Task.sleep(for: .seconds(10))
         }
         task.cancel()
         await task.value
         recorder.flush()
         XCTAssertEqual(try lines.records().first?["outcome"] as? String, "cancelled")
+        XCTAssertEqual(try lines.records().first?["reviews"] as? Int, 1)
     }
 
     @MainActor
@@ -651,8 +845,15 @@ extension TimingsTests {
         XCTAssertGreaterThanOrEqual(image, jpeg.base64EncodedString().utf8.count)
         XCTAssertGreaterThan(try XCTUnwrap(sent["bytes_sent"] as? Int), image)
         XCTAssertNotNil((record["marks_ms"] as? [String: Any])?["plan"] as? Int)
+        XCTAssertNotNil(sent["instruction_characters"] as? Int)
+        XCTAssertNotNil(sent["build_ms"] as? Int)
+        XCTAssertEqual(record["host"] as? String, "api.openai.com")
+        for key in ["first_byte_ms", "http_ms", "dns_ms", "connect_ms", "tls_ms", "reused_connection", "protocol"] {
+            XCTAssertNotNil(sent[key], key)
+        }
     }
 
+    @MainActor
     func testNothingIsRecordedWithoutTheOption() async throws {
         XCTAssertNil(Timings.recorder)
         XCTAssertNil(Timings.current)
@@ -663,11 +864,20 @@ extension TimingsTests {
         Timings.acted(.input)
         Timings.replied("Done")
         Timings.failed("Stopped.")
-        Timings.speechEnded(started: nil, lastWords: nil)
-        Timings.whisperEnded(speechSeconds: 1, pauseSeconds: 0.8)
-        let task = await MainActor.run {
-            Timings.task(nil) { XCTAssertNil(Timings.current) }
-        }
+        Timings.speechEnded(VoiceMarks())
+        Timings.recognizerFinal(changed: Self.unexpectedComparison(), at: .now)
+        Timings.judgeStarted()
+        Timings.catalogScanned(since: .now)
+        Timings.judgeEnded()
+        Timings.whisperEnded(audioSeconds: 1, leadInSeconds: 0.18, pauseSeconds: 0.8)
+        Timings.decodeStarted()
+        Timings.decodeEnded()
+        Timings.keyRead(since: .now)
+        Timings.instruction(Self.unexpectedCount())
+        Timings.scanned(3, since: .now)
+        Timings.pointerShown()
+        XCTAssertEqual(Timings.captured((Data([1]), []), since: .now).jpeg, Data([1]))
+        let task = Timings.task(nil) { XCTAssertNil(Timings.current) }
         await task.value
         TimingFixture.answer = Data(Self.answer.utf8)
         let settings = Settings(provider: .chat, endpoint: Provider.chat.endpoint, model: "test-model")
@@ -679,6 +889,16 @@ extension TimingsTests {
     private static func unexpectedRoute() -> String {
         XCTFail("The route is worked out only with --timings")
         return ""
+    }
+
+    private static func unexpectedComparison() -> Bool {
+        XCTFail("Finals are compared only with --timings")
+        return false
+    }
+
+    private static func unexpectedCount() -> Int {
+        XCTFail("The instruction is counted only inside a timed request")
+        return 0
     }
 }
 

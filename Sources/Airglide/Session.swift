@@ -484,6 +484,8 @@ final class Session: ObservableObject {
 
     /// True when the words run as a command on their own, checked with the same parsers as runRequest.
     private func recognizesCommand(_ input: String) -> Bool {
+        Timings.judgeStarted()
+        defer { Timings.judgeEnded() }
         let text = CommandPhrase.normalized(input)
         let sessionCommands: Set<String> = [
             "stop", "disconnect", "emergency stop", "停止", "取消", "read that aloud", "read it aloud", "read last reply",

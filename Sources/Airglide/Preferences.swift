@@ -9,6 +9,8 @@ enum Vault {
     }
 
     static func read(account: String) throws -> String {
+        let started = ContinuousClock.now
+        defer { Timings.keyRead(since: started) }
         var options = query(account)
         options[kSecReturnData as String] = true
         var item: CFTypeRef?

@@ -50,7 +50,8 @@ struct Desktop {
         guard driver.isScreenCaptureAuthorized() else {
             throw UserIssue("Allow Screen Recording in System Settings, then reopen Airglide.")
         }
-        return try await driver.captureScreen(displayID: id, expectedBounds: bounds)
+        let started = ContinuousClock.now
+        return try await Timings.captured(driver.captureScreen(displayID: id, expectedBounds: bounds), since: started)
     }
 
     @MainActor

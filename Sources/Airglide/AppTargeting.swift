@@ -418,6 +418,7 @@ struct AppCatalog {
         if cacheTime == nil || now - cacheTime! >= cacheTTL {
             cachedInstalled = scanInstalledApps()
             cacheTime = now
+            Timings.catalogScanned(since: now)
         }
         return AppCatalog.merged(installed: cachedInstalled, running: runningApps(), known: builtInKnown)
     }

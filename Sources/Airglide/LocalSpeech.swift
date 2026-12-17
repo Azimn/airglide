@@ -316,7 +316,7 @@ final class LocalSpeech {
             let level = min(1, rms * 10)
             onLevel(level)
             guard let samples = self.detector.append(chunk, rate: rate, level: level) else { return }
-            Timings.whisperEnded(speechSeconds: Double(samples.count) / rate - self.detector.leadInSeconds,
+            Timings.whisperEnded(audioSeconds: Double(samples.count) / rate, leadInSeconds: self.detector.leadInSeconds,
                                  pauseSeconds: self.detector.silenceSeconds)
             let language = SpeechLocale.whisperLanguageCode(for: self.locale)
             let pending = self.decode
@@ -398,7 +398,9 @@ final class LocalSpeech {
                                  onError: @escaping (String) -> Void) async {
         while token == generation && !Task.isCancelled {
             do {
+                Timings.decodeStarted()
                 let raw = try await transcriber(samples, rate, model, language)
+                Timings.decodeEnded()
                 guard token == generation, !Task.isCancelled else { return }
                 errorPolicy.recordSuccess()
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

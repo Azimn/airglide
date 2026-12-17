@@ -93,6 +93,7 @@ struct VoiceEndpoint {
             return false
         }
         guard words != segment || final else { return false }
+        if final { Timings.recognizerFinal(changed: words != segment, at: now) }
         // A recognizer can start its transcript over after a pause. Keep what it dropped.
         // Words already judged unfinished are settled, so new words that do not extend them follow them.
         let settled = judgedAt != nil && judgedAt == changedAt
@@ -142,7 +143,7 @@ struct VoiceEndpoint {
     }
 
     mutating func finish() -> String {
-        Timings.speechEnded(started: startedAt, lastWords: changedAt)
+        Timings.speechEnded(VoiceMarks(start: startedAt, lastWords: changedAt, lastSound: lastSound, deadline: deadline))
         let spoken = text
         cancel()
         return spoken

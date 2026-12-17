@@ -7,7 +7,8 @@ static partial class ProviderChecks
 
     // A run timed the way a person times one: typed requests through a real bar, a model request over a real
     // socket with the display's JPEG, a reviewed request allowed after a pause, and a sentence Windows reads into
-    // a recording, heard by the Windows recognizer. The log goes to artifacts, where the CI log prints it.
+    // a recording, heard by the Windows recognizer and written with its words. The logs go to artifacts, where the CI
+    // log prints them.
     [Check]
     static async Task ATimedRunWritesEachMarkInOrder()
     {
@@ -16,6 +17,8 @@ static partial class ProviderChecks
         string file = Path.Combine(folder,"timings-ci.txt");
         File.WriteAllText(file,"# CI-runner numbers: a GitHub windows-2022 VM, a loopback model fixture with fixed token counts, " +
             "and Windows speech hearing a recording Windows read aloud\n");
+        string wordsFile = Path.Combine(folder,"timings-ci-words.txt");
+        File.WriteAllText(wordsFile,"# CI-runner numbers with --timings-text: the words are a sentence Windows read aloud, as its recognizer heard it\n");
         const string answer = """
             {"choices":[{"finish_reason":"stop","message":{"content":"{\"action\":\"done\",\"message\":\"A fixture reply.\"}"}}],
              "usage":{"prompt_tokens":1532,"completion_tokens":48,"prompt_tokens_details":{"cached_tokens":0}}}
@@ -32,6 +35,7 @@ static partial class ProviderChecks
         Timings.Active = timings;
         var bar = new Bar(new());
         string? recording = null;
+        Timings? words = null;
         bool spoken = false, captured = false;
         try
         {
@@ -63,11 +67,12 @@ static partial class ProviderChecks
                 var sounds = new SoundMonitor();
                 var listener = bar.Listener(new Speech(sounds,new WindowsSpeechBackend(recording)),sounds);
                 listener.LaunchSettings = text;
+                listener.Timing = words = Timings.Open(new[] { "--timings",wordsFile,"--timings-text" })!;
                 listener.ToggleMic();
                 spoken = await Checks.Until(() => listener.Workers.Any(worker => !worker.Running && (worker.Result != null || worker.Error != null)),40000);
-                string heard = listener.Status + " " + listener.Draft;
+                string unfinished = listener.Status + " " + listener.Draft;
                 listener.Stop();
-                if (!spoken) Checks.Skip("The Windows recognizer heard no complete request in the recording: " + heard);
+                if (!spoken) Checks.Skip("The Windows recognizer heard no complete request in the recording: " + unfinished);
             }
         }
         finally
@@ -77,6 +82,7 @@ static partial class ProviderChecks
             bar.Dispose();
             bar.Hide();
             timings.Dispose();
+            words?.Dispose();
             foreach (var app in Process.GetProcessesByName("notepad"))
                 if (!notepads.Contains(app.Id))
                     try { app.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -89,11 +95,12 @@ static partial class ProviderChecks
             "Without --timings-text the file holds no key, no header and none of the words typed, heard or replied");
         var requests = lines.Select(line => System.Text.RegularExpressions.Regex.Match(line," req=(\\d+) ")).Where(match => match.Success)
             .Select(match => int.Parse(match.Groups[1].Value)).Distinct().ToList();
-        List<string> Marks(int request) => lines.Where(line => line.Contains($" req={request} mark="))
+        List<string> Marks(int request, List<string>? log = null) => (log ?? lines).Where(line => line.Contains($" req={request} mark="))
             .Select(line => line.Split(' ').First(field => field.StartsWith("mark="))[5..]).ToList();
-        string Summary(int request) => lines.Last(line => line.Contains($" req={request} ") && !line.Contains(" mark="))[25..];
-        string Field(int request, string mark, string name) =>
-            lines.First(line => line.Contains($" req={request} mark={mark} ")).Split(' ').First(field => field.StartsWith(name+"="))[(name.Length+1)..];
+        string Summary(int request, List<string>? log = null) =>
+            (log ?? lines).Last(line => line.Contains($" req={request} ") && !line.Contains(" mark="))[25..];
+        string Field(int request, string mark, string name, List<string>? log = null) =>
+            (log ?? lines).First(line => line.Contains($" req={request} mark={mark} ")).Split(' ').First(field => field.StartsWith(name+"="))[(name.Length+1)..];
         foreach (int request in requests)
         {
             var marks = Marks(request);
@@ -119,10 +126,16 @@ static partial class ProviderChecks
         Checks.Check(requests.Any(request => Marks(request).SequenceEqual(new[] { "sent","task","plan","reply" }) && Field(request,"plan","route") == "offline") &&
             opened != 0,"Offline requests are planned at once and an opened app is an action · CI runner: " + (opened == 0 ? "none" : Summary(opened)));
         if (!spoken) return;
-        int voice = Find("speech_end","transcript");
-        Checks.Check(voice != 0 && Marks(voice).Take(3).SequenceEqual(new[] { "speech_end","transcript","task" }) &&
-            Field(voice,"speech_end","recogniser") == "windows-speech" && lines.Any(line => line.Contains(" mark=listening ms_since_mic_on=")),
-            "A spoken request is timed from the end of speech the pause detector decided on · CI runner: " + (voice == 0 ? "none" : Summary(voice)));
+        var heard = File.ReadAllLines(wordsFile).Where(line => !line.StartsWith('#')).ToList();
+        string transcript = heard.FirstOrDefault(line => line.Contains(" mark=transcript ")) ?? "";
+        int voice = transcript.Length == 0 ? 0 : int.Parse(System.Text.RegularExpressions.Regex.Match(transcript," req=(\\d+) ").Groups[1].Value);
+        Checks.Check(voice != 0 && Marks(voice,heard).Take(3).SequenceEqual(new[] { "speech_end","transcript","task" }) &&
+            Field(voice,"speech_end","recogniser",heard) == "windows-speech" && heard.Any(line => line.Contains(" mark=listening ms_since_mic_on=")),
+            "A spoken request is timed from the end of speech the pause detector decided on · CI runner: " + (voice == 0 ? "none" : Summary(voice,heard)));
+        Checks.Check(transcript.Contains(" heard=\"") && heard.Any(line => line.Contains($" req={voice} mark=plan ") && line.Contains(" route=")) &&
+            !heard.Any(line => line.Contains(TimedKey)),
+            "With --timings-text the words are kept as the recognizer returned them, beside the route they took · CI runner: " +
+            (transcript.Contains(" heard=") ? transcript[transcript.IndexOf(" heard=",StringComparison.Ordinal)..] : transcript));
     }
 }
 

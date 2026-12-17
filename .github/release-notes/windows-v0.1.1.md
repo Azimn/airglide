@@ -65,10 +65,11 @@ start with `Airglide.exe --timings` and airglide writes how long each step took 
 - the app is built on .net 8, which microsoft stopped supporting on november 10, 2026.
 - spoken replies need an elevenlabs key, and with them on, airglide sends its replies to elevenlabs.
 - on a non-english windows, voice uses the windows speech recognizer, which mishears more than whisper.
+- after you turn the windows microphone switch on, windows can keep refusing the app that is already running. airglide tries again and then offers to restart itself.
 - the build is unsigned, so smartscreen warns before the first run.
 
 **check the zip**
 
 the zip is built from the `Windows` folder by `Windows\release.ps1`. the same sources give the same zip byte for byte on any x64 windows with the .net sdk 8.0.428, so you can clone the repository, run the script and compare.
 
-sha256 of `Airglide-Windows.zip`: `7c015160192612bc5a984a2c36cafde6bda795c45c656eeb868a12ad0cfad827`
+sha256 of `Airglide-Windows.zip`: `df2e266d949ea867f7f9eee7db35531b888e5e9f799c59a0278fec24175661d3`

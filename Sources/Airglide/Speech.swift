@@ -263,6 +263,8 @@ final class Speech: Dictation {
     private let dictation: DictationMemory
     /// Set once the recognizer has answered on this Mac since listening started, so Dictation is known to be on.
     private var answered = false
+    /// Set when the on-device recognizer refused because Dictation is off since listening started.
+    private var dictationOffSeen = false
     /// The server recognition setting. While it is off, every request requires recognition on this Mac.
     private(set) var serverRecognition = false
     /// Set when the on-device recognizer refused because Dictation is off and the setting let the same
@@ -318,6 +320,7 @@ final class Speech: Dictation {
 
         callbacks = (onText, onLevel, onError)
         active = true
+        shareMicState()
         retryTask?.cancel()
         retryTask = nil
         errorPolicy.reset()
@@ -355,13 +358,25 @@ final class Speech: Dictation {
         retryTask?.cancel()
         retryTask = nil
         callbacks = nil
-        if answered { DictationMemory.micRecognizing.withLock { $0 = false } }
         answered = false
+        dictationOffSeen = false
         dictationRefused = false
+        shareMicState()
         deduplicator.reset()
         errorPolicy.reset()
         backend.stopAll()
         state = .idle
+    }
+
+    /// Tells the setup check what this listening session shows about Dictation, from start() until
+    /// stop(), so it never runs its own recognition beside the mic's.
+    private func shareMicState() {
+        let shown: MicDictation
+        if !active { shown = .idle }
+        else if dictationOffSeen { shown = .refused }
+        else if answered { shown = .heardOnDevice }
+        else { shown = .listening }
+        DictationMemory.mic.withLock { $0 = shown }
     }
 
     func setServerRecognition(_ allowed: Bool) {
@@ -580,7 +595,7 @@ final class Speech: Dictation {
             if !answered && recognizesOnDevice {
                 answered = true
                 dictation.recordWorked()
-                DictationMemory.micRecognizing.withLock { $0 = true }
+                shareMicState()
             }
             if state != .listening { state = .listening }
             callbacks?.onText(text, final)
@@ -591,6 +606,8 @@ final class Speech: Dictation {
         guard active, !muted, !deduplicator.isTaskFinalized else { return }
         if SpeechErrorPolicy.isDictationOff(error) {
             dictation.recordOff()
+            dictationOffSeen = true
+            shareMicState()
             if serverRecognition && !dictationRefused {
                 // The setting lets Apple's servers recognize speech while Dictation is off, so this turn
                 // starts again there without the on-device requirement.

@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Speech
 import XCTest
+import os
 @testable import Airglide
 
 /// Apple speech without a microphone: each recognition task waits for the test to answer it.
@@ -217,31 +218,79 @@ final class DictationTests: XCTestCase {
     func testCheckRemembersWhatTheMicFoundWhenTheRecognizerCannotTell() async {
         let memory = DictationMemory(defaults: scratchDefaults())
         XCTAssertFalse(memory.wasOff)
-        let unknown = await SetupCheck.dictationStatus(probe: { .unknown }, memory: memory, micRecognizing: false)
+        let unknown = await SetupCheck.dictationStatus(probe: { .unknown }, memory: memory, mic: .idle)
         XCTAssertEqual(unknown, .unknown)
 
-        let off = await SetupCheck.dictationStatus(probe: { .off }, memory: memory, micRecognizing: false)
+        let off = await SetupCheck.dictationStatus(probe: { .off }, memory: memory, mic: .idle)
         XCTAssertEqual(off, .off)
         XCTAssertTrue(memory.wasOff)
-        let remembered = await SetupCheck.dictationStatus(probe: { .unknown }, memory: memory, micRecognizing: false)
+        let remembered = await SetupCheck.dictationStatus(probe: { .unknown }, memory: memory, mic: .idle)
         XCTAssertEqual(remembered, .offLastTime)
 
         // Once the recognizer works, the finding goes and stays gone.
-        let on = await SetupCheck.dictationStatus(probe: { .on }, memory: memory, micRecognizing: false)
+        let on = await SetupCheck.dictationStatus(probe: { .on }, memory: memory, mic: .idle)
         XCTAssertEqual(on, .on)
         XCTAssertFalse(memory.wasOff)
-        let after = await SetupCheck.dictationStatus(probe: { .unknown }, memory: memory, micRecognizing: false)
+        let after = await SetupCheck.dictationStatus(probe: { .unknown }, memory: memory, mic: .idle)
         XCTAssertEqual(after, .unknown)
     }
 
-    func testCheckLeavesTheRecognizerAloneWhileTheMicRecognizesOnThisMac() async {
+    func testCheckLeavesTheRecognizerAloneWhileTheMicListens() async {
         let memory = DictationMemory(defaults: scratchDefaults())
-        memory.recordOff()
-        let status = await SetupCheck.dictationStatus(probe: {
+        let noProbe: () async -> DictationStatus = {
             XCTFail("No second request beside the mic's")
-            return .off
-        }, memory: memory, micRecognizing: true)
-        XCTAssertEqual(status, .on)
+            return .on
+        }
+        // Listening before any words, or on Apple's servers for its language: what the mic found last time.
+        let unknown = await SetupCheck.dictationStatus(probe: noProbe, memory: memory, mic: .listening)
+        XCTAssertEqual(unknown, .unknown)
+        memory.recordOff()
+        let remembered = await SetupCheck.dictationStatus(probe: noProbe, memory: memory, mic: .listening)
+        XCTAssertEqual(remembered, .offLastTime)
+        // Refused for Dictation in this session, as on the server path.
+        let refused = await SetupCheck.dictationStatus(probe: noProbe, memory: memory, mic: .refused)
+        XCTAssertEqual(refused, .off)
+        XCTAssertTrue(memory.wasOff)
+        // Heard on this Mac: Dictation is on.
+        let heard = await SetupCheck.dictationStatus(probe: noProbe, memory: memory, mic: .heardOnDevice)
+        XCTAssertEqual(heard, .on)
+        XCTAssertFalse(memory.wasOff)
+    }
+
+    @MainActor
+    func testProbeWaitsUntilTheMicStops() async throws {
+        let memory = DictationMemory(defaults: scratchDefaults())
+        let probes = OSAllocatedUnfairLock(initialState: 0)
+        let probe: () async -> DictationStatus = {
+            probes.withLock { $0 += 1 }
+            return .on
+        }
+        let recognizer = RecognizerStandIn()
+        let speech = Speech(sounds: SoundMonitor(), backend: recognizer, locale: Locale(identifier: "en-US"),
+                            dictation: memory)
+        speech.setServerRecognition(true)
+
+        // Listening, before any words.
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { _ in })
+        XCTAssertEqual(DictationMemory.mic.withLock { $0 }, .listening)
+        let early = await SetupCheck.dictationStatus(probe: probe, memory: memory)
+        XCTAssertEqual(early, .unknown)
+        XCTAssertEqual(probes.withLock { $0 }, 0)
+
+        // Refused for Dictation, then listening on Apple's servers.
+        recognizer.answer(.error(dictationOff))
+        try await waitUntil { recognizer.onDevice == [true, false] }
+        XCTAssertEqual(DictationMemory.mic.withLock { $0 }, .refused)
+        let onServers = await SetupCheck.dictationStatus(probe: probe, memory: memory)
+        XCTAssertEqual(onServers, .off)
+        XCTAssertEqual(probes.withLock { $0 }, 0)
+
+        // Once listening stops, the check asks the recognizer again.
+        speech.stop()
+        XCTAssertEqual(DictationMemory.mic.withLock { $0 }, .idle)
+        let after = await SetupCheck.dictationStatus(probe: probe, memory: memory)
+        XCTAssertEqual(after, .on)
+        XCTAssertEqual(probes.withLock { $0 }, 1)
         XCTAssertFalse(memory.wasOff)
     }
 
@@ -348,9 +397,9 @@ final class DictationTests: XCTestCase {
         try await waitUntil { !heard.isEmpty }
         XCTAssertEqual(heard, ["Open calculator"])
         XCTAssertFalse(memory.wasOff)
-        XCTAssertTrue(DictationMemory.micRecognizing.withLock { $0 })
+        XCTAssertEqual(DictationMemory.mic.withLock { $0 }, .heardOnDevice)
         speech.stop()
-        XCTAssertFalse(DictationMemory.micRecognizing.withLock { $0 })
+        XCTAssertEqual(DictationMemory.mic.withLock { $0 }, .idle)
     }
 
     // MARK: - Apple's servers, only with the switch on
@@ -414,7 +463,6 @@ final class DictationTests: XCTestCase {
 
     @MainActor
     func testWithTheSwitchOnTheSameTurnRetriesOnAppleServersWhenDictationIsOff() async throws {
-        DictationMemory.micRecognizing.withLock { $0 = false }
         let memory = DictationMemory(defaults: scratchDefaults())
         let recognizer = RecognizerStandIn()
         let speech = Speech(sounds: SoundMonitor(), backend: recognizer, locale: Locale(identifier: "en-US"),
@@ -439,7 +487,7 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(errors, [])
         // Speech recognized by Apple's servers says nothing about Dictation, so it stays remembered off.
         XCTAssertTrue(memory.wasOff)
-        XCTAssertFalse(DictationMemory.micRecognizing.withLock { $0 })
+        XCTAssertEqual(DictationMemory.mic.withLock { $0 }, .refused)
 
         // The next turn of the same listening stays on the servers rather than fail again first.
         try await speech.start(onText: { text, final in if final { heard.append(text) } }, onLevel: { _ in },

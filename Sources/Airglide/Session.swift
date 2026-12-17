@@ -621,7 +621,7 @@ final class Session: ObservableObject {
             fold()
         }
         status = ""
-        if handleSessionCommand(input) { return }
+        if handleSessionCommand(input, spoken: spoken) { return }
         if let command = RuleDirective.parse(input) {
             changeRule(command)
             return
@@ -637,11 +637,14 @@ final class Session: ObservableObject {
         runRequest(input, spoken: spoken)
     }
 
-    private func handleSessionCommand(_ input: String) -> Bool {
+    private func handleSessionCommand(_ input: String, spoken: Bool = false) -> Bool {
         let text = CommandPhrase.normalized(input)
         if ["read that aloud", "read it aloud", "read last reply"].contains(text) {
             guard let reply else { status = "Choose a reply first."; return true }
-            if !narration.speakSelected(reply.text, owner: selected?.id) { openVoice() }
+            if !narration.speakSelected(reply.text, owner: selected?.id) {
+                // Something said never opens a window by itself: it could take the keyboard from the app in front.
+                if spoken { status = "Enter your ElevenLabs API key in Voice settings." } else { openVoice() }
+            }
             return true
         }
         if let query = TaskListQuery.parse(input), FocusedEdit(input) == nil {
@@ -1570,7 +1573,8 @@ final class Session: ObservableObject {
                 throw UserIssue("The target window changed. Try again.")
             }
             defer { inputLane.didChangeDesktop(by: worker.id) }
-            try await display.perform(shortcut.input, for: state.front, takeover: takeover)
+            // The keys go only to the app in front with the keyboard, and the reply says only what was seen.
+            let outcome = try await display.press(shortcut, for: state.front, takeover: takeover)
             if let words = request.typing {
                 guard try await Self.focusesNewTextField(pid: state.front, before: focusedBefore) else {
                     throw UserIssue("Find opened, but its search field didn’t take the words. Type them there.")
@@ -1578,7 +1582,7 @@ final class Session: ObservableObject {
                 try await display.perform(.type(text: words), for: state.front, takeover: takeover)
                 return Action(action: .done, message: "Finding “\(words)” in \(state.frontName)")
             }
-            return Action(action: .done, message: "Pressed \(shortcut.combination ? shortcut.symbols : shortcut.name) in \(state.frontName)")
+            return Action(action: .done, message: try shortcut.reply(in: state.frontName, outcome: outcome))
         }
     }
 

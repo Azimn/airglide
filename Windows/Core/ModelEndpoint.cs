@@ -39,8 +39,9 @@ static class ModelWait
     }
 
     /// What the bar says while a request is out. Only the seconds move: nothing streams back to show more.
+    /// A timer can wake a little early, so the seconds are rounded, not cut.
     public static string Waiting(bool local, TimeSpan elapsed) =>
-        (local ? "Local model is working · " : "Waiting for the model · ") + (int)elapsed.TotalSeconds + " s";
+        (local ? "Local model is working · " : "Waiting for the model · ") + (int)Math.Round(elapsed.TotalSeconds, MidpointRounding.AwayFromZero) + " s";
 
     /// What the person reads when a model took longer than its limit.
     public static string TimedOut(Profile settings, TimeSpan limit, bool picture)

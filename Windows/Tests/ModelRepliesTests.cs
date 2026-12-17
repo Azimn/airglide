@@ -389,7 +389,8 @@ public class ModelRepliesTests
         Assert.Equal(TimeSpan.FromSeconds(90), ModelWait.Limit(Vision));
         Assert.Equal(TimeSpan.FromSeconds(90), ModelWait.Limit(Providers[2]));
         Assert.Equal(TimeSpan.FromSeconds(180), new Provider(Text, "").Limit);
-        Assert.Equal("Local model is working · 20 s", ModelWait.Waiting(true, TimeSpan.FromSeconds(20.7)));
+        Assert.Equal("Local model is working · 20 s", ModelWait.Waiting(true, TimeSpan.FromSeconds(20.2)));
+        Assert.Equal("Local model is working · 1 s", ModelWait.Waiting(true, TimeSpan.FromSeconds(0.985)));
         Assert.Equal("Waiting for the model · 20 s", ModelWait.Waiting(false, TimeSpan.FromSeconds(20)));
         Assert.Equal("The local model took longer than 180 s. A smaller model, or turning off Use screen context, answers faster on this PC.",
             ModelWait.TimedOut(Text, ModelWait.Local, true));

@@ -80,8 +80,9 @@ protocol LocalSpeechPlaying {
 }
 
 struct ElevenLabs: SpeechSynthesizing, Sendable {
-    static func load() async throws -> ElevenLabs {
-        try ElevenLabs(key: Vault.read(account: VoiceSettings.account))
+    /// The saved key is read once and then kept in memory, like a model's key.
+    static func load(keys: KeyMemory = .shared) async throws -> ElevenLabs {
+        try ElevenLabs(key: keys.read(account: VoiceSettings.account))
     }
 
     struct Voice: Decodable, Identifiable, Equatable, Sendable {

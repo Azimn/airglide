@@ -27,7 +27,9 @@ final class Session: ObservableObject {
     private let narration = SpeechOutput()
     private var outputChanges: AnyCancellable?
     var running: Bool { previewing || workers.contains(where: \.running) }
-    @Published var listening = false
+    @Published var listening = false {
+        didSet { if listening && !oldValue { warmUpModel() } }
+    }
     @Published private(set) var compact = true
     let meter = VoiceMeter()
     @Published var pending: Action?
@@ -438,6 +440,7 @@ final class Session: ObservableObject {
             if final { startDictation(afterIdle: true) }
             return
         }
+        if !endpoint.isOpen { warmUpModel() }
         collect(words, at: .now, final: final)
         // A final ends the recognizer's task, not the request: keep collecting with a new task.
         if final && listening { startDictation() }
@@ -1406,6 +1409,12 @@ final class Session: ObservableObject {
         var focused: CFTypeRef?
         return AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success
             && focused != nil
+    }
+
+    /// Opens the connection to the model's host when listening starts and at a request's first words,
+    /// so the request that follows can reuse it. It sends nothing of the request.
+    private func warmUpModel() {
+        Client.warmUps.warm(settings)
     }
 
     private func client(for worker: Worker, config: Settings) async throws -> Client {

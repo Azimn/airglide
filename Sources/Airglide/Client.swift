@@ -83,6 +83,72 @@ final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// Opens the connection to a model's host while a request is still being spoken, so the request can reuse it
+/// instead of waiting for the name lookup, the connection and its encryption. It goes through the session the
+/// requests use, as one HEAD request for the host's root page that carries no key, no body and no cookies.
+/// A host that had a request or a warm-up in the last `idle` is left alone, local hosts and the offline preview
+/// get none, and whatever comes back, an error included, is ignored.
+final class ConnectionWarmUp: @unchecked Sendable {
+    static let idle: Duration = .seconds(30)
+
+    private let clock: @Sendable () -> ContinuousClock.Instant
+    private let send: @Sendable (URLRequest) -> Void
+    private let lock = NSLock()
+    private var lastUse: [String: ContinuousClock.Instant] = [:]
+
+    init(clock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+         send: @escaping @Sendable (URLRequest) -> Void) {
+        self.clock = clock
+        self.send = send
+    }
+
+    convenience init(session: URLSession) {
+        self.init { request in session.dataTask(with: request) { _, _, _ in }.resume() }
+    }
+
+    /// The warm-up for a model, or nil where none goes out.
+    static func request(for settings: Settings) -> URLRequest? {
+        guard settings.provider != .demo, let url = try? settings.validatedEndpointURL(), url.scheme == "https",
+              let host = url.host?.lowercased(), !["localhost", "127.0.0.1", "[::1]", "::1"].contains(host),
+              var origin = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        origin.path = "/"
+        origin.query = nil
+        origin.fragment = nil
+        guard let root = origin.url else { return nil }
+        var request = URLRequest(url: root, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.httpMethod = "HEAD"
+        request.httpShouldHandleCookies = false
+        return request
+    }
+
+    /// Sends the warm-up for a model unless its host is still warm. Returns whether one went out.
+    @discardableResult
+    func warm(_ settings: Settings) -> Bool {
+        guard let request = Self.request(for: settings), let host = request.url.flatMap(Self.origin) else { return false }
+        let now = clock()
+        let due = lock.withLock { () -> Bool in
+            if let last = lastUse[host], now - last < Self.idle { return false }
+            lastUse[host] = now
+            return true
+        }
+        if due { send(request) }
+        return due
+    }
+
+    /// A model request to this address is leaving, so its host is warm.
+    func used(_ url: URL?) {
+        guard let host = url.flatMap(Self.origin) else { return }
+        let now = clock()
+        lock.withLock { lastUse[host] = now }
+    }
+
+    /// Scheme, host and port: what a connection is kept for.
+    static func origin(_ url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
+        return scheme + "://" + host + (url.port.map { ":\($0)" } ?? "")
+    }
+}
+
 struct Client {
     let settings: Settings
     var onUsage: (@MainActor @Sendable (ProviderLimitMetadata) async throws -> Void)?
@@ -91,10 +157,14 @@ struct Client {
     private let key: String
     private let session: URLSession
     private static let network = URLSession(configuration: .ephemeral, delegate: RedirectPolicy(), delegateQueue: nil)
+    /// Warms the connection the requests use, ahead of the first one after a quiet spell.
+    static let warmUps = ConnectionWarmUp(session: network)
 
-    init(_ settings: Settings, key: String? = nil, session: URLSession = Client.network) throws {
+    /// Without a key given, the key saved for the model is read once and then kept in memory.
+    init(_ settings: Settings, key: String? = nil, session: URLSession = Client.network,
+         keys: KeyMemory = .shared) throws {
         self.settings = settings
-        self.key = try key ?? Vault.read(account: settings.account())
+        self.key = try key ?? keys.read(account: settings.account())
         self.session = session
     }
 
@@ -193,6 +263,7 @@ struct Client {
     private func send(_ request: URLRequest) async throws -> Data {
         try Task.checkCancellation()
         let call = Timings.modelCall(request, provider: settings.provider, model: settings.model)
+        if session === Self.network { Self.warmUps.used(request.url) }
         let data: Data
         let response: URLResponse
         do {

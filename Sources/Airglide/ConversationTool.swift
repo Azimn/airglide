@@ -81,7 +81,7 @@ enum ConversationTool {
     }
 
     func perform(_ prompt: String, worker: Worker, display: Desktop, config: Settings,
-                 selection: String = "") async throws -> Action {
+                 launch: LaunchModel? = nil, selection: String = "") async throws -> Action {
         try Task.checkCancellation()
         let message: String
         switch self {
@@ -126,7 +126,8 @@ enum ConversationTool {
                 worker.translation.apply(command)
                 return Action(action: .done, dismiss: true)
             case .translateOnce(let text, let language):
-                let result = try await TranslationHandoff.handoff(utterance: text, targetLanguage: language, settings: config)
+                let result = try await TranslationHandoff.handoff(utterance: text, targetLanguage: language, settings: config,
+                                                                  key: launch?.key(for: config))
                 try Task.checkCancellation()
                 worker.translation.record(result)
                 message = result.translatedText

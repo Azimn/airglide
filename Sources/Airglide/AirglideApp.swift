@@ -156,6 +156,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         if CommandLine.arguments.contains("--local") {
             session.launchSettings = Settings(provider: .tools, endpoint: Provider.tools.endpoint, model: "local")
         }
+        let launchIssue = session.applyLaunchOptions()
         canvas = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                          backing: .buffered, defer: false)
         canvas.isOpaque = false
@@ -220,6 +221,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             show()
             if preview { session.demo() }
         }
+        if let launchIssue { session.status = launchIssue }
     }
 
     private func layoutPanels() {

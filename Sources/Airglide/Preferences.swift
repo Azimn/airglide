@@ -148,7 +148,7 @@ struct Preferences: View {
                                     Text(profile.settings.provider.rawValue).font(.caption).foregroundStyle(.secondary)
                                 }.lineLimit(1)
                                 Spacer()
-                                if profile.id == model.library.selected {
+                                if session.launchSettings == nil && profile.id == model.library.selected {
                                     Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
                                         .accessibilityLabel("Active")
                                 }

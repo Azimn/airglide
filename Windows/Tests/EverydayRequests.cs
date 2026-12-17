@@ -409,12 +409,49 @@ public class EverydayRequests
         return text.ToString();
     }
 
+    // The outcome of every request in order, one letter each: W works, R refuses with a message, X does something else.
+    // The requests that refuse are the ones no fixture can make work: two steps with no model, a question about the
+    // screen without screen context, words that answer instead of acting, and "zoom in", which local profiles keep for the movie editor.
+    static readonly Dictionary<(string Type, string Shape), string> expected = new()
+    {
+        [("No model (offline)", "action")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRRW",
+        [("OpenAI compatible, screen context and desktop actions on", "action")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("OpenAI compatible, screen context and desktop actions on", "prose")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRWW",
+        [("OpenAI compatible, screen context and desktop actions on", "wrapped")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("OpenAI compatible, new profile defaults (screen context off, desktop actions off)", "action")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWRW",
+        [("OpenAI compatible, new profile defaults (screen context off, desktop actions off)", "prose")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRRW",
+        [("OpenAI compatible, new profile defaults (screen context off, desktop actions off)", "wrapped")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWRW",
+        [("Anthropic Messages, screen context and desktop actions on", "action")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("Anthropic Messages, screen context and desktop actions on", "prose")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRWW",
+        [("Anthropic Messages, screen context and desktop actions on", "wrapped")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("Gemini, screen context and desktop actions on", "action")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("Gemini, screen context and desktop actions on", "prose")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRWW",
+        [("Gemini, screen context and desktop actions on", "wrapped")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("Custom JSON, screen context and desktop actions on", "action")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("Custom JSON, screen context and desktop actions on", "prose")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRWW",
+        [("Custom JSON, screen context and desktop actions on", "wrapped")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        [("Windows tools", "action")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWRRW",
+        [("Windows tools", "prose")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRRW",
+        [("Windows tools", "wrapped")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWRRW",
+        [("Windows tools", "small")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRRW",
+        [("--local loopback profile", "action")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWRRW",
+        [("--local loopback profile", "prose")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRRW",
+        [("--local loopback profile", "wrapped")] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWRRW",
+        [("--local loopback profile", "small")] = "WWWWWWWWWWWWWWWWWRWWWWWWWWWWRRRW",
+    };
+
+    static string Codes(Dictionary<(string Type, string Words, string Shape), Outcome> results, string type, string shape) =>
+        string.Concat(Requests.Select(request => results[(type, request.Words, shape)].Kind switch { "works" => 'W', "refuses" => 'R', _ => 'X' }));
+
     [Fact]
-    public void EveryRequestOnEveryProviderTypeHasAnOutcome()
+    public void EveryRequestOnEveryProviderTypeHasTheExpectedOutcome()
     {
         var results = RunAll();
         if (Environment.GetEnvironmentVariable("AIRGLIDE_MATRIX_OUT") is { Length: > 0 } file)
             File.WriteAllText(file, Markdown(results));
         Assert.All(results.Values, outcome => Assert.NotEqual("", outcome.Shown));
+        var actual = Types.SelectMany(type => ShapesFor(type).Select(shape => (type.Title, shape, Codes(results, type.Title, shape)))).ToList();
+        Assert.True(actual.All(item => expected.GetValueOrDefault((item.Title, item.shape)) == item.Item3),
+            string.Join("\n", actual.Select(item => $"[(\"{item.Title}\", \"{item.shape}\")] = \"{item.Item3}\",")));
     }
 }

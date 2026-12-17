@@ -730,8 +730,8 @@ func checkSetupWindow() {
         return
     }
     // As on a Mac where another app is in front: the click below is the one that brings the window forward.
-    if !bringFinderForward(element) {
-        fail("Finder could not be put in front before the first click on the walkthrough")
+    if !bringAnotherAppForward(element) {
+        fail("another app could not be put in front before the first click on the walkthrough")
     }
     reportHits(point)
     let before = captureWindow(window.id, "setup-2-window-before-click")
@@ -769,39 +769,44 @@ func checkSetupWindow() {
     if mode == "setup-only" { checkButtonClick(element) }
 }
 
-/// Puts Finder in front with one click on the desktop beside the first-run window, as a person does, waits until
-/// the window has lost the keyboard, then watches that Airglide leaves the front to Finder for 2.5 seconds.
+/// Puts another app in front, as when the person switches to it: Calculator, opened through Launch Services with
+/// its window minimised so nothing covers the first-run window. A click on the wallpaper would not do: macOS can
+/// move every window aside to show the desktop. Waits until the first-run window has lost the keyboard, then
+/// watches that Airglide leaves the front to the other app for 2.5 seconds.
 /// True when the next click on the window is the one that brings it forward.
-func bringFinderForward(_ window: AXUIElement) -> Bool {
+func bringAnotherAppForward(_ window: AXUIElement) -> Bool {
     guard let listed = setupWindow() else { return false }
-    let spot = CGPoint(x: max(24, listed.bounds.minX / 2), y: visibleQuartz.midY)
-    guard !listed.bounds.contains(spot) else {
-        print("sweep: no desktop beside the first-run window to click")
-        return false
-    }
-    glide(from: pointer(), to: spot, steps: 12)
-    usleep(100_000)
-    post(.leftMouseDown, spot)
-    usleep(60_000)
-    post(.leftMouseUp, spot)
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-a", "Calculator"]
+    try? task.run()
+    task.waitUntilExit()
     var lost = false
-    for _ in 0..<10 where !lost {
+    for _ in 0..<15 where !lost {
         usleep(200_000)
         lost = !isKey(window)
     }
+    if let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first {
+        let app = AXUIElementCreateApplication(calculator.processIdentifier)
+        for other in (axValue(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+            _ = AXUIElementSetAttributeValue(other, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        }
+    }
+    usleep(800_000)
     var kept = lost
     for _ in 0..<10 where kept {
         usleep(250_000)
         kept = !isKey(window) && axBool(application, kAXFrontmostAttribute) != "true"
     }
-    let moved = setupWindow().map { $0.bounds != listed.bounds } ?? true
+    let now = setupWindow()
+    let shown = now.map { $0.bounds == listed.bounds } ?? false
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
     let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
-    print("sweep: one click on the desktop at \(Int(spot.x)),\(Int(spot.y)): front app \(front), "
-          + "the window lost the keyboard \(lost), Airglide left the front to it for 2.5 s \(kept), the window moved \(moved)")
+    print("sweep: Calculator opened and minimised: front app \(front), the window lost the keyboard \(lost), "
+          + "Airglide left the front to it for 2.5 s \(kept), the window still on screen where it was \(shown)")
     if lost && !kept { fail("Airglide took the front back after another app was brought forward") }
-    if moved { fail("the click on the desktop moved the first-run window") }
-    return lost && kept && !moved
+    if !shown { fail("the first-run window is no longer on screen where it was after another app came forward") }
+    return lost && kept && shown
 }
 
 /// One click on "Run desktop actions without asking each time" while another app is in front must not change it:
@@ -818,8 +823,8 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
         return
     }
     let before = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
-    guard bringFinderForward(window) else {
-        fail("Finder could not be put in front, so the checkbox was not clicked")
+    guard bringAnotherAppForward(window) else {
+        fail("another app could not be put in front, so the checkbox was not clicked")
         return
     }
     // The box itself, at the start of the control, where a person aims.
@@ -833,29 +838,31 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
     usleep(1_000_000)
     capture("setup-4-after-one-click-on-the-checkbox")
     let after = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
-    print("sweep: checkbox before \(before.map(String.init) ?? "?"), after one click while Finder was in front \(after.map(String.init) ?? "?")")
+    print("sweep: checkbox before \(before.map(String.init) ?? "?"), after one click while another app was in front \(after.map(String.init) ?? "?")")
     reportKeyState("after the click on the checkbox", window)
     if before == nil || before != after {
         fail("one click on Run desktop actions without asking each time, while another app was in front, changed it")
     }
 }
 
-/// One click on Skip for now, a plain button whose effect can't be missed: the first-run window closes.
+/// One click on the findings' Manage Models… button, a plain button of the same kind as the Enable buttons, whose
+/// effect can't be missed and raises no system prompt: the first-run window closes and Settings opens.
 func checkButtonClick(_ window: AXUIElement) {
-    guard let skip = axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix("Skip for now") })?.element,
-          let box = axFrame(skip) else {
-        fail("there is no Skip for now button in the first-run window")
+    let title = "Manage Models"
+    guard let button = axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix(title) })?.element,
+          let box = axFrame(button) else {
+        fail("there is no \(title)… button in the first-run window")
         return
     }
     let shown = box.intersection(visibleQuartz)
     guard !shown.isNull, shown.width >= 4, shown.height >= 4 else {
-        fail("Skip for now at \(describe(box)) is not on screen")
+        fail("\(title)… at \(describe(box)) is not on screen")
         return
     }
     let point = CGPoint(x: shown.midX, y: shown.midY)
-    print("sweep: Skip for now at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
-    if !bringFinderForward(window) {
-        fail("Finder could not be put in front before the click on Skip for now")
+    print("sweep: \(title)… at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
+    if !bringAnotherAppForward(window) {
+        fail("another app could not be put in front before the click on \(title)…")
     }
     reportHits(point)
     glide(from: pointer(), to: point, steps: 16)
@@ -864,8 +871,10 @@ func checkButtonClick(_ window: AXUIElement) {
     usleep(60_000)
     post(.leftMouseUp, point)
     usleep(1_500_000)
-    capture("setup-5-after-one-click-on-skip")
+    capture("setup-5-after-one-click-on-manage-models")
     let names = listedWindows().filter { $0.pid == pid && $0.layer == 0 }.map { "\"\($0.name)\"" }
-    print("sweep: after one click on Skip for now, the app's windows: \(names.joined(separator: ", "))")
-    if names.contains("\"Airglide Permissions\"") { fail("one click on Skip for now did not close the first-run window") }
+    print("sweep: after one click on \(title)…, the app's windows: \(names.joined(separator: ", "))")
+    if names.contains("\"Airglide Permissions\"") || !names.contains("\"Airglide Settings\"") {
+        fail("one click on \(title)… on a window without the keyboard did not close setup and open Settings")
+    }
 }

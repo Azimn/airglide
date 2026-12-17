@@ -5,9 +5,12 @@ struct NamedClick {
     let label: String
     let app: String?
 
+    /// Built once: every request is checked against it several times.
+    private static let pattern = try! Regex(
+        #"(?i)^(?:(?:please|can you|could you) )?click (?:on )?(?:the )?(.+?)(?: button)?(?: in (.+?))?[.!?]*$"#)
+
     init?(_ prompt: String) {
-        let pattern = #"(?i)^(?:(?:please|can you|could you) )?click (?:on )?(?:the )?(.+?)(?: button)?(?: in (.+?))?[.!?]*$"#
-        guard let match = prompt.wholeMatch(of: try! Regex(pattern)),
+        guard let match = prompt.wholeMatch(of: Self.pattern),
               let raw = match[1].substring, raw.count <= 80,
               !raw.lowercased().contains(" and ") else { return nil }
         label = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"“” "))

@@ -94,6 +94,19 @@ final class ShortcutTests: XCTestCase {
         XCTAssertEqual(editor.shortcut.text, "cmd+w")
         XCTAssertEqual(editor.question, "Close this TextEdit window? (⌘W)")
 
+        // ⌘T opens a tab for certain in a browser, Finder or Terminal; elsewhere it asks first, as TextEdit's ⌘T shows
+        // its fonts and Calculator has no tabs.
+        let newTab = try XCTUnwrap(ShortcutRequest("open a new tab"))
+        for (bundle, name) in [("com.apple.Safari", "Safari"), ("com.google.Chrome", "Google Chrome"), ("com.apple.finder", "Finder"),
+                               ("com.apple.Terminal", "Terminal")] {
+            let plan = try newTab.plan(frontBundle: bundle, frontName: name)
+            XCTAssertEqual(plan.shortcut.text, "cmd+t", name)
+            XCTAssertNil(plan.question, name)
+        }
+        XCTAssertEqual(try newTab.plan(frontBundle: "com.apple.TextEdit", frontName: "TextEdit").question, "New tab in TextEdit? (⌘T)")
+        XCTAssertEqual(try newTab.plan(frontBundle: "com.apple.calculator", frontName: "Calculator").question, "New tab in Calculator? (⌘T)")
+        XCTAssertEqual(try newTab.plan(frontBundle: nil, frontName: "the front app").question, "New tab in the front app? (⌘T)")
+
         let window = try XCTUnwrap(ShortcutRequest("close this window"))
         XCTAssertEqual(try window.plan(frontBundle: "com.apple.Safari", frontName: "Safari").shortcut.text, "cmd+shift+w")
         XCTAssertEqual(try window.plan(frontBundle: "com.apple.TextEdit", frontName: "TextEdit").shortcut.text, "cmd+w")

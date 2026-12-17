@@ -89,7 +89,11 @@ private final class MockDesktopDriver: DesktopDriver, @unchecked Sendable {
         watch = echo
         return echo
     }
-    func appName(pid: pid_t) -> String? { "Safari" }
+    /// Names and bundle identifiers of other processes; any other process is Safari.
+    var names: [pid_t: String] = [:]
+    var bundles: [pid_t: String] = [:]
+    func appName(pid: pid_t) -> String? { names[pid] ?? "Safari" }
+    func appBundle(pid: pid_t) -> String? { bundles[pid] }
     func windowShape(pid: pid_t) -> WindowShape? {
         defer { shapeReads += 1 }
         guard !shapes.isEmpty else { return nil }
@@ -1015,19 +1019,17 @@ final class ActionExecutionTests: XCTestCase {
         try await desktop.perform(newTab, for: 4242)
         XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], [])])
 
-        // Accessibility names some other app while Safari is in front, or cannot tell: the key goes at once and the
-        // check after it decides what is said. The app in front is not asked to come forward: that can move the
-        // keyboard elsewhere.
+        // Accessibility cannot tell who has the keyboard while Safari is in front: the key goes at once and the check
+        // after it decides what is said. The app in front is not asked to come forward: that can move the keyboard
+        // elsewhere.
         driver.broughtToFront.removeAll()
         driver.takesKeyboard = true
-        for owner in [pid_t(1), nil] {
-            driver.events.removeAll()
-            driver.keyboardPID = owner
-            let sent = ContinuousClock.now
-            try await desktop.perform(newTab, for: 4242)
-            XCTAssertEqual(driver.events.count, 2)
-            XCTAssertLessThan(ContinuousClock.now - sent, .milliseconds(300))
-        }
+        driver.events.removeAll()
+        driver.keyboardPID = nil
+        let sent = ContinuousClock.now
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events.count, 2)
+        XCTAssertLessThan(ContinuousClock.now - sent, .milliseconds(300))
         XCTAssertTrue(driver.broughtToFront.isEmpty)
 
         // A click goes where the pointer is, so it needs no keyboard.
@@ -1081,6 +1083,86 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertEqual(unread, .unchecked)
         XCTAssertEqual(try address.reply(in: "Safari", outcome: unread),
                        "Sent ⌘L to Safari. Couldn’t check whether the address bar took the keyboard.")
+    }
+
+    @MainActor
+    func testAnotherProcessHoldingTheKeyboardIsAskedToLetGoOrNamedAndNothingIsPressed() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = DesktopInput.key(name: "t", modifiers: [.command])
+        driver.names = [777: "SSMenuAgent", 778: "", 779: "SecurityAgent", 780: "Spotlight", 781: "Japanese"]
+        driver.bundles = [777: "com.apple.SSMenuAgent", 779: "com.apple.SecurityAgent", 780: "com.apple.Spotlight",
+                          781: "com.apple.inputmethod.Kotoeri.RomajiTyping"]
+
+        // Screen Sharing's menu agent holds the keyboard while Safari is in front. Asked, Safari takes it back and the
+        // key goes.
+        driver.keyboardPID = 777
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.broughtToFront, [4242])
+        XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], [])])
+
+        // It keeps the keyboard: nothing is pressed, and the reply names it.
+        driver.events.removeAll()
+        driver.broughtToFront.removeAll()
+        driver.keyboardPID = 777
+        driver.takesKeyboard = false
+        let started = ContinuousClock.now
+        do {
+            try await desktop.perform(newTab, for: 4242)
+            XCTFail("A key was pressed while Screen Sharing held the keyboard")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Screen Sharing is holding the keyboard, so nothing was pressed in Safari.")
+        }
+        XCTAssertTrue(driver.events.isEmpty)
+        XCTAssertEqual(driver.broughtToFront, [4242], "Safari was asked more than once")
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, Desktop.keyboardWait)
+        XCTAssertLessThan(ContinuousClock.now - started, Desktop.keyboardWait + .milliseconds(400))
+
+        // A holder with no name.
+        driver.keyboardPID = 778
+        do {
+            try await desktop.perform(newTab, for: 4242)
+            XCTFail("A key was pressed while another app held the keyboard")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Another app is holding the keyboard, so nothing was pressed in Safari.")
+        }
+
+        // A password dialog and Spotlight are in use: they are left alone, not asked to give the keyboard up, and
+        // nothing is pressed, at once.
+        for (owner, name) in [(pid_t(779), "A password dialog"), (pid_t(780), "Spotlight")] {
+            driver.broughtToFront.removeAll()
+            driver.keyboardPID = owner
+            let at = ContinuousClock.now
+            do {
+                try await desktop.perform(newTab, for: 4242)
+                XCTFail("A key was pressed into \(name)")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, "\(name) is holding the keyboard, so nothing was pressed in Safari.")
+            }
+            XCTAssertTrue(driver.broughtToFront.isEmpty, name)
+            XCTAssertLessThan(ContinuousClock.now - at, .milliseconds(200), name)
+        }
+        XCTAssertTrue(driver.events.isEmpty)
+
+        // An input method's window passes its keys on to the app: the key goes at once.
+        driver.keyboardPID = 781
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events.count, 2)
+        XCTAssertTrue(driver.broughtToFront.isEmpty)
+
+        // The holder lets go and nobody that can be named has the keyboard: the key goes, as with an unknown owner.
+        driver.events.removeAll()
+        driver.keyboardPID = 777
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            driver.keyboardPID = nil
+        }
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events.count, 2)
+
+        XCTAssertEqual(Desktop.holderName(name: "SSMenuAgent", bundle: nil), "Screen Sharing")
+        XCTAssertEqual(Desktop.holderName(name: "Raycast", bundle: "com.raycast.macos"), "Raycast")
+        XCTAssertNil(Desktop.holderName(name: nil, bundle: nil))
     }
 
     @MainActor

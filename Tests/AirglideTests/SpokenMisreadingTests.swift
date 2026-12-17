@@ -26,6 +26,12 @@ final class SpokenMisreadingTests: XCTestCase {
         XCTAssertEqual(NamedClick("Click Buy Now")?.label, "Buy Now")
     }
 
+    func testAQuestionAboutWhereEndingInPleaseLooksForTheControlNamed() {
+        XCTAssertEqual(TargetQuery("Where is the Save button please?")?.label, "Save")
+        XCTAssertEqual(TargetQuery("point to Save in TextEdit, please")?.contextHint, "TextEdit")
+        XCTAssertEqual(TargetQuery("where is No thanks")?.label, "No thanks")
+    }
+
     func testTypeTheFollowingWithoutACommaTypesWhatFollows() {
         XCTAssertEqual(FocusedEdit("type the following see you at noon")?.text, "see you at noon")
         XCTAssertEqual(FocusedEdit("Type the following, see you at noon.")?.text, "see you at noon.")

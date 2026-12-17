@@ -42,6 +42,7 @@ final class EverydayRequestsTests: XCTestCase {
             case .closeWindow: return .shortcut("cmd+w")
             case .reload, .back, .forward: return .browserOnly
             case .quit: return .shortcut("cmd+q")
+            case .nextTab, .previousTab: return .asksFirst
             }
         }
         if NamedClick(request) != nil { return .click }

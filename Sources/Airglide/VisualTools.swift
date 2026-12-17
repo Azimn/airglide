@@ -375,7 +375,9 @@ enum VisualIntent: Equatable, Sendable {
     case addAnnotation(text: String, kind: CanvasAnnotation.Kind)
     case stopAnnotationCapture
 
-    static func parse(_ raw: String) -> VisualIntent? {
+    /// - Parameter diagramActive: true while a live diagram is drawing. Then "add speech under voice control" adds a
+    ///   topic without the "add to diagram" lead-in.
+    static func parse(_ raw: String, diagramActive: Bool = false) -> VisualIntent? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
@@ -430,12 +432,16 @@ enum VisualIntent: Equatable, Sendable {
 
         // SD-32: Live diagramming. People say "start a live diagram" as often as "start live diagram".
         if lower.contains("draw what we talk about") ||
-           lower.range(of: #"^(?:start|open)\s+(?:(?:a|the)\s+)?live\s+diagram"#, options: .regularExpression) != nil ||
+           lower.range(of: #"^(?:(?:please|can you|could you)\s+)?(?:start|open)\s+(?:(?:a|the)\s+)?live\s+diagram"#,
+                       options: .regularExpression) != nil ||
            lower.hasPrefix("start diagram in excalidraw") {
             let title = extractLiveDiagramTitle(trimmed)
             return .startLiveDiagram(title: title)
         }
         if let topic = diagramTopic(trimmed) {
+            return topic
+        }
+        if diagramActive, let topic = bareDiagramTopic(trimmed) {
             return topic
         }
         if let regex = try? NSRegularExpression(pattern: #"(?i)^(?:revise|update) diagram(?: node)?\s+(.+?)\s+to\s+(.+)$"#),
@@ -604,6 +610,30 @@ enum VisualIntent: Equatable, Sendable {
         return nil
     }
 
+    /// A topic said without a lead-in, as "add speech under voice control" or "add audio", read only while a live diagram
+    /// is drawing. Words that begin an ordinary request are no topic: an article, as in "add a reminder", or words such
+    /// as "to", "and" or "it", as in "add this to the email" or "add 2 and 2".
+    private static func bareDiagramTopic(_ text: String) -> VisualIntent? {
+        // "Add 2 plus 2" is a sum even while a diagram draws.
+        if SpokenSum.command(text) != nil { return nil }
+        let request = CommandPhrase.droppingClosers(text)
+        guard let regex = try? NSRegularExpression(pattern: #"(?i)^(?:(?:please|can you|could you) +)?add +(.+?)(?: +under +(.+?))?[.!?]*$"#),
+              let match = regex.firstMatch(in: request, range: NSRange(request.startIndex..., in: request)),
+              let labelRange = Range(match.range(at: 1), in: request) else { return nil }
+        let label = topicLabel(String(request[labelRange]))
+        var parent = Range(match.range(at: 2), in: request).map { topicLabel(String(request[$0])) }
+        if let given = parent, given.lowercased().hasPrefix("the ") { parent = String(given.dropFirst(4)) }
+        let stops: Set<String> = ["a", "an", "the", "to", "into", "onto", "from", "with", "and", "then", "it", "this", "that",
+                                  "these", "those", "me", "my", "of", "for", "in", "on", "under", "diagram", "chart", "tab", "window",
+                                  "page", "file", "note", "email", "document", "folder"]
+        func plain(_ words: String) -> Bool {
+            let list = words.lowercased().split(separator: " ").map(String.init)
+            return !list.isEmpty && list.count <= 4 && !list.contains(where: stops.contains)
+        }
+        guard plain(label), parent.map(plain) ?? true else { return nil }
+        return .addDiagramTopic(label: label, parent: parent, isSummary: false)
+    }
+
     /// True when the words after a lead-in carry on a request instead of naming a topic: "of the login flow",
     /// "to the email", "showing the steps", or only "please".
     private static func continuesRequest(_ text: String) -> Bool {
@@ -629,7 +659,7 @@ enum VisualIntent: Equatable, Sendable {
     // "draw what we talk about in a graphical way, live" keeps the default title.
     private static func extractLiveDiagramTitle(_ text: String) -> String? {
         if text.contains(":") { return extractAfterColon(text) }
-        guard let lead = text.range(of: #"(?i)^(?:(?:start|open)\s+(?:(?:a|the)\s+)?live\s+diagram|start diagram in excalidraw)\s*,"#,
+        guard let lead = text.range(of: #"(?i)^(?:(?:please|can you|could you)\s+)?(?:(?:start|open)\s+(?:(?:a|the)\s+)?live\s+diagram|start diagram in excalidraw)\s*,"#,
                                     options: .regularExpression) else { return nil }
         let tail = String(text[lead.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         return tail.isEmpty ? nil : tail
@@ -726,7 +756,7 @@ final class VisualTools {
     /// window on the desk as soon as the change is made, before the reply.
     func perform(_ input: String, display: Desktop, drawings: DrawingDesk? = nil) async throws -> String {
         try Task.checkCancellation()
-        guard let intent = VisualIntent.parse(input) else {
+        guard let intent = VisualIntent.parse(input, diagramActive: diagram.isDrawing) else {
             throw UserIssue("VisualTools did not recognize an actionable visual command.")
         }
 

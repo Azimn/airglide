@@ -7,6 +7,18 @@ extension BenchRecorder {
         switch step {
         case .shortcut(let request, let asking):
             return shortcutEffect(request, asking: asking, front: front)
+        case .calculatorKeys(let keys):
+            var effect = BenchEffect("press \(keys) in Calculator")
+            effect.input = .init(kind: "type", value: keys, app: "Calculator")
+            effect.windowText = BenchText.shown(typing: keys)
+            effect.review = true
+            return effect
+        case .calculation(let expression):
+            var effect = BenchEffect("enter \(expression) in Calculator")
+            effect.input = .init(kind: "type", value: expression + "=", app: "Calculator")
+            effect.windowText = BenchText.shown(typing: expression + "=")
+            effect.review = true
+            return effect
         case .bringForward(let name):
             var effect = BenchEffect("bring \(name) forward")
             if let target = AppTarget.resolve("open " + name) {
@@ -19,6 +31,14 @@ extension BenchRecorder {
         default:
             return BenchEffect.unknownStep(step)
         }
+    }
+
+    /// What follows a step in the same request: the words a find types into the search field it opened.
+    static func followingEffects(of step: PlannedStep, after effect: BenchEffect) -> [BenchEffect] {
+        guard case .shortcut(let request, _) = step, let words = request.typing, effect.refusal == nil else { return [] }
+        var typed = BenchEffect("type “\(words)”")
+        typed.input = .init(kind: "type", value: words, app: effect.input?.app)
+        return [typed]
     }
 
     /// A shortcut request planned against the app it reaches: the app it names, brought forward first, or else

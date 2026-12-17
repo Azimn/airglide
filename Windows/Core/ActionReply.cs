@@ -152,6 +152,24 @@ static class ActionReply
         return "Airglide did nothing on your PC. " + what + (hint.Length == 0 ? "" : " " + hint);
     }
 
+    /// What the person reads when a step a model chose can't be done because what it names isn't there, so nothing
+    /// was done: a control not found or not one, an app not found or not one, or no field to type in. Nothing for
+    /// any other failure, which keeps its own words.
+    public static string? Missed(Step step, UserIssue issue, string app)
+    {
+        string named = "“" + Characters.Prefix(step.Text, 60) + "”";
+        string? what = step.Action switch
+        {
+            "click" when issue.InnerException is MissingTarget missing =>
+                $"The model chose to click {named}, " + (missing.Found > 1 ? $"which {app} shows more than once." : $"which isn’t in {app}."),
+            "open" when issue.InnerException is MissingTarget missing =>
+                $"The model chose to open {named}, " + (missing.Found > 1 ? "which matches more than one installed app." : "which isn’t an installed app."),
+            "type" when issue.Message == FocusedEdit.NoField => $"The model chose to type {named}, but {app} has no text field ready for typing.",
+            _ => null
+        };
+        return what == null ? null : "Airglide did nothing on your PC. " + what;
+    }
+
     /// What the person reads when the model answered twice without an action.
     public static string Explain(ModelWords words, string request, string hint) => words.Prose ? Unacted(words.Words, request, hint)
         : "Airglide did nothing on your PC. The model didn’t answer with an action Airglide knows." + (hint.Length == 0 ? "" : " " + hint);
@@ -166,4 +184,11 @@ static class ActionReply
         var (shorter, longer) = a.Length < b.Length ? (a, b) : (b, a);
         return longer.Contains(shorter, StringComparison.Ordinal) && shorter.Length * 10 >= longer.Length * 6;
     }
+}
+
+/// Carried by a failure that found no single control or app by the name asked for: how many it found.
+sealed class MissingTarget : Exception
+{
+    public int Found { get; }
+    public MissingTarget(int found) : base(found == 0 ? "Nothing has that name." : "More than one thing has that name.") => Found = found;
 }

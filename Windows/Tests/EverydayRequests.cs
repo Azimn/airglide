@@ -108,7 +108,9 @@ sealed class MatrixDesktop : ISessionDesktop
         step.Control is int id && id <= controls.Count ? controls[id - 1] : null;
     public Task<object> Observe(ISessionControl control, Workspace workspace, CancellationToken token) =>
         Task.FromResult<object>(((FakeControl)control).Presses);
-    public ISessionSelection Selection(int pid, Desktop display) => Field;
+    /// Set when no field in front takes typed text.
+    public bool NoField;
+    public ISessionSelection Selection(int pid, Desktop display) => NoField ? throw new UserIssue(FocusedEdit.NoField) : Field;
     public Task<Result> Perform(Step command, Worker worker, Desktop display, CancellationToken token)
     {
         if (command.Action == "answer") return Task.FromResult(new Result(command.Text));

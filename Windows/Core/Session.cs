@@ -1701,7 +1701,8 @@ sealed class Session
             }
         }
         if (matches.Count != 1)
-            return optional ? null : throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.");
+            return optional ? null : throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.",
+                new MissingTarget(matches.Count));
         var control = matches[0];
         var click = control.Click(display.Bounds) with { Source = origin.Chooser == Chooser.Model ? ActionSource.Model : ActionSource.Words };
         return await inputLane.Run(worker.Id, async () =>
@@ -1823,20 +1824,31 @@ sealed class Session
             var front = Desktop.Read(display);
             origin = origin with { NamedApp = ReviewLine.NamesApp(worker.Title, front.FrontName, front.FrontBundle) };
         }
-        switch (step.Action)
+        try
         {
-            case "shortcut" or "key":
-                return await Press(step, worker, display, true, origin, token);
-            case "type":
-                return (await InsertText(new FocusedEdit(step.Text), worker, display, origin, token)).Message;
-            case "click":
-                return (await ClickControl(new NamedClick(step.Text, null), null, worker.Title, worker, display, true, false, origin, token))!.Message;
-            case "open":
-                var target = AppTarget.ResolveOrFail("open " + step.Text, Apps?.Invoke())
-                    ?? throw new UserIssue($"Couldn’t find an installed app named “{step.Text}”.");
-                return (await OpenApp(target, worker, display, token, step with { Text = target.Name }, origin)).Message;
-            default:
-                throw new UserIssue("Invalid action from model. Try again.");
+            switch (step.Action)
+            {
+                case "shortcut" or "key":
+                    return await Press(step, worker, display, true, origin, token);
+                case "type":
+                    return (await InsertText(new FocusedEdit(step.Text), worker, display, origin, token)).Message;
+                case "click":
+                    return (await ClickControl(new NamedClick(step.Text, null), null, worker.Title, worker, display, true, false, origin, token))!.Message;
+                case "open":
+                    AppTarget? target;
+                    try { target = AppTarget.ResolveOrFail("open " + step.Text, Apps?.Invoke()); }
+                    catch (UserIssue issue) { throw new UserIssue(issue.Message, new MissingTarget(issue.Message.Contains("matches multiple apps") ? 2 : 0)); }
+                    if (target == null) throw new UserIssue($"Couldn’t find an installed app named “{step.Text}”.", new MissingTarget(0));
+                    return (await OpenApp(target, worker, display, token, step with { Text = target.Name }, origin)).Message;
+                default:
+                    throw new UserIssue("Invalid action from model. Try again.");
+            }
+        }
+        // What a model chose that isn't there failed before anything was done: the person reads it as the model's choice.
+        catch (UserIssue issue) when (origin.Chooser == Chooser.Model &&
+            ActionReply.Missed(step, issue, Desktop.Read(display).FrontName) is { } missed)
+        {
+            throw new UserIssue(missed + " " + Hint(origin.ModelSteps, Settings), issue);
         }
     }
 

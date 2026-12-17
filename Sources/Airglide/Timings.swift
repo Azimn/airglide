@@ -415,6 +415,10 @@ struct TimingLaunch: Sendable {
     var chip: String?
     /// "apple", "whisper", or "whisper_file" with `--voice-file`.
     var speechEngine = "apple"
+    /// The launch options of features that are off by default and on for this launch, so a run can be compared
+    /// with one without them.
+    var options: [String] = []
+    static let optionalFeatures = ["--warm-connection", "--last-step"]
 
     static func current() -> TimingLaunch {
         let engine = CommandLine.value("--whisper") == nil ? "apple"
@@ -422,7 +426,8 @@ struct TimingLaunch: Sendable {
         return TimingLaunch(id: String(UUID().uuidString.prefix(8)).lowercased(),
                             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
                             macOS: ProcessInfo.processInfo.operatingSystemVersionString,
-                            hardware: system("hw.model"), chip: system("machdep.cpu.brand_string"), speechEngine: engine)
+                            hardware: system("hw.model"), chip: system("machdep.cpu.brand_string"), speechEngine: engine,
+                            options: optionalFeatures.filter { CommandLine.arguments.contains($0) })
     }
 
     private static func system(_ name: String) -> String? {
@@ -1394,6 +1399,7 @@ struct TimingRecord {
             ("action_pace", .text(actionPace)),
             ("automatic_actions", .flag(automaticActions)),
             ("speech_engine", .string(launch.speechEngine)),
+            ("options", .array(launch.options.map { TimingValue.string($0) })),
             ("app_version", .text(launch.appVersion)),
             ("macos", .string(launch.macOS)),
             ("hardware", .text(launch.hardware)),

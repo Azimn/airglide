@@ -550,7 +550,10 @@ final class Session: ObservableObject {
         switch AppTarget.resolveResult(prompt) {
         case .resolved: return true
         case .missing(let query, _), .ambiguous(let query, _):
+            // "Open Notes and" is still waiting for its rest, so a name that ends on an open word is no app yet.
+            let last = TaskCompleteness.words(query).last ?? ""
             return query.lowercased() != "up" && !AppPromptParser.namesNoApp(query)
+                && !TaskCompleteness.openEndings.contains(last)
         default: return false
         }
     }

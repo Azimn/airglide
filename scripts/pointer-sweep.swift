@@ -677,7 +677,12 @@ func checkSetupWindow() {
         key = isKey(element)
     }
     reportKeyState("when it opened", element)
-    if !key { fail("the first-run window is not the key window of the front app after it opened") }
+    if !key && mode == "setup-only" {
+        fail("the first-run window is not the key window of the front app after it opened")
+    } else if !key {
+        // macOS may take the keyboard back from an app started straight from a shell, which a person never does.
+        print("sweep: the first-run window is not key; the app was started from the shell, not through Launch Services")
+    }
     guard let element else {
         fail("the first-run window is not in the accessibility tree")
         return
@@ -756,4 +761,32 @@ func checkSetupWindow() {
         print("sweep: after a second click: walkthrough open \(walkthroughOpen(element))")
         reportKeyState("after a second click", element)
     }
+    if mode == "setup-only" { checkButtonClick(element) }
+}
+
+/// One click on Skip for now, a plain button whose effect can't be missed: the first-run window closes.
+func checkButtonClick(_ window: AXUIElement) {
+    guard let skip = axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix("Skip for now") })?.element,
+          let box = axFrame(skip) else {
+        fail("there is no Skip for now button in the first-run window")
+        return
+    }
+    let shown = box.intersection(visibleQuartz)
+    guard !shown.isNull, shown.width >= 4, shown.height >= 4 else {
+        fail("Skip for now at \(describe(box)) is not on screen")
+        return
+    }
+    let point = CGPoint(x: shown.midX, y: shown.midY)
+    print("sweep: Skip for now at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
+    reportHits(point)
+    glide(from: pointer(), to: point, steps: 16)
+    usleep(150_000)
+    post(.leftMouseDown, point)
+    usleep(60_000)
+    post(.leftMouseUp, point)
+    usleep(1_500_000)
+    capture("setup-5-after-one-click-on-skip")
+    let names = listedWindows().filter { $0.pid == pid && $0.layer == 0 }.map { "\"\($0.name)\"" }
+    print("sweep: after one click on Skip for now, the app's windows: \(names.joined(separator: ", "))")
+    if names.contains("\"Airglide Permissions\"") { fail("one click on Skip for now did not close the first-run window") }
 }

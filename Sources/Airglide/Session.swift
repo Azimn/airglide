@@ -345,6 +345,8 @@ final class Session: ObservableObject {
         silenceReply()
         status = ""
         listening = true
+        // Read the installed apps off the main actor now, so no spoken app request waits on the disk.
+        AppCatalog.refreshIfStale()
         listenForSounds()
         fold()
         if let model = CommandLine.value("--whisper") {
@@ -431,6 +433,7 @@ final class Session: ObservableObject {
 
     /// Adds words to the open request and judges them at the next pause.
     private func collect(_ words: String, at now: ContinuousClock.Instant, final: Bool) {
+        if !endpoint.isOpen { AppCatalog.refreshIfStale() }
         if !endpoint.isOpen && spokenDraft && !draft.isEmpty { endpoint.carry(draft) }
         guard endpoint.hear(words, at: now, final: final) else { return }
         if Self.stopsListening(endpoint.text) {

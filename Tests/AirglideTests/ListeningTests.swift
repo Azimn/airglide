@@ -40,6 +40,39 @@ private final class ScriptedMic: Dictation {
     }
 }
 
+/// Counts reads of app folders that hold no apps.
+private final class FolderReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var scanned = 0
+    private var stamped = 0
+
+    var scans: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return scanned
+    }
+
+    var stamps: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stamped
+    }
+
+    var folders: AppFolders {
+        AppFolders(scan: { [self] in
+            lock.lock()
+            defer { lock.unlock() }
+            scanned += 1
+            return AppFolders.Scan(apps: [], stamp: [:])
+        }, stamp: { [self] _ in
+            lock.lock()
+            defer { lock.unlock() }
+            stamped += 1
+            return [:]
+        })
+    }
+}
+
 @MainActor
 final class ListeningTests: XCTestCase {
     private var statuses: [String] = []
@@ -240,6 +273,26 @@ final class ListeningTests: XCTestCase {
         XCTAssertEqual(fragments, [])
         XCTAssertEqual(session.workers.count, 1)
         XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        session.stop()
+    }
+
+    func testSpokenRequestThatNamesNoAppReadsNoAppFolders() async throws {
+        let reads = FolderReads()
+        AppCatalog.invalidateCache()
+        AppCatalog.folders = reads.folders
+        defer {
+            AppCatalog.folders = .disk
+            AppCatalog.invalidateCache()
+        }
+        let (session, mic) = try await listen()
+        // Listening started one read of the installed apps, off the main actor.
+        await AppCatalog.refreshed()
+        XCTAssertEqual(reads.scans, 1)
+        mic.partial("What is the tallest mountain in Europe?")
+        try await waitFor(3) { !fragments.isEmpty }
+        XCTAssertEqual(fragments, ["Choose a model in Settings to continue."])
+        XCTAssertEqual(reads.scans, 1, "Neither the judgement nor the request reads the app folders.")
+        XCTAssertEqual(reads.stamps, 0)
         session.stop()
     }
 

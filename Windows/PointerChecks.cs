@@ -146,7 +146,8 @@ static class PointerChecks
         return found;
     }
 
-    [Check(Order = 1)]
+    // Runs after the other checks of this kind, so the windows it leaves never sit over theirs.
+    [Check(Order = 2)]
     static async Task ResultWindowsShowAboveTheAppTheRequestWasMadeIn()
     {
         var started = new List<Process>();

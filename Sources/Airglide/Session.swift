@@ -1715,6 +1715,8 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(step, worker: worker, required: review || question != nil, question: question)
             try await ActionPace.current.beforeInput()
+            // The Return that sent a typed request, or the click on "Allow once", is not a person taking over.
+            await takeover.arm()
             // A click on "Allow once" gives the bar the keyboard; it lets go before the bar hides.
             releaseBar()
             setBarVisible(false)
@@ -2013,6 +2015,7 @@ final class Session: ObservableObject {
                 try await confirm(step, worker: worker, control: control, required: control == nil && step.action != .scroll)
                 let pace = ActionPace.current
                 try await pace.beforeInput()
+                await takeover.arm()
                 setBarVisible(false)
                 defer { setBarVisible(true) }
                 await Task.yield()

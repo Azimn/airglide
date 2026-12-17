@@ -6,9 +6,12 @@ import os
 private final class MockHumanInputProbe: HumanInputProbe, @unchecked Sendable {
     var pointer: CGPoint? = CGPoint(x: 100, y: 100)
     var idleSeconds: Double? = 10.0
+    /// Whether Return is down, one entry per read; up once they run out.
+    var submitKeyDown: [Bool] = []
 
     func currentPointerLocation() -> CGPoint? { pointer }
     func secondsSinceLastHardwareInput() -> Double? { idleSeconds }
+    func submitKeyIsDown() -> Bool { submitKeyDown.isEmpty ? false : submitKeyDown.removeFirst() }
 }
 
 @MainActor
@@ -1414,6 +1417,70 @@ final class ActionExecutionTests: XCTestCase {
         driver.pagePositions = []
         outcome = try await desktop.press(pageDown, for: 4242, takeover: monitor)
         XCTAssertEqual(outcome, .unchecked)
+    }
+
+    @MainActor
+    func testTheKeyThatSentATypedRequestIsNotTakenForAPersonTakingOver() async {
+        let probe = MockHumanInputProbe()
+        var clock = ContinuousClock.now
+        let monitor = HumanTakeoverMonitor(probe: probe, pointerTolerance: 16, syntheticGraceWindow: .milliseconds(45),
+                                           yieldCooldown: .milliseconds(500), now: { clock })
+        // Return went up 10 ms before the route began, and the first check comes 70 ms after: the Return is 80 ms old,
+        // inside the window for physical input, but older than the route, so it is the request, not a takeover.
+        await monitor.arm()
+        clock += .milliseconds(70)
+        probe.idleSeconds = 0.08
+        XCTAssertNil(monitor.checkTakeover(expectedFrontPID: 4242, currentFrontPID: 4242))
+        // A person's click 20 ms ago, after the route began, still pauses it, as before.
+        probe.idleSeconds = 0.02
+        XCTAssertEqual(monitor.checkTakeover(expectedFrontPID: 4242, currentFrontPID: 4242)?.kind, .hardwareInput)
+
+        // Return still down when the route begins: it waits for the key to come up.
+        probe.submitKeyDown = [true, true, true, true, true]
+        var started = ContinuousClock.now
+        await monitor.arm()
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(40))
+        XCTAssertTrue(probe.submitKeyDown.isEmpty)
+        // A key held down past the bound does not hold the route up any longer.
+        probe.submitKeyDown = Array(repeating: true, count: 1000)
+        started = ContinuousClock.now
+        await monitor.arm()
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, HumanTakeoverMonitor.submitKeyWait)
+        XCTAssertLessThan(ContinuousClock.now - started, HumanTakeoverMonitor.submitKeyWait + .milliseconds(200))
+        // Nothing down, as for a spoken request: no wait at all.
+        probe.submitKeyDown = []
+        started = ContinuousClock.now
+        await monitor.arm()
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(20))
+    }
+
+    @MainActor
+    func testATypedRequestsKeyGoesOutAndAPersonsInputAfterItStillPauses() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let probe = MockHumanInputProbe()
+        let monitor = HumanTakeoverMonitor(probe: probe)
+        let newTab = DesktopInput.key(name: "t", modifiers: [.command])
+        // The Return that sent "open a new tab" went up 50 ms ago, and the route begins at once.
+        probe.idleSeconds = 0.05
+        await monitor.arm()
+        try await desktop.perform(newTab, for: 4242, takeover: monitor)
+        XCTAssertEqual(driver.events.count, 2)
+
+        // A person clicks after the route began: the task pauses, exactly as before.
+        driver.events.removeAll()
+        let other = HumanTakeoverMonitor(probe: probe)
+        await other.arm()
+        try await Task.sleep(for: .milliseconds(200))
+        probe.idleSeconds = 0.01
+        do {
+            try await desktop.perform(newTab, for: 4242, takeover: other)
+            XCTFail("A key was pressed while a person was using the mouse")
+        } catch {
+            XCTAssertEqual(error.localizedDescription,
+                           "Paused because you took control (Physical keyboard or mouse input detected.). Say “go ahead and take control” to resume.")
+        }
+        XCTAssertTrue(driver.events.isEmpty)
     }
 
     @MainActor

@@ -163,6 +163,15 @@ static partial class MicrophoneAccess
         _ => "Airglide could not open the microphone. Check the input in Settings → System → Sound, then press the microphone again."
     };
 
+    /// After a refusal in this run, a switch turned on may not reach the running process at once.
+    public const string NotYet = "Windows has not let Airglide open the microphone yet. Press the microphone again, or restart Airglide.";
+
+    /// Whether a switch was turned on since this run saw the microphone refused: the switches or the policy changed,
+    /// and now none of them refuses.
+    public static bool SwitchTurnedOn(Readings refused, Readings now) =>
+        (refused.Device, refused.Apps, refused.DesktopApps, refused.Policy) != (now.Device, now.Apps, now.DesktopApps, now.Policy) &&
+        now.Policy != 2 && !Switches(now).Any(item => IsDeny(item.Value));
+
     /// What a waveIn error (MMSYSERR, WAVERR) means. An unspecified error while a capture device exists is how
     /// Windows refuses a desktop app the microphone, unless every switch is known to allow it.
     public static Capture FromWaveIn(int result, bool hasDevice, bool allowed = false) => result switch

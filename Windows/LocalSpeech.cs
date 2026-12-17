@@ -73,6 +73,9 @@ sealed class WindowsMicrophone : LocalSpeechMicrophone
                     readings.Settled && MicrophoneAccess.Evaluate(readings) == MicrophoneAccess.State.On);
                 MicrophoneAccess.Forget();
                 if (capture == MicrophoneAccess.Capture.Denied) Refused?.Invoke();
+                // Refused earlier in this run with the switch turned on since: Windows has not caught up, the input is not at fault.
+                if (capture is MicrophoneAccess.Capture.Denied or MicrophoneAccess.Capture.Failed && MicrophoneAccess.AfterRefusal(readings))
+                    throw new UserIssue(MicrophoneAccess.NotYet, failure);
                 throw new UserIssue(MicrophoneAccess.Failure(capture, MicrophoneAccess.Build), failure);
             }
             if (onChange == null) return;

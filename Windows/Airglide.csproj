@@ -8,6 +8,8 @@
     <ApplicationIcon>Airglide.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Version>0.1.0</Version>
+    <!-- Every file in the release zip carries this date, so two builds of one commit give the same zip. -->
+    <ReleaseDate>2026-12-17</ReleaseDate>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <!-- Native libraries stay beside the app in its folder instead of being unpacked to a temporary

@@ -61,6 +61,7 @@ extension KeyShortcut {
         var held: KeyModifiers = []
         if command { held.insert(.command) }
         if shift { held.insert(.shift) }
+        if control { held.insert(.control) }
         return held
     }
 

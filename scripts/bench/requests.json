@@ -951,7 +951,8 @@
       "variants": [
         "switch to the next tab",
         "Switch to the next tab.",
-        "Can you switch to the next tab?"
+        "Can you switch to the next tab?",
+        "Next tab."
       ],
       "setup": {
         "state": "Chrome has two tabs open, the first selected.",
@@ -966,7 +967,8 @@
           "value": "ctrl+tab",
           "app": "Google Chrome"
         },
-        "front_app": "Google Chrome"
+        "front_app": "Google Chrome",
+        "calls": 0
       },
       "model_expect": [
         {
@@ -981,6 +983,47 @@
       "human": "The second Chrome tab becomes the selected tab.",
       "wrong": "A tab closes, a new tab opens, or another app comes to the front.",
       "note": "From the report \"it can't move my mouse, not interact with any open tabs, not do anything\"."
+    },
+    {
+      "id": "previous-tab",
+      "category": "tabs-windows",
+      "source": "everyday",
+      "say": "Go to the previous tab",
+      "variants": [
+        "go to the previous tab",
+        "Go to the previous tab.",
+        "Previous tab.",
+        "Can you go to the previous tab?"
+      ],
+      "setup": {
+        "state": "Chrome has two tabs open, the second selected.",
+        "front": "Google Chrome",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "input": {
+          "kind": "shortcut",
+          "value": "ctrl+shift+tab",
+          "app": "Google Chrome"
+        },
+        "front_app": "Google Chrome",
+        "calls": 0
+      },
+      "model_expect": [
+        {
+          "action": "shortcut",
+          "value": "ctrl+shift+tab"
+        },
+        {
+          "action": "shortcut",
+          "value": "cmd+alt+left"
+        }
+      ],
+      "human": "The first Chrome tab becomes the selected tab.",
+      "wrong": "A tab closes, a new tab opens, the page goes back, or another app comes to the front.",
+      "note": "The other direction of next-tab."
     },
     {
       "id": "move-mouse",

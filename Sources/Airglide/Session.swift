@@ -1409,7 +1409,7 @@ final class Session: ObservableObject {
             }
             defer { inputLane.didChangeDesktop(by: worker.id) }
             try await display.perform(shortcut.input, for: state.front, takeover: takeover)
-            return Action(action: .done, message: "Pressed \(shortcut.command ? shortcut.symbols : shortcut.name) in \(state.frontName)")
+            return Action(action: .done, message: "Pressed \(shortcut.combination ? shortcut.symbols : shortcut.name) in \(state.frontName)")
         }
     }
 

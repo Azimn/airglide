@@ -5,8 +5,9 @@ using System.Windows.Input;
 
 namespace Airglide;
 
-/// Requests spoken, heard from a recording or typed into the bar, allowed with a real click on Allow once or with
-/// Alt+A from the keyboard, reach the window that was in front when they were made and no other.
+/// Requests spoken, heard from a recording or typed into the bar, then allowed with a real click on the review or from
+/// the keyboard alone, reach the window that was in front when they were made and no other. Declining from the keyboard
+/// sends nothing, and the keyboard goes back to that window either way.
 static class FocusChecks
 {
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern nint FindWindowExW(nint parent, nint after, string cls, string? title);
@@ -45,16 +46,18 @@ static class FocusChecks
         Send(new Injection { Type = 0, MouseFlags = 0x0002 }, new Injection { Type = 0, MouseFlags = 0x0004 });
     }
 
-    // A chord such as Alt+A, as from a keyboard.
+    // A key or a chord such as Alt+A, as from a keyboard.
     static void Chord(params ushort[] keys) =>
         Send(keys.Select(key => new Injection { Type = 1, Key = key }).Concat(keys.Reverse().Select(key => new Injection { Type = 1, Key = key, KeyFlags = 2 })).ToArray());
+
+    const ushort Alt = 0x12, Enter = 0x0D, Tab = 0x09, Escape = 0x1B;
 
     // Text typed character by character, then Enter, as from a keyboard.
     static void Type(string text)
     {
         foreach (char unit in text)
             Send(new Injection { Type = 1, Scan = unit, KeyFlags = 4 }, new Injection { Type = 1, Scan = unit, KeyFlags = 4 | 2 });
-        Chord(0x0D);
+        Chord(Enter);
     }
 
     static string Describe(nint window)
@@ -66,7 +69,7 @@ static class FocusChecks
         var title = new StringBuilder(64);
         GetWindowTextW(window, title, title.Capacity);
         string name = title.Length > 20 ? title.ToString()[..20] : title.ToString();
-        return (pid == Environment.ProcessId ? "Airglide" : "pid " + pid) + " " + kind + " “" + name + "”";
+        return pid == Environment.ProcessId ? "Airglide “" + name + "”" : "pid " + pid + " " + kind + " “" + name + "”";
     }
 
     // Every change of the window in front while a request runs, in milliseconds from its start.
@@ -109,16 +112,27 @@ static class FocusChecks
         return null;
     }
 
-    enum Ask { Spoken, Typed, Heard }
-    enum Allow { Click, Keys, None }
+    internal enum Ask { Spoken, Typed, Heard }
+    // How the person answers the review. The last five decline it or must not answer it.
+    internal enum Allow { Click, ClickForApp, AltA, AltU, TabEnter, None, AltD, Escape, StrayEnter, BareA }
 
-    static nint Field(nint window) => FindWindowExW(window, 0, "Edit", null);
+    static bool Declines(Allow allow) => allow >= Allow.AltD;
 
-    static (int Start, int End) Selection(nint window)
+    internal static nint Field(nint window) => FindWindowExW(window, 0, "Edit", null);
+
+    internal static (int Start, int End) Selection(nint window)
     {
         long packed = SendMessageW(Field(window), EM_GETSEL, 0, 0);
         return ((int)(packed & 0xFFFF), (int)((packed >> 16) & 0xFFFF));
     }
+
+    internal static void Reset(nint window, string text, int start, int end)
+    {
+        SendMessageW(Field(window), WM_SETTEXT, 0, text);
+        SendMessageW(Field(window), EM_SETSEL, start, end);
+    }
+
+    internal static string Text(nint window) => ActionExecutionChecks.NotepadText(window).Replace("\r\n", "⏎");
 
     static string Title(nint window)
     {
@@ -127,145 +141,257 @@ static class FocusChecks
         return text.ToString();
     }
 
-    static async Task Front(nint window)
+    internal static async Task Front(nint window)
     {
         SetForegroundWindow(window);
         await Checks.Until(() => GetForegroundWindow() == window);
         await Task.Delay(300);
     }
 
-    // Makes one request the way a person does, allows it the way given and says what happened. Ok when the target
-    // changed as asked and the window behind did not.
-    static async Task<(bool Ok, string Line)> Request(Bar bar, Session session, Ask ask, string words, Allow allow,
-        Func<bool> reached, Func<string> seen, Func<bool> untouched)
+    // The bar, a second Notepad right behind the one requests are for, and the person's mouse and keyboard watched as
+    // in the running app, so input that lands in the wrong window shows and desktop work yields to the person.
+    internal sealed class Stage : IDisposable
     {
+        public readonly List<Process> Started = new();
+        public readonly List<string> Lines = new();
+        public bool All = true;
+        public Bar Bar = null!;
+        public nint Notepad, Behind;
+        public int NotepadPid;
+        IDisposable? watch;
+        readonly nint front = GetForegroundWindow();
+
+        public async Task<string?> Open()
+        {
+            if (await ActionExecutionChecks.OpenNotepad(Started) is not var (_, behind)) return "No classic Notepad opened a window in front";
+            Behind = behind;
+            SendMessageW(Field(behind), WM_SETTEXT, 0, "behind");
+            if (await ActionExecutionChecks.OpenNotepad(Started) is not var (app, notepad)) return "Notepad did not open a second window in front";
+            Notepad = notepad;
+            NotepadPid = app.Id;
+            await Show(new Bar(new()));
+            return null;
+        }
+
+        public async Task Show(Bar bar)
+        {
+            Bar = bar;
+            bar.Open(expand: false);
+            await Checks.Until(() => bar.IsActive);
+            bar.Display.Screen = Forms.Screen.FromHandle(Notepad).Bounds;
+            watch?.Dispose();
+            watch = HumanInput.Attach(Desktop.Takeover, _ => { });
+        }
+
+        public bool Untouched() => ActionExecutionChecks.NotepadText(Behind) == "behind";
+
+        public void Add((bool Ok, string Line) result)
+        {
+            All &= result.Ok;
+            Lines.Add(result.Line);
+        }
+
+        public void Close()
+        {
+            watch?.Dispose();
+            watch = null;
+            if (Bar != null)
+            {
+                Bar.Dispose();
+                Bar.Hide();
+            }
+        }
+
+        public void Dispose()
+        {
+            Close();
+            ActionExecutionChecks.CloseNotepads(Started);
+            if (front != 0) SetForegroundWindow(front);
+        }
+    }
+
+    // Makes one request the way a person does, answers the review the way given and says what happened. Ok when the
+    // target changed as asked, or stayed as it was after a decline, the window behind did not change, and the target
+    // window has the keyboard again.
+    internal static async Task<(bool Ok, string Line)> Request(Stage stage, Ask ask, string words, Allow allow, Func<bool> reached,
+        Func<string>? seen = null, nint? target = null)
+    {
+        var bar = stage.Bar;
+        var session = bar.Session;
+        nint window = target ?? stage.Notepad;
+        if (ask != Ask.Typed && window != 0) await Front(window);
         using var timeline = new Timeline();
         var clock = Stopwatch.StartNew();
         if (ask == Ask.Typed)
         {
             // The person clicks the mark, so the bar takes the keyboard, then types the request and presses Enter.
+            session.Draft = "";
             bar.Open();
             await Checks.Until(() => bar.IsActive && Keyboard.FocusedElement is TextBox);
             await Task.Delay(200);
             Type(words);
         }
         else if (ask == Ask.Spoken) bar.Submit(words, true);
+        else session.ToggleMic();
         await Checks.Until(() => session.Pending != null || session.Running, ask == Ask.Heard ? 30000 : 3000);
         await Checks.Until(() => session.Pending != null || !session.Running, 15000);
         string asked = session.Pending?.Message ?? "no review";
-        string approval = "";
+        string answer = "";
+        bool keyboard = true;
         if (session.Pending != null)
         {
             await Checks.Until(() => bar.Team.Exists(agent => agent.Asking && Find(agent, "Allow once") != null));
+            var asking = bar.Team.Find(agent => agent.Asking);
+            // The bar that asks takes the keyboard, with Decline focused, so a screen reader lands on the review.
+            keyboard = await Checks.Until(() => asking is { IsActive: true } && Keyboard.FocusedElement is Button focused &&
+                AutomationProperties.GetName(focused) == "Decline", 1500);
+            string focus = Keyboard.FocusedElement is Button on ? AutomationProperties.GetName(on) : Keyboard.FocusedElement?.GetType().Name ?? "nothing";
+            answer = $"bar {bar.Team.IndexOf(asking!)} {(asking?.IsActive == true ? "has" : "lacks")} the keyboard on {focus} · ";
             // The review grows out of the bar, and a person reads it first.
-            await Task.Delay(900);
-            if (allow == Allow.Click)
+            await Task.Delay(700);
+            Button? Choice(string name) => asking == null ? null : Find(asking, name);
+            void Press(string name)
             {
-                var asking = bar.Team.Find(agent => agent.Asking);
-                if (asking == null || Find(asking, "Allow once") is not { } button) approval = "no Allow once on a bar";
-                else
-                {
-                    var centre = button.PointToScreen(new Point(button.ActualWidth / 2, button.ActualHeight / 2));
-                    Click(centre);
-                    approval = $"clicked Allow once at {centre.X:0},{centre.Y:0}";
-                }
+                if (Choice(name) is not { } button) { answer += "no " + name + " on the bar"; return; }
+                var centre = button.PointToScreen(new Point(button.ActualWidth / 2, button.ActualHeight / 2));
+                Click(centre);
+                answer += $"clicked {name} at {centre.X:0},{centre.Y:0}";
             }
-            else if (allow == Allow.Keys)
+            switch (allow)
             {
-                Chord(0x12, 0x41);
-                approval = "pressed Alt+A";
+                case Allow.Click: Press("Allow once"); break;
+                case Allow.ClickForApp: Press("Allow for this app until I quit"); break;
+                case Allow.AltA: Chord(Alt, 0x41); answer += "pressed Alt+A"; break;
+                case Allow.AltU: Chord(Alt, 0x55); answer += "pressed Alt+U"; break;
+                case Allow.AltD: Chord(Alt, 0x44); answer += "pressed Alt+D"; break;
+                case Allow.TabEnter: Chord(Tab); await Task.Delay(150); Chord(Enter); answer += "pressed Tab then Enter"; break;
+                case Allow.Escape: Chord(Escape); answer += "pressed Esc"; break;
+                case Allow.StrayEnter: Chord(Enter); answer += "pressed Enter"; break;
+                case Allow.BareA:
+                    Chord(0x41);
+                    await Task.Delay(600);
+                    answer += session.Pending != null ? "pressed A and it still asks, then Esc" : "pressed A and it stopped asking";
+                    keyboard &= session.Pending != null;
+                    Chord(Escape);
+                    break;
+                default: answer += "asked though no review was expected"; break;
             }
-            else approval = "asked though none was expected";
             await Checks.Until(() => session.Pending == null, 4000);
             if (session.Pending != null)
             {
-                approval += ", still asking";
+                answer += ", still asking";
                 session.DenyReview();
             }
         }
-        else if (allow != Allow.None) approval = "no review to allow";
+        else if (allow != Allow.None) answer = "no review to answer";
         await Checks.Until(() => !session.Running, 15000);
-        bool ok = await Checks.Until(reached, 2000) && untouched() && session.Current.Error == null;
-        string line = $"{(ok ? "OK " : "BAD")} {ask} “{words}” · {asked} · {approval} · " +
-            $"{session.Reply?.Text ?? session.Status} · {seen()} · {clock.ElapsedMilliseconds} ms · front: {timeline}";
+        bool done = await Checks.Until(reached, 2000);
+        bool back = window == 0 || await Checks.Until(() => GetForegroundWindow() == window, 1500);
+        bool ok = done && back && stage.Untouched() && (allow == Allow.None) == (asked == "no review") &&
+            (Declines(allow) || session.Current.Error == null) && (allow is Allow.Click or Allow.ClickForApp or Allow.None || keyboard);
+        string line = $"{(ok ? "OK " : "BAD")} {ask} “{words}” · {asked} · {answer} · {session.Reply?.Text ?? session.Status} · " +
+            $"{(seen ?? (() => Text(stage.Notepad)))()} · {(back ? "keyboard back" : "keyboard elsewhere")} · {clock.ElapsedMilliseconds} ms · front: {timeline}";
         return (ok, line);
+    }
+
+    // The time from Allow once to the first action of each reviewed request, from the timings log.
+    internal static List<string> Gaps(string file)
+    {
+        var marks = File.ReadAllLines(file).Where(line => !line.StartsWith('#'))
+            .Select(line => System.Text.RegularExpressions.Regex.Match(line, @" req=(\d+) mark=(\w+) ms_since_\w+=(\d+)"))
+            .Where(match => match.Success).Select(match => (Request: match.Groups[1].Value, Mark: match.Groups[2].Value, Ms: long.Parse(match.Groups[3].Value)))
+            .ToList();
+        var gaps = new List<string>();
+        foreach (var request in marks.GroupBy(mark => mark.Request))
+        {
+            var approved = request.FirstOrDefault(mark => mark.Mark == "approved");
+            var plan = request.FirstOrDefault(mark => mark.Mark == "plan");
+            var action = request.FirstOrDefault(mark => mark.Mark == "action" && (approved.Mark == null || mark.Ms >= approved.Ms));
+            if (action.Mark == null) continue;
+            gaps.Add(approved.Mark != null ? $"req {request.Key}: approved→action {action.Ms - approved.Ms} ms"
+                : plan.Mark != null ? $"req {request.Key}: plan→action {action.Ms - plan.Ms} ms (no review)" : $"req {request.Key}: action");
+        }
+        return gaps;
+    }
+
+    internal static void Save(string name, IEnumerable<string> lines)
+    {
+        string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
+        Directory.CreateDirectory(folder);
+        File.WriteAllLines(Path.Combine(folder, name), lines);
     }
 
     [Check(Order = -1)]
     static async Task RequestsReachTheWindowThatWasInFrontAfterAllowOnce()
     {
-        var started = new List<Process>();
-        var lines = new List<string>();
-        bool all = true;
-        nint front = GetForegroundWindow();
-        Bar? bar = null;
+        using var stage = new Stage();
         Process? edge = null;
         string profile = Path.Combine(Path.GetTempPath(), "airglide-focus-" + Guid.NewGuid().ToString("N"));
+        string timed = Path.Combine(Path.GetTempPath(), "airglide-focus-timings-" + Guid.NewGuid().ToString("N") + ".txt");
         string? recording = null;
-        IDisposable? watch = null;
+        Timings? timings = null;
         try
         {
-            // A second Notepad sits right behind the one the requests are for, so input that goes to the wrong window shows.
-            if (await ActionExecutionChecks.OpenNotepad(started) is not var (_, behind))
+            if (await stage.Open() is { } missing)
             {
-                Checks.Skip("No classic Notepad opened a window in front");
+                Checks.Skip(missing);
                 return;
             }
-            SendMessageW(Field(behind), WM_SETTEXT, 0, "behind");
-            if (await ActionExecutionChecks.OpenNotepad(started) is not var (_, notepad))
-            {
-                Checks.Skip("Notepad did not open a second window in front");
-                return;
-            }
-            bool Untouched() => ActionExecutionChecks.NotepadText(behind) == "behind";
-            string Text() => ActionExecutionChecks.NotepadText(notepad).Replace("\r\n", "⏎");
-            void Reset(string text, int start, int end)
-            {
-                SendMessageW(Field(notepad), WM_SETTEXT, 0, text);
-                SendMessageW(Field(notepad), EM_SETSEL, start, end);
-            }
-            bar = new Bar(new());
-            bar.Open(expand: false);
-            await Checks.Until(() => bar.IsActive);
-            bar.Display.Screen = Forms.Screen.FromHandle(notepad).Bounds;
-            var session = bar.Session;
-            // The person's own mouse and keyboard are watched as in the running app, so desktop work yields to them.
-            watch = HumanInput.Attach(Desktop.Takeover, _ => { });
-            async Task Run(Ask ask, string words, Allow allow, Func<bool> reached, Func<string>? seen = null, nint target = 0)
-            {
-                if (ask != Ask.Typed) await Front(target == 0 ? notepad : target);
-                var (ok, line) = await Request(bar, session, ask, words, allow, reached, seen ?? Text, Untouched);
-                all &= ok;
-                lines.Add(line);
-            }
+            nint notepad = stage.Notepad;
+            stage.Bar.Session.Timing = timings = Timings.Open(new[] { "--timings", timed });
 
-            Reset("", 0, 0);
-            await Run(Ask.Spoken, "Type hello world.", Allow.Click, () => Text().StartsWith("hello world"));
-            Reset("one", 3, 3);
-            await Run(Ask.Spoken, "Press enter.", Allow.Click, () => Text() == "one⏎");
+            // How long giving the keyboard back takes when the window is already in front, and when the bar has it.
+            await Front(notepad);
+            var clock = Stopwatch.StartNew();
+            bool fast = await stage.Bar.Display.Refocus(notepad, stage.NotepadPid, default);
+            double inFront = clock.Elapsed.TotalMilliseconds;
+            stage.Bar.Activate();
+            await Checks.Until(() => stage.Bar.IsActive);
+            clock.Restart();
+            bool slow = await stage.Bar.Display.Refocus(notepad, stage.NotepadPid, default);
+            double fromBar = clock.Elapsed.TotalMilliseconds;
+            stage.Lines.Add($"{(fast && slow && GetForegroundWindow() == notepad ? "OK " : "BAD")} giving the keyboard back: " +
+                $"{inFront:0.0} ms with Notepad already in front, {fromBar:0.0} ms from the bar");
+            stage.All &= fast && slow && GetForegroundWindow() == notepad;
+
+            stage.Bar.Session.Approvals.Clear();
+            Reset(notepad, "", 0, 0);
+            stage.Add(await Request(stage, Ask.Spoken, "Type hello world.", Allow.Click, () => Text(notepad).StartsWith("hello world")));
+            Reset(notepad, "one", 3, 3);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.Click, () => Text(notepad) == "one⏎"));
             for (int attempt = 0; attempt < 5; attempt++)
                 try { Clipboard.SetText("pasted"); break; }
                 catch (COMException) { await Task.Delay(100); }
-            Reset("", 0, 0);
-            await Run(Ask.Spoken, "Paste.", Allow.Click, () => Text() == "pasted");
-            await Run(Ask.Spoken, "Undo.", Allow.Click, () => Text() == "");
-            Reset("all of it", 0, 0);
-            await Run(Ask.Spoken, "Select all.", Allow.None, () => Selection(notepad) == (0, 9));
-            Reset("two", 3, 3);
-            await Run(Ask.Spoken, "Press enter.", Allow.Keys, () => Text() == "two⏎");
+            Reset(notepad, "", 0, 0);
+            stage.Add(await Request(stage, Ask.Spoken, "Paste.", Allow.Click, () => Text(notepad) == "pasted"));
+            stage.Add(await Request(stage, Ask.Spoken, "Undo.", Allow.Click, () => Text(notepad) == ""));
+            Reset(notepad, "all of it", 0, 0);
+            stage.Add(await Request(stage, Ask.Spoken, "Select all.", Allow.None, () => Selection(notepad) == (0, 9)));
+            Reset(notepad, "two", 3, 3);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.AltA, () => Text(notepad) == "two⏎"));
+            Reset(notepad, "tab", 3, 3);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.TabEnter, () => Text(notepad) == "tab⏎"));
+            Reset(notepad, "kept", 4, 4);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.AltD, () => Text(notepad) == "kept"));
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.Escape, () => Text(notepad) == "kept"));
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.StrayEnter, () => Text(notepad) == "kept"));
+            stage.Add(await Request(stage, Ask.Spoken, "Type more.", Allow.BareA, () => Text(notepad) == "kept"));
             await Front(notepad);
-            Reset("", 0, 0);
-            await Run(Ask.Typed, "type hello world", Allow.Click, () => Text() == "hello world");
+            Reset(notepad, "", 0, 0);
+            stage.Add(await Request(stage, Ask.Typed, "type hello world", Allow.Click, () => Text(notepad) == "hello world"));
             await Front(notepad);
-            Reset("three", 5, 5);
-            await Run(Ask.Typed, "press enter", Allow.Keys, () => Text() == "three⏎");
+            Reset(notepad, "three", 5, 5);
+            stage.Add(await Request(stage, Ask.Typed, "press enter", Allow.AltA, () => Text(notepad) == "three⏎"));
             await Front(notepad);
-            Reset("typed all", 0, 0);
-            await Run(Ask.Typed, "select all", Allow.None, () => Selection(notepad) == (0, 9));
+            Reset(notepad, "typed all", 0, 0);
+            stage.Add(await Request(stage, Ask.Typed, "select all", Allow.None, () => Selection(notepad) == (0, 9)));
+            Reset(notepad, "second", 6, 6);
+            stage.Add(await Request(stage, Ask.Spoken, "Meanwhile, press enter.", Allow.Click, () => Text(notepad) == "second⏎"));
+
 
             // Edge with a profile of its own and two tabs.
             string edgePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");
-            if (!File.Exists(edgePath)) lines.Add("SKIP Microsoft Edge is not installed here");
+            if (!File.Exists(edgePath)) stage.Lines.Add("SKIP Microsoft Edge is not installed here");
             else
             {
                 Directory.CreateDirectory(profile);
@@ -283,70 +409,141 @@ static class FocusChecks
                         edge.Refresh();
                         window = edge.HasExited ? 0 : edge.MainWindowHandle;
                         return window != 0 && Title(window) is var shown && (shown.StartsWith("First page") || shown.StartsWith("Second page"));
-                    }, 20000)) lines.Add("SKIP No Microsoft Edge window opened here with its two tabs: " + (window == 0 ? "none" : Title(window)));
+                    }, 20000)) stage.Lines.Add("SKIP No Microsoft Edge window opened here with its two tabs: " + (window == 0 ? "none" : Title(window)));
                 else
                 {
                     await Task.Delay(1500);
                     string Shown() => Title(window);
                     // Closing the tab in front shows the other one.
                     string other = Shown().StartsWith("Second page") ? "First page" : "Second page";
-                    await Run(Ask.Spoken, "Close this tab.", Allow.Click, () => Shown().StartsWith(other), Shown, window);
-                    await Run(Ask.Spoken, "Open a new tab.", Allow.None, () => !Shown().StartsWith(other), Shown, window);
-                    await Run(Ask.Spoken, "Close this tab.", Allow.Keys, () => Shown().StartsWith(other), Shown, window);
+                    stage.Add(await Request(stage, Ask.Spoken, "Close this tab.", Allow.Click, () => Shown().StartsWith(other), Shown, window));
+                    stage.Add(await Request(stage, Ask.Spoken, "Open a new tab.", Allow.None, () => !Shown().StartsWith(other), Shown, window));
+                    stage.Add(await Request(stage, Ask.Spoken, "Close this tab.", Allow.AltA, () => Shown().StartsWith(other), Shown, window));
+                    stage.Add(await Request(stage, Ask.Typed, "open a new tab", Allow.None, () => !Shown().StartsWith(other), Shown, window));
+                    await Front(window);
+                    stage.Add(await Request(stage, Ask.Typed, "close this tab", Allow.Click, () => Shown().StartsWith(other), Shown, window));
                 }
             }
+            timings?.Dispose();
+            timings = null;
+            stage.Lines.Add("Allow once to the first action, from the timings log: " + string.Join(", ", Gaps(timed)));
 
             // Words a recording says, heard by the Windows recognizer in the bar's own session.
-            if (!Speech.IsAvailable) lines.Add("SKIP No Windows speech recognizer is installed here");
-            else if ((recording = VoiceChecks.Say("Type hello world.")) == null) lines.Add("SKIP Windows has no voice to read a recording here");
+            if (!Speech.IsAvailable) stage.Lines.Add("SKIP No Windows speech recognizer is installed here");
+            else if ((recording = VoiceChecks.Say("Type hello world.")) == null) stage.Lines.Add("SKIP Windows has no voice to read a recording here");
             else
             {
-                bar.Dispose();
-                bar.Hide();
+                stage.Close();
                 Bar.Hearing = sounds => new Speech(sounds, new WindowsSpeechBackend(recording));
-                try { bar = new Bar(new()); }
+                try { await stage.Show(new Bar(new())); }
                 finally { Bar.Hearing = null; }
-                bar.Open(expand: false);
-                await Checks.Until(() => bar.IsActive);
-                bar.Display.Screen = Forms.Screen.FromHandle(notepad).Bounds;
-                session = bar.Session;
-                watch.Dispose();
-                watch = HumanInput.Attach(Desktop.Takeover, _ => { });
-                Reset("", 0, 0);
-                await Front(notepad);
-                session.ToggleMic();
-                var (ok, line) = await Request(bar, session, Ask.Heard, "Type hello world.", Allow.Click,
-                    () => Text().StartsWith("hello world", StringComparison.OrdinalIgnoreCase), Text, Untouched);
+                var session = stage.Bar.Session;
+                Reset(notepad, "", 0, 0);
+                var (ok, line) = await Request(stage, Ask.Heard, "Type hello world.", Allow.Click,
+                    () => Text(notepad).StartsWith("hello world", StringComparison.OrdinalIgnoreCase));
                 if (session.Listening) session.ToggleMic();
                 if (!ok && session.Current.Title is { } heard && FocusedEdit.Parse(heard) == null)
-                    lines.Add("SKIP The recognizer heard “" + heard + "”, not a request to type: " + line);
-                else
-                {
-                    all &= ok;
-                    lines.Add(line);
-                }
+                    stage.Lines.Add("SKIP The recognizer heard “" + heard + "”, not a request to type: " + line);
+                else stage.Add((ok, line));
             }
         }
         finally
         {
-            string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
-            Directory.CreateDirectory(folder);
-            File.WriteAllLines(Path.Combine(folder, "focus-after-review.txt"), lines);
-            watch?.Dispose();
-            if (bar != null)
-            {
-                bar.Dispose();
-                bar.Hide();
-            }
-            ActionExecutionChecks.CloseNotepads(started);
+            Save("focus-after-review.txt", stage.Lines);
+            timings?.Dispose();
+            stage.Close();
             try { if (edge is { HasExited: false }) edge.Kill(true); } catch (InvalidOperationException) { }
             edge?.Dispose();
             try { await Task.Delay(500); Directory.Delete(profile, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (recording != null) File.Delete(recording);
-            if (front != 0) SetForegroundWindow(front);
+            try { File.Delete(timed); } catch (IOException) { }
         }
-        Checks.Check(all, "Requests reach the window that was in front once allowed with a click on Allow once or with Alt+A:\n  " +
-            string.Join("\n  ", lines));
+        Checks.Check(stage.All, "Requests reach the window that was in front once allowed with a click on the review or from the keyboard:\n  " +
+            string.Join("\n  ", stage.Lines));
+    }
+}
+
+static partial class ProviderChecks
+{
+    // Steps a model chose, through the vision loop and the steps that need no screenshot, reach the window that was in
+    // front after a click on Allow once, and a later request in the same app runs with no review once allowed until quit.
+    [Check(Order = -1)]
+    static async Task ModelStepsReachTheWindowThatWasInFrontAfterAllowOnce()
+    {
+        var replies = new Queue<string>();
+        string Reply(string action) => "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":" +
+            System.Text.Json.JsonSerializer.Serialize(action) + "}}]}";
+        using var server = new Loopback((_, _) => (200, Reply(replies.Count > 0 ? replies.Dequeue() : """{"action":"done","message":"Done"}"""), null, 0));
+        var vision = new Profile { Kind = Profile.Chat, Endpoint = server.Origin + "/v1/chat/completions", Model = "fixture-vision",
+            ScreenContext = true, Control = true, KeyScope = Guid.NewGuid() };
+        using var stage = new FocusChecks.Stage();
+        var began = DateTime.Now.AddSeconds(-1);
+        var notepads = Process.GetProcessesByName("notepad").Select(app => app.Id).ToHashSet();
+        try
+        {
+            Vault.Save(vision.Account, "focus-fixture-key");
+            if (await stage.Open() is { } missing)
+            {
+                Checks.Skip(missing);
+                return;
+            }
+            nint notepad = stage.Notepad;
+            var session = stage.Bar.Session;
+            if (!session.Desktop.CanCapture)
+            {
+                Checks.Skip("Screen capture is not available here, so the vision loop did not run");
+                return;
+            }
+            session.LaunchSettings = vision;
+            session.Approvals.Clear();
+            // A shortcut, then typing by the vision loop: allowing the first covers the rest of the request.
+            FocusChecks.Reset(notepad, "line", 4, 4);
+            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"type","text":"from the model"}""",
+                         """{"action":"done","message":"Done"}""" }) replies.Enqueue(step);
+            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Spoken, "In Notepad, press Enter and type from the model.", FocusChecks.Allow.Click,
+                () => FocusChecks.Text(notepad) == "line⏎from the model"));
+            // Allowed for the app until quit from the keyboard, then a later request asks no more.
+            replies.Clear();
+            FocusChecks.Reset(notepad, "more", 4, 4);
+            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"done","message":"Done"}""" }) replies.Enqueue(step);
+            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Spoken, "In Notepad, add a line break.", FocusChecks.Allow.AltU,
+                () => FocusChecks.Text(notepad) == "more⏎"));
+            replies.Clear();
+            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"done","message":"Done"}""" }) replies.Enqueue(step);
+            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Typed, "In Notepad, add one more line break.", FocusChecks.Allow.None,
+                () => FocusChecks.Text(notepad) == "more⏎⏎"));
+            // A model without the screen chooses typing, asked in the bar and allowed with a click.
+            session.LaunchSettings = vision with { ScreenContext = false, Model = "fixture-text" };
+            replies.Clear();
+            FocusChecks.Reset(notepad, "text", 4, 4);
+            foreach (var step in new[] { """{"action":"type","text":" model"}""" }) replies.Enqueue(step);
+            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Typed, "Add the word model at the caret.", FocusChecks.Allow.Click,
+                () => FocusChecks.Text(notepad) == "text model"));
+            // Calculator's keys are pressed through UI Automation once its review is allowed with a click.
+            replies.Clear();
+            replies.Enqueue("""{"action":"calculate","text":"12+30"}""");
+            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Spoken, "Work out twelve plus thirty on the calculator.", FocusChecks.Allow.Click,
+                () => session.Reply?.Text is { } said && (said.StartsWith("Calculated") || said.Contains("42")),
+                () => Calculator.Shown() ?? "no Calculator display", target: 0));
+            Calculator.CloseStartedSince(began);
+            // The document tool writes its text into a new Notepad.
+            replies.Clear();
+            replies.Enqueue("""{"action":"document","title":"Focus note","text":"Written for the check."}""");
+            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Typed, "Write a short focus note for me.", FocusChecks.Allow.None,
+                () => session.Reply?.Text == "Opened Focus note in Notepad" && Process.GetProcessesByName("notepad").Any(app => !notepads.Contains(app.Id) &&
+                    !stage.Started.Exists(mine => mine.Id == app.Id) && app.MainWindowTitle.Contains("Focus note")),
+                () => string.Join(" | ", Process.GetProcessesByName("notepad").Select(app => app.MainWindowTitle)), target: 0));
+        }
+        finally
+        {
+            FocusChecks.Save("focus-model-steps.txt", stage.Lines);
+            Vault.Save(vision.Account, "");
+            Calculator.CloseStartedSince(began);
+            foreach (var app in Process.GetProcessesByName("notepad"))
+                if (!notepads.Contains(app.Id) && !stage.Started.Exists(mine => mine.Id == app.Id))
+                    try { app.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        Checks.Check(stage.All, "Steps a model chose reach the window that was in front once allowed:\n  " + string.Join("\n  ", stage.Lines));
     }
 }
 #endif

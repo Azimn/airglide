@@ -35,7 +35,7 @@ jobs:
   desktop:
     name: Build and desktop checks
     runs-on: windows-2022
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: Windows
@@ -102,7 +102,8 @@ jobs:
             $small.Dispose(); $image.Dispose(); $stream.Dispose()
           }
       - name: Time first and later launches of the published build
-        if: always() && startsWith(github.ref, 'refs/heads/claude/')
+        # Slow, and it downloads the last release to compare with, so it runs only when the workflow is started by hand.
+        if: always() && github.event_name == 'workflow_dispatch'
         # Measurements only: they print to the log and never decide the result.
         continue-on-error: true
         timeout-minutes: 15

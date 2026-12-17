@@ -833,7 +833,8 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertEqual(try DesktopInput(action: Action(action: .key, text: "return")), .key(name: "return", modifiers: []))
         XCTAssertThrowsError(try DesktopInput(action: Action(action: .key, text: "cmd+option+escape")))
         try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "cmd+w")), for: 4242)
-        XCTAssertEqual(driver.events, [.keyDown(13, [.command], []), .keyUp(13, [.command], [])])
+        XCTAssertEqual(driver.events, [.keyDown(55, [.command], []), .keyDown(13, [.command], []),
+                                       .keyUp(13, [.command], []), .keyUp(55, [], [])])
         driver.events.removeAll()
         try desktop.perform(Action(action: .key, text: "cmd+["), for: 4242)
         XCTAssertEqual(driver.events, [.keyDown(33, [.command], []), .keyUp(33, [.command], [])])
@@ -956,7 +957,8 @@ final class ActionExecutionTests: XCTestCase {
         driver.keyboardPID = 1
         try await desktop.perform(newTab, for: 4242)
         XCTAssertEqual(driver.broughtToFront, [4242])
-        XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], [])])
+        XCTAssertEqual(driver.events, [.keyDown(55, [.command], []), .keyDown(17, [.command], []),
+                                       .keyUp(17, [.command], []), .keyUp(55, [], [])])
 
         // Safari does not take it: nothing is pressed, and the reply says so.
         driver.events.removeAll()
@@ -986,7 +988,7 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertEqual(driver.events.count, 1)
         driver.keyboardPID = nil
         try await desktop.perform(newTab, for: 4242)
-        XCTAssertEqual(driver.events.count, 3)
+        XCTAssertEqual(driver.events.count, 5)
     }
 
     @MainActor
@@ -1088,5 +1090,62 @@ final class ActionExecutionTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "Sent ⌘W to Safari, but nothing closed.")
         }
         XCTAssertEqual(try XCTUnwrap(KeyShortcut.named("cmd+c")).reply(in: "Safari", outcome: .unchecked), "Sent ⌘C to Safari")
+    }
+
+    // MARK: Keys as a keyboard presses them
+
+    @MainActor
+    func testKeysArePressedTheWayAKeyboardPressesThem() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        // Each modifier key goes down before the key and comes up after it, the last one first.
+        try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "cmd+shift+z")), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(56, [.shift], []), .keyDown(55, [.shift, .command], []),
+                                       .keyDown(6, [.shift, .command], []), .keyUp(6, [.shift, .command], []),
+                                       .keyUp(55, [.shift], []), .keyUp(56, [], [])])
+        driver.events.removeAll()
+        try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "pagedown")), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(121, [], []), .keyUp(121, [], [])])
+
+        // A stopped press still lets go of the modifier.
+        driver.events.removeAll()
+        let stopped = Task { @MainActor in
+            try await desktop.perform(.key(name: "t", modifiers: [.command]), for: 4242)
+        }
+        stopped.cancel()
+        _ = try? await stopped.value
+        XCTAssertEqual(driver.events.filter { if case .keyDown = $0 { return true }; return false }.count,
+                       driver.events.filter { if case .keyUp = $0 { return true }; return false }.count)
+
+        // The flags macOS gives function keys and arrows, and the modifier keys' own codes.
+        XCTAssertTrue(KeyStroke.flags(121, []).contains(.maskSecondaryFn))
+        XCTAssertFalse(KeyStroke.flags(121, []).contains(.maskNumericPad))
+        XCTAssertTrue(KeyStroke.flags(125, []).contains([.maskSecondaryFn, .maskNumericPad]))
+        XCTAssertEqual(KeyStroke.flags(17, [.command]), .maskCommand)
+        XCTAssertEqual(KeyStroke.flags(13, [.command]), .maskCommand)
+        XCTAssertTrue(KeyStroke.isModifier(55))
+        XCTAssertFalse(KeyStroke.isModifier(17))
+        XCTAssertEqual(KeyStroke.name(17, [.command]), "⌘ key 17")
+        XCTAssertEqual(KeyStroke.name(121, []), "key 121")
+        // The report is off unless the app is launched with --key-report.
+        XCTAssertFalse(KeyReport.enabled)
+    }
+
+    func testCalculatorsDisplaySaysWhetherItsKeysTook() {
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: ["7"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["12"], now: ["127"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "789", before: nil, now: ["789"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: ["0"]), .unseen)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: nil), .unchecked)
+        // Pressing 0 on a 0 leaves the display as it was, so it cannot tell.
+        XCTAssertEqual(Calculator.outcome(after: "0", before: ["0"], now: ["0"]), .unchecked)
+        // A sum ends on its result, grouping and the minus sign read as Calculator writes them.
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["12"], now: ["4"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C999+1=", before: ["0"], now: ["1,000"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C2-5=", before: ["0"], now: ["−3"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["12"], now: ["12"]), .unseen)
+        XCTAssertEqual(Calculator.outcome(after: "C1/3=", before: ["0"], now: ["0.3333333333"]), .confirmed)
+        // A display that changed some other way cannot tell, so it is never called a failure.
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["0"], now: ["5"]), .unchecked)
     }
 }

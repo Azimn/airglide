@@ -283,6 +283,9 @@ struct VoiceMarks: Sendable, Equatable {
     /// How long the list of installed apps took to read while the words were judged.
     var judgeCatalogScan: Duration?
     var decode: Span?
+    /// The quiet the words needed before they were judged, and whether it was the shorter command pause.
+    var pause: Duration?
+    var commandPause = false
 }
 
 /// A recognizer final: when it arrived and whether its words differed from the hypothesis before it.
@@ -380,6 +383,8 @@ struct TimingMarks: Sendable {
     var judgeCatalogScan: Duration?
     var decodeStart: ContinuousClock.Instant?
     var decodeEnd: ContinuousClock.Instant?
+    var pause: Duration?
+    var commandPause = false
     /// The request was complete and submitted: typed and sent, or the transcript of what was said.
     var transcript: ContinuousClock.Instant
     var started: ContinuousClock.Instant?
@@ -666,6 +671,8 @@ final class RequestTiming: @unchecked Sendable {
         marks.judgeCatalogScan = voice.judgeCatalogScan
         marks.decodeStart = voice.decode?.start
         marks.decodeEnd = voice.decode?.end
+        marks.pause = voice.pause
+        marks.commandPause = voice.commandPause
     }
 
     /// A request let go before it ended, such as one dropped from a queue, is written as dropped.
@@ -1203,6 +1210,9 @@ struct TimingRecord {
     /// "reported" when every answered call reported tokens, "partly reported", "not reported",
     /// or "none" when no model call was answered.
     var usage: String
+    /// For spoken requests, "command" when the shorter command pause applied and "normal" otherwise, and its length.
+    var pause: String?
+    var pauseMs: Int?
 
     init(_ m: TimingMarks, launch: TimingLaunch) {
         typealias Instant = ContinuousClock.Instant
@@ -1241,6 +1251,8 @@ struct TimingRecord {
 
         request = m.request
         self.launch = launch
+        pause = m.pause.map { _ in m.commandPause ? "command" : "normal" }
+        pauseMs = m.pause.map { Self.milliseconds($0) }
         time = m.wallClock.addingTimeInterval(-Double(Self.milliseconds(from: origin, to: m.transcript)) / 1000)
         source = m.source.rawValue
         text = Self.redacted(m.text)
@@ -1399,6 +1411,8 @@ struct TimingRecord {
             ("action_pace", .text(actionPace)),
             ("automatic_actions", .flag(automaticActions)),
             ("speech_engine", .string(launch.speechEngine)),
+            ("pause", .text(pause)),
+            ("pause_ms", .number(pauseMs)),
             ("options", .array(launch.options.map { TimingValue.string($0) })),
             ("app_version", .text(launch.appVersion)),
             ("macos", .string(launch.macOS)),

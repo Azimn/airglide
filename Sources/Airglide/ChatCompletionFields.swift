@@ -7,6 +7,8 @@ struct ChatFieldAdjustment: OptionSet, Hashable {
     static let completionTokens = ChatFieldAdjustment(rawValue: 1)
     /// Leaves `temperature` out.
     static let noTemperature = ChatFieldAdjustment(rawValue: 2)
+    /// Leaves the reasoning effort out: `reasoning_effort`, or the Messages provider's `output_config`.
+    static let noEffort = ChatFieldAdjustment(rawValue: 4)
 }
 
 /// Local servers such as llama.cpp, Ollama and LM Studio take `max_tokens` and `temperature`.
@@ -43,10 +45,14 @@ enum ChatCompletionFields {
             body["max_completion_tokens"] = completionTokens
         }
         if adjustment.contains(.noTemperature) { body["temperature"] = nil }
+        if adjustment.contains(.noEffort) {
+            body["reasoning_effort"] = nil
+            body["output_config"] = nil
+        }
         return body
     }
 
-    /// The fields an HTTP 400 answer names as not supported, read from an OpenAI style error object.
+    /// The fields an HTTP 400 answer names as not supported, read from an OpenAI or Messages style error object.
     /// Any other answer names none, so it is never sent again.
     static func refused(status: Int, data: Data) -> ChatFieldAdjustment {
         guard status == 400, let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -60,32 +66,40 @@ enum ChatCompletionFields {
         if param == "temperature" || (message.contains("unsupported") && message.contains("temperature")) {
             refused.insert(.noTemperature)
         }
+        if param == "reasoning_effort" || message.contains("reasoning_effort") || message.contains("output_config") {
+            refused.insert(.noEffort)
+        }
         return refused
     }
 
-    /// Sends a request. A Mac tools request turned down for `max_tokens` or `temperature` is sent again
-    /// without that field, at most twice in all. A Mac tools reply cut off at its length limit becomes
-    /// a plain message unless `requireComplete` is false.
+    /// Sends a request. A Mac tools request turned down for `max_tokens`, `temperature` or its reasoning effort,
+    /// and an OpenAI compatible or Messages request turned down for its reasoning effort, is sent again without
+    /// that field, at most twice in all. A Mac tools reply cut off at its length limit becomes a plain message
+    /// unless `requireComplete` is false.
     static func exchange(_ request: URLRequest, provider: Provider, session: URLSession,
                          delegate: (any URLSessionTaskDelegate)? = nil,
                          requireComplete: Bool = true) async throws -> (Data, URLResponse) {
         var (data, response) = try await session.data(for: request, delegate: delegate)
-        guard provider == .tools else { return (data, response) }
+        guard [.tools, .chat, .anthropic].contains(provider) else { return (data, response) }
         var request = request
         for _ in 0..<2 {
             guard let status = (response as? HTTPURLResponse)?.statusCode, let url = request.url,
                   let sent = request.httpBody,
                   let body = try? JSONSerialization.jsonObject(with: sent) as? [String: Any] else { break }
-            let named = Self.refused(status: status, data: data)
+            var named = Self.refused(status: status, data: data)
+            // Only Mac tools requests carry the token limit and temperature this adjusts.
+            if provider != .tools { named = named.intersection(.noEffort) }
             var present: ChatFieldAdjustment = []
             if body["max_tokens"] != nil { present.insert(.completionTokens) }
             if body["temperature"] != nil { present.insert(.noTemperature) }
+            if body["reasoning_effort"] != nil || body["output_config"] != nil { present.insert(.noEffort) }
             guard !named.intersection(present).isEmpty else { break }
             remember(named, for: url, model: body["model"] as? String ?? "")
             request.httpBody = try JSONSerialization.data(withJSONObject: adjusted(body, named))
             try Task.checkCancellation()
             (data, response) = try await session.data(for: request, delegate: delegate)
         }
+        guard provider == .tools else { return (data, response) }
         if requireComplete, (response as? HTTPURLResponse)?.statusCode == 200,
            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let choices = root["choices"] as? [[String: Any]], choices.first?["finish_reason"] as? String == "length" {

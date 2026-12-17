@@ -221,9 +221,10 @@ struct Desktop {
     ) async throws -> DesktopObservation {
         let start = ContinuousClock.now
         let deadline = start + policy.timeout
+        // One sampler for the whole observation, so the display is looked up once.
+        let sampler = driver.observationSampler(displayID: id, expectedBounds: bounds)
         var samples = 0
         var latestPixels = baseline
-        var latestJPEG: Data?
         var latestDiff = PixelDiff.empty
         var latestFront = pid
         var latestWindowPresent = true
@@ -252,7 +253,7 @@ struct Desktop {
                     elapsed: ContinuousClock.now - start,
                     samples: samples,
                     pixels: latestPixels,
-                    jpeg: latestJPEG,
+                    jpeg: nil,
                     takeover: event
                 )
             }
@@ -267,7 +268,7 @@ struct Desktop {
                     elapsed: ContinuousClock.now - start,
                     samples: samples,
                     pixels: latestPixels,
-                    jpeg: latestJPEG,
+                    jpeg: nil,
                     takeover: nil
                 )
             }
@@ -282,25 +283,22 @@ struct Desktop {
                     elapsed: ContinuousClock.now - start,
                     samples: samples,
                     pixels: latestPixels,
-                    jpeg: latestJPEG,
+                    jpeg: nil,
                     takeover: nil
                 )
             }
 
             if !policy.expectWindowDisappearance && !baseline.isEmpty {
-                let frame = try await screenshot()
+                let pixels = try await sample(sampler)
                 samples += 1
-                latestPixels = frame.pixels
-                latestJPEG = frame.jpeg
+                latestPixels = pixels
                 latestDiff = PixelDiff.compute(
                     before: baseline,
-                    after: frame.pixels,
+                    after: pixels,
                     threshold: policy.pixelThreshold,
                     region: policy.focusRegion
                 )
-                let wholeChanged = latestDiff.ratio >= policy.minChangedFraction
-                let regionChanged = (latestDiff.regionRatio ?? 0) >= policy.minRegionChangedFraction
-                if wholeChanged || regionChanged {
+                if policy.counts(latestDiff) {
                     return DesktopObservation(
                         outcome: .changed,
                         changed: true,
@@ -310,7 +308,7 @@ struct Desktop {
                         elapsed: ContinuousClock.now - start,
                         samples: samples,
                         pixels: latestPixels,
-                        jpeg: latestJPEG,
+                        jpeg: nil,
                         takeover: nil
                     )
                 }
@@ -329,7 +327,7 @@ struct Desktop {
                     elapsed: now - start,
                     samples: samples,
                     pixels: latestPixels,
-                    jpeg: latestJPEG,
+                    jpeg: nil,
                     takeover: nil
                 )
             }
@@ -339,6 +337,22 @@ struct Desktop {
                 try await Task.sleep(for: wait)
             }
         }
+    }
+
+    /// The screen's thumbnail alone, taken the way observation samples are, so it compares with them and with a
+    /// screenshot's. Nothing is encoded.
+    func thumbnail() async throws -> [UInt8] {
+        try await sample(driver.observationSampler(displayID: id, expectedBounds: bounds))
+    }
+
+    /// One observation sample: the screen's thumbnail alone, which is all a comparison reads. Nothing is encoded.
+    private func sample(_ sampler: ObservationSampler) async throws -> [UInt8] {
+        try Task.checkCancellation()
+        guard driver.isScreenCaptureAuthorized() else {
+            throw UserIssue("Allow Screen Recording in System Settings, then reopen Airglide.")
+        }
+        let started = ContinuousClock.now
+        return try await Timings.captured((Data(), sampler()), since: started).pixels
     }
 
     func waitForWindowDisappearance(

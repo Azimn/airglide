@@ -130,6 +130,8 @@ struct ModelLibrary: Codable {
     }
 
     func save(to defaults: UserDefaults = .standard) throws {
+        // Keys kept in memory belong to the models as they were, so the next request reads its key again.
+        defer { KeyMemory.shared.forgetAll() }
         defaults.set(try JSONEncoder().encode(self), forKey: "models")
         defaults.removeObject(forKey: "settings")
     }

@@ -188,8 +188,12 @@ final class ShortcutListeningTests: XCTestCase {
         for text in ["uh", "okay so", "um okay"] {
             XCTAssertEqual(judge(text), .filler, text)
         }
-        for text in ["and then", "close the", "press", "scroll", "copy the", "open notes", "zoom"] {
+        for text in ["and then", "close the", "press", "copy the"] {
             XCTAssertEqual(judge(text), .incomplete, text)
+        }
+        // Short requests no built-in knows run at the pause too, and are answered by the model or by a plain message.
+        for text in ["scroll", "open notes", "zoom"] {
+            XCTAssertEqual(judge(text), .complete, text)
         }
     }
 }

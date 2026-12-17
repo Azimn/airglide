@@ -30,7 +30,9 @@ final class Session: ObservableObject {
     private let narration = SpeechOutput()
     private var outputChanges: AnyCancellable?
     var running: Bool { previewing || workers.contains(where: \.running) }
-    @Published var listening = false
+    @Published var listening = false {
+        didSet { if listening && !oldValue { warmUpModel() } }
+    }
     @Published private(set) var compact = true
     let meter = VoiceMeter()
     @Published var pending: Action?
@@ -71,8 +73,9 @@ final class Session: ObservableObject {
         get { endpoint.timing }
         set { endpoint.timing = newValue }
     }
-    /// The command field holds unfinished spoken words that the next speech continues.
-    private var spokenDraft = false
+    /// The words a hold last moved into the command field. A later hold may replace them while the field still
+    /// holds exactly them; it never replaces what the user typed.
+    private var voiceDraft = ""
     private var room = SoundFloor()
     private var lastLevel: ContinuousClock.Instant?
     private var voiceTask: Task<Void, Never>?
@@ -108,6 +111,7 @@ final class Session: ObservableObject {
         narration.onError = { [weak self] in self?.status = "Voice · " + $0 }
         narration.onLevel = { [weak self] in self?.meter.level = $0 }
         narration.onListeningGateChange = { [weak self] in self?.gateMicrophone($0) }
+        self.speech.setServerRecognition(narration.settings.serverRecognition)
     }
 
     func saveRule(_ rule: Rule) {
@@ -444,6 +448,7 @@ final class Session: ObservableObject {
             if final { startDictation(afterIdle: true) }
             return
         }
+        if !endpoint.isOpen { warmUpModel() }
         collect(words, at: .now, final: final)
         // A final ends the recognizer's task, not the request: keep collecting with a new task.
         if final && listening { startDictation() }
@@ -459,10 +464,11 @@ final class Session: ObservableObject {
     private func collect(_ words: String, at now: ContinuousClock.Instant, final: Bool) {
         let opening = !endpoint.isOpen
         if opening { AppCatalog.refreshIfStale() }
-        if opening && spokenDraft && !draft.isEmpty { endpoint.carry(draft) }
         guard endpoint.hear(words, at: now, final: final) else { return }
-        if Self.stopsListening(endpoint.text) {
-            voiceCommand(endpoint.finish())
+        // "Stop listening" acts at once, also when said after words that wait for the rest.
+        if let stop = [endpoint.text, endpoint.afterHeld].compactMap({ $0 }).first(where: Self.stopsListening) {
+            _ = endpoint.finish()
+            voiceCommand(stop)
             return
         }
         // The words show as they are spoken, even over a running task's caption or above a reply.
@@ -493,19 +499,20 @@ final class Session: ObservableObject {
     private func settle(_ outcome: VoiceEndpoint.Outcome, heard spoken: String? = nil) {
         switch outcome {
         case .submit(let words):
-            if spokenDraft {
-                draft = ""
-                spokenDraft = false
-            }
+            // Text in the command field, a draft or the user's typing, is never part of a spoken request.
             voiceCommand(words, heard: spoken)
             if listening && CommandLine.value("--whisper") == nil { startDictation() }
         case .drop:
             status = ""
         case .draft(let words):
-            draft = words
-            spokenDraft = true
-            // The kept words show in the caption too, since the command field is hidden while the bar is folded.
-            status = "Finish the request by voice or typing · " + words
+            // The words show in the caption too, since the command field is hidden while the bar is folded.
+            if draft.isEmpty || draft == voiceDraft {
+                draft = words
+                voiceDraft = words
+                status = "Kept in the command field · " + words
+            } else {
+                status = "Not run · " + words
+            }
         }
     }
 
@@ -535,10 +542,20 @@ final class Session: ObservableObject {
         if Reply.parseFollowUp(prompt) != nil { return true }
         if NamedClick(prompt) != nil || TargetQuery(prompt)?.intent == .locate || FocusedEdit(prompt) != nil { return true }
         // String matching only: "quit Safari" counts as said in full, and the app name is checked when it runs.
-        if ShortcutRequest(prompt, isApp: { _ in true }) != nil { return true }
+        if ShortcutRequest(prompt, isApp: { _ in true }) != nil || CalculatorKeys.request(prompt) != nil { return true }
         if MacCommand.direct(prompt) != nil || MovieEdit.parse(prompt, last: .zoom) != nil { return true }
         if ConversationTool(prompt, current: request.parallel ? standby : current, spoken: true) != nil { return true }
-        return AppTarget.resolve(prompt) != nil
+        // "Open Foo" is said in full once it names an app, even one that is not installed or matches several, so the
+        // reply that says so comes at the pause.
+        switch AppTarget.resolveResult(prompt) {
+        case .resolved: return true
+        case .missing(let query, _), .ambiguous(let query, _):
+            // "Open Notes and" is still waiting for its rest, so a name that ends on an open word is no app yet.
+            let last = TaskCompleteness.words(query).last ?? ""
+            return query.lowercased() != "up" && !AppPromptParser.namesNoApp(query)
+                && !TaskCompleteness.openEndings.contains(last)
+        default: return false
+        }
     }
 
     private func voiceCommand(_ words: String, heard spoken: String? = nil) {
@@ -568,7 +585,6 @@ final class Session: ObservableObject {
         voiceTurn = UUID()
         sounds.stop()
         endpoint.cancel()
-        spokenDraft = false
         room.reset()
         lastLevel = nil
         voiceTask?.cancel()
@@ -598,7 +614,7 @@ final class Session: ObservableObject {
                 startDictation()
             }
             draft = ""
-            spokenDraft = false
+            voiceDraft = ""
             lastHeard = ""
             fold()
         }
@@ -789,12 +805,19 @@ final class Session: ObservableObject {
         let shortcut = placement.secondary || tool != nil || direct != nil || click != nil || edit != nil || hearingCheck
             || (movieOpen && MovieEdit.parse(prompt, last: .zoom) != nil)
             ? nil : ShortcutRequest(prompt, isApp: { AppTarget.isKnownOrRunning($0) })
+        // "Press 7, 8, 9" presses Calculator's keys when Calculator is in front, as after "open Calculator and".
+        let calculatorKeys = placement.secondary || tool != nil || direct != nil || click != nil || edit != nil
+            || shortcut != nil || hearingCheck ? nil : CalculatorKeys.request(prompt)
+        // "Add 2 and 2" goes into Calculator when it is in front, as after "open Calculator and", and is answered in words
+        // anywhere else.
+        let calculatorSum = placement.secondary || tool != nil || direct?.action != .answer ? nil : SpokenSum.command(prompt)
         // An explicit app name is a local Launch Services request. It needs neither
         // a screenshot nor a model's permission to synthesize keyboard input.
         // "Open Calculator and add 2 and 2" opens the app the same way and runs the rest after it.
         let opening: (target: AppTarget, open: String?, rest: String?)?
         do {
-            if !placement.secondary && tool == nil && direct == nil && click == nil && edit == nil && shortcut == nil {
+            if !placement.secondary && tool == nil && direct == nil && click == nil && edit == nil && shortcut == nil
+                && calculatorKeys == nil {
                 // After an app opens, "open a new tab" asks for something in it, not for an app called "new tab".
                 if let app = afterOpen ? AppTarget.resolve(prompt) : try AppTarget.resolveOrFail(prompt) {
                     opening = (app, nil, nil)
@@ -815,7 +838,8 @@ final class Session: ObservableObject {
             (CommandLine.value("--movie") != nil ||
              (MovieEdit.parse(prompt, last: .zoom) != nil && !conversation.editor.exportsWithoutMovie(prompt)))
         guard settings.provider != .demo || hearingCheck || placement.secondary || movieMode || tool != nil ||
-                locate || direct != nil || target != nil || click != nil || edit != nil || shortcut != nil else {
+                locate || direct != nil || target != nil || click != nil || edit != nil || shortcut != nil
+                || calculatorKeys != nil else {
             status = "Choose a model in Settings to continue."
             if !spoken {
                 draft = prompt
@@ -952,6 +976,14 @@ final class Session: ObservableObject {
                     step = try await clickControl(click, worker: worker, display: display, review: !nativeActions)
                 } else if let shortcut {
                     step = try await pressShortcut(shortcut, worker: worker, display: display, review: !nativeActions)
+                } else if let calculatorKeys,
+                          let pressed = try await enterCalculatorKeys(calculatorKeys, worker: worker, display: display,
+                                                                      review: !nativeActions, offline: config.provider == .demo) {
+                    step = pressed
+                } else if let calculatorSum,
+                          let entered = try await enterCalculatorSum(calculatorSum, worker: worker, display: display,
+                                                                     review: !nativeActions) {
+                    step = entered
                 } else if let target {
                     step = try await openApp(target, worker: worker, display: display)
                 } else if locate, let guidance = try await locateControl(worker, display: display) {
@@ -1304,6 +1336,10 @@ final class Session: ObservableObject {
     private func insertText(_ edit: FocusedEdit, worker: Worker, display: Desktop) async throws -> Action {
         if let done = standIn?(.type(edit)) { return done }
         let state = Workspace(display)
+        // Calculator has no text field, so typed digits and signs go to its keys.
+        if state.frontBundle?.lowercased() == Calculator.bundle, let keys = CalculatorKeys.typed(edit.text) {
+            return try await pressCalculatorKeys(keys, worker: worker, display: display, review: true)
+        }
         let selection = try FocusedEdit.Selection(pid: state.front)
         let action = try Action(action: .type, text: edit.text).validated()
         return try await inputLane.run(workerID: worker.id) {
@@ -1360,11 +1396,62 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Presses the keys "press 7, 8, 9" names when Calculator is in front. Nil when another app is, so the words go on
+    /// to the model as before. With no model there is nothing else to try, so it says what to do.
+    private func enterCalculatorKeys(_ keys: String, worker: Worker, display: Desktop, review: Bool,
+                                     offline: Bool) async throws -> Action? {
+        if let done = standIn?(.calculatorKeys(keys)) { return done }
+        guard Workspace(display).frontBundle?.lowercased() == Calculator.bundle else {
+            if offline { throw UserIssue("Bring Calculator to the front, then try again.") }
+            return nil
+        }
+        return try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+    }
+
+    /// Enters "add 2 and 2" in Calculator when it is in front, after the same review as pressing its keys, and answers
+    /// with the result. Nil when another app is in front or Calculator cannot take the sum, so it is answered in words.
+    private func enterCalculatorSum(_ sum: SpokenSum.Calculation, worker: Worker, display: Desktop,
+                                    review: Bool) async throws -> Action? {
+        guard let expression = sum.expression else { return nil }
+        if standIn?(.calculation(expression)) != nil { return Action(action: .done, message: sum.answer) }
+        guard Workspace(display).frontBundle?.lowercased() == Calculator.bundle,
+              AXIsProcessTrusted() && CGPreflightPostEventAccess() else { return nil }
+        let said = sum.answer.components(separatedBy: " is ").first ?? expression
+        return try await inputLane.run(workerID: worker.id) {
+            guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
+            try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
+            defer { inputLane.didChangeDesktop() }
+            try await Calculator.enter(expression, display: display) { [weak worker] action in
+                guard !Task.isCancelled else { return }
+                worker?.fly(action, in: display.bounds.size, duration: 3)
+            }
+            return Action(action: .done, message: sum.answer)
+        }
+    }
+
+    /// Presses Calculator's keys after the same review as entering a calculation.
+    private func pressCalculatorKeys(_ keys: String, worker: Worker, display: Desktop, review: Bool) async throws -> Action {
+        guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else {
+            throw UserIssue("Enable Accessibility in Airglide → Permissions.")
+        }
+        return try await inputLane.run(workerID: worker.id) {
+            guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
+            try await confirm(Action(action: .done, message: "Press \(keys) in Calculator"), worker: worker, required: review)
+            defer { inputLane.didChangeDesktop() }
+            try await Calculator.press(keys, display: display) { [weak worker] action in
+                guard !Task.isCancelled else { return }
+                worker?.fly(action, in: display.bounds.size, duration: 3)
+            }
+            return Action(action: .done, message: "Pressed \(keys) in Calculator")
+        }
+    }
+
     /// Presses the shortcut a request like "close this tab" asks for, in the front app or the app it names, after
     /// the same review as other input. It asks first where the app may not do what was said, and presses nothing
     /// blind: not into Airglide itself, not without a window, and not a paste or cut with nothing focused.
     private func pressShortcut(_ request: ShortcutRequest, worker: Worker, display: Desktop, review: Bool,
                                asking: Bool = false) async throws -> Action {
+        if let done = standIn?(.shortcut(request, asking: asking)) { return done }
         guard AXIsProcessTrusted() else { throw UserIssue(ShortcutRequest.needsAccessibility) }
         releaseBar()
         if let name = request.app {
@@ -1383,6 +1470,8 @@ final class Session: ObservableObject {
             guard Self.hasFocus(pid: state.front) else { throw UserIssue(ShortcutRequest.needsFocus) }
         }
         let (shortcut, uncertain) = try request.plan(frontBundle: state.frontBundle, frontName: state.frontName)
+        // Find's search field takes the words of "find invoice on this page" once it has focus, and not a field before it.
+        let focusedBefore = request.typing == nil ? nil : Self.focusedElement(pid: state.front)
         let question = uncertain ?? (asking ? "\(shortcut.label) in \(state.frontName)?" : nil)
         let step = Action(action: .key, text: shortcut.text)
         worker.progress = shortcut.label
@@ -1401,13 +1490,44 @@ final class Session: ObservableObject {
             }
             defer { inputLane.didChangeDesktop(by: worker.id) }
             try await display.perform(shortcut.input, for: state.front, takeover: takeover)
-            return Action(action: .done, message: "Pressed \(shortcut.command ? shortcut.symbols : shortcut.name) in \(state.frontName)")
+            if let words = request.typing {
+                guard try await Self.focusesNewTextField(pid: state.front, before: focusedBefore) else {
+                    throw UserIssue("Find opened, but its search field didn’t take the words. Type them there.")
+                }
+                try await display.perform(.type(text: words), for: state.front, takeover: takeover)
+                return Action(action: .done, message: "Finding “\(words)” in \(state.frontName)")
+            }
+            return Action(action: .done, message: "Pressed \(shortcut.combination ? shortcut.symbols : shortcut.name) in \(state.frontName)")
         }
+    }
+
+    /// The element with keyboard focus in the app, if any.
+    private static func focusedElement(pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        return (focused as! AXUIElement)
+    }
+
+    /// Waits up to a second for a text field other than the one focused before to take focus, as Find's search field does.
+    private static func focusesNewTextField(pid: pid_t, before: AXUIElement?) async throws -> Bool {
+        for _ in 0..<20 {
+            if let field = focusedElement(pid: pid), before.map({ !CFEqual($0, field) }) ?? true {
+                var role: CFTypeRef?
+                AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role)
+                if [kAXTextFieldRole, kAXComboBoxRole].contains(role as? String ?? "") { return true }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return false
     }
 
     /// Brings the app a request names to the front the way "open" does, with no review. An unclear or missing name gets
     /// the plain not-found line instead. Without `launching`, an app that is not running is reported rather than opened.
     private func bringForward(_ name: String, worker: Worker, display: Desktop, launching: Bool) async throws {
+        if standIn?(.bringForward(name)) != nil { return }
         let resolution = AppTarget.resolveResult("open " + name)
         guard let target = resolution.target else {
             throw resolution.failureIssue ?? UserIssue("Bring \(name) to the front, then try again.")
@@ -1429,11 +1549,22 @@ final class Session: ObservableObject {
             && focused != nil
     }
 
+    /// Opens the connection to the model's host when listening starts and at a request's first words,
+    /// so the request that follows can reuse it. It sends nothing of the request.
+    private func warmUpModel() {
+        Client.warmUps.warm(settings)
+    }
+
     private func client(for worker: Worker, config: Settings) async throws -> Client {
         let generation = worker.generation
         let launchKey = launchModel?.key(for: config)
         var client = try await launchKey == nil ? Client.load(config) : Client(config, key: launchKey)
         client.effort = launchModel?.effort(for: config)
+        // A slow answer shows what it waits for in the worker's progress line, counting the seconds.
+        let wait = ModelWaitLine(worker: worker, model: config.model, provider: config.provider) { [weak self] in
+            self?.listening ?? false
+        }
+        client.onWait = { waiting in wait.show(waiting) }
         client.onUsage = { [weak self, weak worker] metadata in
             guard let self, let worker, worker.isCurrent(generation: generation) else { throw CancellationError() }
             try await self.handleUsage(metadata, worker: worker)
@@ -1532,6 +1663,9 @@ final class Session: ObservableObject {
         let allowInput = effective.allowActions
         let expectsAction = allowInput && asksToAct
         var strict = false
+        // A step asked for again: after a reply with no usable action, a refused picture, a guard's hint, or a screen
+        // that changed before the step could run. Its mark as the last step is not trusted.
+        var retried = false
         // Said once, with the step's reply, when this model refuses pictures.
         var notice: String?
         func told(_ step: Action) -> Action {
@@ -1573,9 +1707,12 @@ final class Session: ObservableObject {
                 }
                 notice = Self.picturesRefusedControls
                 worker.progress = Self.picturesRefusedControls
+                retried = true
                 continue
             }
+            let askedAgain = retried || strict
             strict = false
+            retried = false
             // Without a picture a place on the screen would be a guess.
             if !seeing { _ = try capabilities.blindStep(proposed) }
             if proposed.action == .open {
@@ -1585,7 +1722,10 @@ final class Session: ObservableObject {
                 continue
             }
             try Task.checkCancellation()
-            guard revision == inputLane.revision else { continue }
+            guard revision == inputLane.revision else {
+                retried = true
+                continue
+            }
             let control = try NativeControl.target(for: proposed, in: controls, display: display.bounds)
             let snapshot = WorkspaceSnapshot(frontPID: state.front, frontApp: state.frontName,
                                              frontBundle: state.frontBundle, pixels: image.pixels)
@@ -1595,6 +1735,7 @@ final class Session: ObservableObject {
             case .allow(let action), .downgradeToGuidance(let action, _): step = action
             case .retry(_, let hint):
                 request += "\n" + hint
+                retried = true
                 continue
             case .blockUnrelatedEdit(let reason), .pause(let reason): throw UserIssue(reason)
             }
@@ -1611,12 +1752,15 @@ final class Session: ObservableObject {
                 guidance.message = "Guide only · \(step.label)"
                 return told(guidance)
             }
+            // The model's mark that this action ends the request counts only where Airglide can check that it took effect.
+            let finishing = seeing && LastStep.applies(to: proposed, request: worker.title,
+                                                       actionsBefore: history.filter(\.needsInput).count, retried: askedAgain)
             worker.progress = "Waiting for desktop"
-            try await inputLane.run(workerID: worker.id) {
+            let check: LastStep.Check? = try await inputLane.run(workerID: worker.id) { () async throws -> LastStep.Check? in
                 // Another worker changed the display after capture. Re-plan on a fresh image.
                 guard inputLane.revision == revision else {
                     worker.progress = "Reading updated screen"
-                    return
+                    return nil
                 }
                 guard state.matches(Workspace(display), step: step, display: display) else {
                     throw UserIssue("Couldn’t verify the target in \(state.frontName). Bring the intended window forward.")
@@ -1633,6 +1777,11 @@ final class Session: ObservableObject {
                     worker.clearCursor()
                     throw UserIssue("The target window changed. Try again.")
                 }
+                // A marked action is judged against the screen and the app's windows just before it.
+                let before = finishing ? (try? await display.thumbnail()) ?? [] : []
+                let ready = finishing ? Workspace(display) : state
+                let watch = ObservationPolicy.default.focused(around: step.x.flatMap { x in step.y.map { CGPoint(x: x, y: $0) } })
+                var verdict = LastStep.Check.unconfirmed
                 if let control {
                     try control.press(pid: state.front)
                 } else {
@@ -1644,13 +1793,40 @@ final class Session: ObservableObject {
                     if seeing, result.observation.outcome == .stalled, KeyShortcut.named(step.text ?? "")?.command != true {
                         throw UserIssue("Input attempted once. Check the window before retrying.")
                     }
+                    if finishing {
+                        verdict = LastStep.check(seen: image.pixels, before: before, after: result.observation.pixels,
+                                                 outcome: result.observation.outcome, policy: watch,
+                                                 workspace: (ready, Workspace(display)))
+                    }
                 }
                 if control != nil { inputLane.didChangeDesktop(by: worker.id) }
-                history.append(step)
+                var executed = step
+                executed.last = nil
+                history.append(executed)
                 if step.x != nil { worker.expireCursor(after: 0.8) }
                 worker.progress = "Checking result"
-                if control != nil { try await Task.sleep(for: pace.observationDelay(for: step)) }
+                if control != nil {
+                    let delay = pace.observationDelay(for: step)
+                    if finishing && !before.isEmpty {
+                        // A marked press is watched rather than waited out, for no longer than the same delay.
+                        let started = ContinuousClock.now
+                        var limit = watch
+                        limit.timeout = delay
+                        if let observation = try? await display.observeChange(from: before, pid: state.front, policy: limit) {
+                            verdict = LastStep.check(seen: image.pixels, before: before, after: observation.pixels,
+                                                     outcome: observation.outcome, policy: limit,
+                                                     workspace: (ready, Workspace(display)))
+                        }
+                        let left = delay - (ContinuousClock.now - started)
+                        if verdict != .confirmed && left > .zero { try await Task.sleep(for: left) }
+                    } else {
+                        try await Task.sleep(for: delay)
+                    }
+                }
+                return verdict
             }
+            if finishing && check == .confirmed { return told(LastStep.reply(to: proposed)) }
+            if check == nil { retried = true }
         }
         throw UserIssue("Paused after ten actions. Send a new request to continue.")
     }
@@ -1673,6 +1849,7 @@ final class Session: ObservableObject {
     func setOutput(_ settings: VoiceSettings) throws {
         narration.stop()
         try narration.setSettings(settings)
+        speech.setServerRecognition(settings.serverRecognition)
     }
 
     private func silenceReply() { narration.stop() }
@@ -1805,6 +1982,74 @@ final class Session: ObservableObject {
     }
 }
 
+/// The progress line while a model call is out, so a slow answer shows what Airglide waits for and how to end it.
+enum ModelWait {
+    /// A call that answers sooner shows no line, so a quick answer never flashes one.
+    static let shownAfter: Duration = .seconds(1)
+    /// From here on the line also says how to stop.
+    static let stopHintAfter: Duration = .seconds(8)
+
+    /// "Waiting for gpt-6-luna · 4s": the model by its ID, or the provider by its name when no model is set.
+    /// A long wait adds the Stop control, and saying stop while Airglide listens.
+    static func line(model: String, provider: Provider, elapsed: Duration, listening: Bool = false) -> String? {
+        guard elapsed >= shownAfter else { return nil }
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = "Waiting for \(id.isEmpty ? provider.rawValue : id) · \(elapsed.components.seconds)s"
+        guard elapsed >= stopHintAfter else { return line }
+        return line + (listening ? " · Press Stop or say “stop” to end it" : " · Press Stop to end it")
+    }
+}
+
+/// Shows a model call's wait in a worker's progress line, updated each second while the call is out.
+/// When the answer comes back the line before it returns, unless something else has replaced the wait line since,
+/// such as a usage pause. Nothing keeps running once the call is over.
+@MainActor
+final class ModelWaitLine {
+    private weak var worker: Worker?
+    private let model: String
+    private let provider: Provider
+    private let listening: @MainActor () -> Bool
+    private var ticker: Task<Void, Never>?
+    private var before = ""
+    private var shown: String?
+
+    init(worker: Worker, model: String, provider: Provider, listening: @escaping @MainActor () -> Bool = { false }) {
+        self.worker = worker
+        self.model = model
+        self.provider = provider
+        self.listening = listening
+    }
+
+    func show(_ waiting: Bool) {
+        ticker?.cancel()
+        ticker = nil
+        if let shown, let worker, worker.progress == shown { worker.progress = before }
+        shown = nil
+        guard waiting, let worker else { return }
+        before = worker.progress
+        let started = ContinuousClock.now
+        ticker = Task { [weak self] in
+            var second = 1
+            while !Task.isCancelled {
+                try? await Task.sleep(until: started + .seconds(second), clock: .continuous)
+                guard !Task.isCancelled, let self, self.tick(elapsed: ContinuousClock.now - started) else { return }
+                second += 1
+            }
+        }
+    }
+
+    /// Writes the line, or returns false once something else has taken the progress line.
+    private func tick(elapsed: Duration) -> Bool {
+        guard let worker, worker.progress == before || worker.progress == shown else { return false }
+        guard let line = ModelWait.line(model: model, provider: provider, elapsed: elapsed, listening: listening()) else {
+            return true
+        }
+        worker.progress = line
+        shown = line
+        return true
+    }
+}
+
 /// A step a request is about to take, as the session hands it to the desktop.
 enum PlannedStep {
     case tool(ConversationTool)
@@ -1815,4 +2060,12 @@ enum PlannedStep {
     case command(MacCommand)
     case movie(MovieEdit)
     case action(Action)
+    /// A shortcut request, before the front app it reaches is known. `asking` means the press is asked about first.
+    case shortcut(ShortcutRequest, asking: Bool)
+    /// The app a request names, brought to the front before it acts.
+    case bringForward(String)
+    /// Keys to press in Calculator, as "press 7, 8, 9" asks, before the front app is known.
+    case calculatorKeys(String)
+    /// A sum entered in Calculator, as "add 2 and 2" asks, before the front app is known.
+    case calculation(String)
 }

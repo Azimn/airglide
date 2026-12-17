@@ -230,7 +230,8 @@
       "setup": {},
       "expect": {
         "front_app": "Preview",
-        "output_file": "(?i)^bar chart .*\\.png$"
+        "output_file": "(?i)^bar chart .*\\.png$",
+        "calls": 0
       },
       "model_expect": {
         "action": "chart",
@@ -299,7 +300,8 @@
       "variants": [
         "email the chart to alex@example.com",
         "Email the chart to alex@example.com.",
-        "Please email the chart to alex@example.com"
+        "Please email the chart to alex@example.com",
+        "email the chart to alex at example dot com"
       ],
       "setup": {
         "after": "chart-selected-table"
@@ -330,13 +332,13 @@
         "after": "draft-chart-email"
       },
       "expect": {
-        "window": "email draft",
+        "front_app": "Finder",
         "calls": 0
       },
       "model_expect": null,
-      "human": "A window shows the unsent draft: to alex@example.com, the subject and the chart. Nothing is sent.",
+      "human": "The unsent draft to alex@example.com is selected in Finder, where Space shows it with its subject and chart. Nothing is sent.",
       "wrong": "The draft is sent, Mail opens a message ready to send, or another file opens.",
-      "note": "Mac email clip and launch reel (spoken)."
+      "note": "Mac email clip and launch reel (spoken). Opening the draft file itself shows it in Mail ready to send, so Airglide selects it in Finder instead of showing a window of its own."
     },
     {
       "id": "live-diagram",
@@ -860,7 +862,8 @@
         "front_app": "Calculator",
         "window_text": [
           "789"
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": [
         {
@@ -950,7 +953,8 @@
       "variants": [
         "switch to the next tab",
         "Switch to the next tab.",
-        "Can you switch to the next tab?"
+        "Can you switch to the next tab?",
+        "Next tab."
       ],
       "setup": {
         "state": "Chrome has two tabs open, the first selected.",
@@ -965,7 +969,8 @@
           "value": "ctrl+tab",
           "app": "Google Chrome"
         },
-        "front_app": "Google Chrome"
+        "front_app": "Google Chrome",
+        "calls": 0
       },
       "model_expect": [
         {
@@ -980,6 +985,47 @@
       "human": "The second Chrome tab becomes the selected tab.",
       "wrong": "A tab closes, a new tab opens, or another app comes to the front.",
       "note": "From the report \"it can't move my mouse, not interact with any open tabs, not do anything\"."
+    },
+    {
+      "id": "previous-tab",
+      "category": "tabs-windows",
+      "source": "everyday",
+      "say": "Go to the previous tab",
+      "variants": [
+        "go to the previous tab",
+        "Go to the previous tab.",
+        "Previous tab.",
+        "Can you go to the previous tab?"
+      ],
+      "setup": {
+        "state": "Chrome has two tabs open, the second selected.",
+        "front": "Google Chrome",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "input": {
+          "kind": "shortcut",
+          "value": "ctrl+shift+tab",
+          "app": "Google Chrome"
+        },
+        "front_app": "Google Chrome",
+        "calls": 0
+      },
+      "model_expect": [
+        {
+          "action": "shortcut",
+          "value": "ctrl+shift+tab"
+        },
+        {
+          "action": "shortcut",
+          "value": "cmd+alt+left"
+        }
+      ],
+      "human": "The first Chrome tab becomes the selected tab.",
+      "wrong": "A tab closes, a new tab opens, the page goes back, or another app comes to the front.",
+      "note": "The other direction of next-tab."
     },
     {
       "id": "move-mouse",
@@ -1058,6 +1104,65 @@
       },
       "human": "The front Safari tab closes; one tab is left.",
       "wrong": "The window closes, Safari quits, or another app's tab closes."
+    },
+    {
+      "id": "close-tab-no-tabs",
+      "category": "tabs-windows",
+      "source": "everyday",
+      "say": "Close this tab",
+      "variants": [
+        "close this tab",
+        "Close this tab.",
+        "Can you close this tab?"
+      ],
+      "setup": {
+        "state": "TextEdit has one document window open.",
+        "front": "TextEdit",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "ask": true,
+        "input": {
+          "kind": "shortcut",
+          "value": "cmd+w",
+          "app": "TextEdit"
+        },
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "Airglide asks whether to close the TextEdit window, because TextEdit has no tabs, and closes nothing until you say yes.",
+      "wrong": "The window closes without asking, or a tab or window of another app closes.",
+      "note": "The same words as close-tab in an app without tabs: there the shortcut may close the whole window, so asking first is right."
+    },
+    {
+      "id": "reload-outside-browser",
+      "category": "keys",
+      "source": "everyday",
+      "say": "Reload the page",
+      "variants": [
+        "reload the page",
+        "Reload the page.",
+        "Please reload the page"
+      ],
+      "setup": {
+        "state": "TextEdit has one document window open.",
+        "front": "TextEdit",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "status_contains": [
+          "web browser"
+        ],
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "Airglide says reloading works in a web browser and presses nothing.",
+      "wrong": "A key is pressed in TextEdit, or a browser opens and reloads something.",
+      "note": "The same words as reload-page with no browser in front: the right result is a plain refusal."
     },
     {
       "id": "close-window",
@@ -1315,7 +1420,8 @@
         "Click Save.",
         "Can you click Save?",
         "Click the Save button.",
-        "click on save"
+        "click on save",
+        "Click Save please."
       ],
       "setup": {
         "state": "TextEdit's Save dialog is open.",
@@ -1655,7 +1761,8 @@
             "value": "invoice",
             "app": "Safari"
           }
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": {
         "action": "shortcut",
@@ -1892,7 +1999,8 @@
       "expect": {
         "reply_contains": [
           "3024"
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": {
         "action": "done",
@@ -1901,6 +2009,58 @@
         ]
       },
       "human": "Airglide answers 3024.",
+      "wrong": "Another number, or a document."
+    },
+    {
+      "id": "spoken-sum",
+      "category": "answer",
+      "source": "everyday",
+      "say": "What's 12 plus 30?",
+      "variants": [
+        "what's 12 plus 30",
+        "What's twelve plus thirty?",
+        "Um, what is 12 plus 30?"
+      ],
+      "setup": {},
+      "expect": {
+        "reply_contains": [
+          "42"
+        ],
+        "calls": 0
+      },
+      "model_expect": {
+        "action": "done",
+        "contains": [
+          "42"
+        ]
+      },
+      "human": "Airglide answers 42.",
+      "wrong": "Another number, a document, or Calculator typing something else."
+    },
+    {
+      "id": "percent-of",
+      "category": "answer",
+      "source": "everyday",
+      "say": "What is 15 percent of 80?",
+      "variants": [
+        "what is 15 percent of 80",
+        "What is 15% of 80?",
+        "What is fifteen percent of eighty?"
+      ],
+      "setup": {},
+      "expect": {
+        "reply_contains": [
+          "12"
+        ],
+        "calls": 0
+      },
+      "model_expect": {
+        "action": "done",
+        "contains": [
+          "12"
+        ]
+      },
+      "human": "Airglide answers 12.",
       "wrong": "Another number, or a document."
     },
     {
@@ -1958,7 +2118,8 @@
         "front_app": "Calculator",
         "window_text": [
           "4"
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": [
         {
@@ -1970,7 +2131,7 @@
           "value": "2+2="
         }
       ],
-      "human": "Calculator comes to the front and shows 4 after 2 + 2 is entered.",
+      "human": "Calculator comes to the front, 2 + 2 is entered after you approve, Calculator shows 4 and Airglide says \"2 plus 2 is 4\".",
       "wrong": "A document is written, another app opens, or another sum is entered.",
       "note": "The longer form of the reported \"open calculator\" failure: a request that names an app and then more can reach the model planner, which wrote a TextEdit document."
     },

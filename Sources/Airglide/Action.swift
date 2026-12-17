@@ -48,6 +48,8 @@ struct Action: Codable, Equatable {
     var restyle: Bool?
     var dismiss: Bool?
     var control: Int?
+    /// The model's mark that this one action completes the request. See LastStep for when it counts.
+    var last: LastMark?
 
     static let keys = ["return", "tab", "escape", "left", "right", "up", "down", "delete"]
     var needsInput: Bool { [.click, .scroll, .type, .key].contains(action) }
@@ -102,5 +104,24 @@ struct Action: Codable, Equatable {
     func position(in size: CGSize) -> CGPoint {
         CGPoint(x: min(size.width - 1, (x ?? 0) * size.width),
                 y: min(size.height - 1, (y ?? 0) * size.height))
+    }
+}
+
+/// A model's mark that an action completes its request. Only a JSON true sets it: any other value reads as unset,
+/// so a mark written some other way never costs the action it is on.
+struct LastMark: Codable, Equatable {
+    let isSet: Bool
+
+    init(_ isSet: Bool) {
+        self.isSet = isSet
+    }
+
+    init(from decoder: Decoder) throws {
+        isSet = (try? decoder.singleValueContainer().decode(Bool.self)) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(isSet)
     }
 }

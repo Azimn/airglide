@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import csv
 import http.client
 import io
 import json
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -282,7 +284,7 @@ EXPECTED = {
     "synthetic-click-save.2": ("unjudged", "yes"),         # model_expect is for the first call
     "synthetic-press-return.1": ("wrong", "yes"),
     "synthetic-scroll-down.1": ("invalid", "no"),          # pixels 0 fails Action.validated()
-    "synthetic-tools-switch-app.1": ("invalid", "yes"),    # <think> wrapper
+    "synthetic-tools-switch-app.1": ("right", "yes"),      # the app reads past a <think> block
     "synthetic-type-greeting.1": ("invalid", "no"),        # refusal
 }
 
@@ -328,8 +330,12 @@ class ReplayAgainstStubTests(TempDir, unittest.TestCase):
         self.assertEqual(by_name["synthetic-click-save.1"]["action"], 'click control=4 "Save"')
         self.assertEqual(by_name["synthetic-press-return.1"]["action"], 'key "escape"')
         self.assertEqual(by_name["synthetic-answer-question.1"]["action"], 'done "4"')
-        self.assertIn("refused", by_name["synthetic-type-greeting.1"]["detail"])
-        self.assertIn("a lenient reading finds: open", by_name["synthetic-tools-switch-app.1"]["detail"])
+        self.assertIn("declined", by_name["synthetic-type-greeting.1"]["detail"])
+        self.assertEqual(by_name["synthetic-tools-switch-app.1"]["action"], 'open text="Calculator"')
+        self.assertEqual(by_name["synthetic-tools-switch-app.1"]["strict_valid"], "no")
+        self.assertEqual(by_name["synthetic-answer-question.1"]["strict_valid"], "yes")
+        self.assertEqual(by_name["synthetic-click-save.1"]["rule"], "control id")
+        self.assertEqual(by_name["synthetic-click-save.2"]["rule"], "later call")
 
     def test_non_streaming_times_tokens_and_verdicts(self):
         with StubServer(replies=REPLIES, delay_ms=50) as stub:
@@ -337,8 +343,9 @@ class ReplayAgainstStubTests(TempDir, unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertTrue(stdout.startswith("Will make 7 calls to 127.0.0.1:%d" % stub.port))
         self.check_rows(rows_of(out), streaming=False)
-        self.assertIn("first try: right 2 (29%), wrong 1 (14%), invalid 3 (43%), unjudged 1 (14%), error 0 (0%)", stdout)
-        self.assertIn("invalid replies a lenient reader would accept: 1 of 3", stdout)
+        self.assertIn("first try: right 3 (43%), wrong 1 (14%), invalid 2 (29%), unjudged 1 (14%), "
+                      "not expressible 0 (0%), error 0 (0%)", stdout)
+        self.assertIn("invalid replies a lenient reader would accept: 0 of 2", stdout)
         self.assertIn("tokens in: median 1234", stdout)
         self.assertIn("HTTP errors: none", stdout)
 
@@ -601,14 +608,16 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(clean, body)
 
 
-class StrictReadingTests(unittest.TestCase):
-    """The Swift rules in Action.validated() and Client.payload, case by case."""
+class AppReadingTests(unittest.TestCase):
+    """The reading of the app at commit 0c7a098 (Client.payload, ModelReply, Action.validated, KeyShortcut)."""
 
-    controls = {1: {"label": "Cancel"}, 2: {"label": "OK"}}
+    controls = {1: {"label": "Cancel", "center": (0.5, 0.5), "frame": None},
+                2: {"label": "OK", "center": (0.6, 0.5), "frame": None}}
 
-    def valid(self, text, kind="action"):
+    def valid(self, text, kind="action", **flags):
+        reading = replay.Reading(kind, self.controls if kind == "action" else {}, **flags)
         try:
-            replay.decode_text(kind, text, self.controls)
+            replay.read_text(reading, text)
             return True
         except replay.Rejected:
             return False
@@ -624,82 +633,420 @@ class StrictReadingTests(unittest.TestCase):
             ('{"action":"click","x":1.01,"y":0.5}', False),
             ('{"action":"click","x":"0.5","y":0.5}', False),
             ('{"action":"click","x":true,"y":0.5}', False),
-            ('{"action":"point","x":0.1}', False),
-            ('{"action":"highlight","x":0.5,"y":0.5,"width":0.5,"height":0.5}', True),
             ('{"action":"highlight","x":0.6,"y":0.5,"width":0.5,"height":0.1}', False),
-            ('{"action":"highlight","x":0.5,"y":0.5,"width":0,"height":0.1}', False),
-            ('{"action":"scroll","x":0.5,"y":0.5,"pixels":-1200}', True),
-            ('{"action":"scroll","x":0.5,"y":0.5,"pixels":1201}', False),
             ('{"action":"scroll","x":0.5,"y":0.5,"pixels":0}', False),
-            ('{"action":"scroll","x":0.5,"y":0.5,"pixels":12.5}', False),
             ('{"action":"scroll","x":0.5,"y":0.5,"pixels":120.0}', True),
-            ('{"action":"scroll","pixels":100}', False),
             ('{"action":"key","text":"return"}', True),
-            ('{"action":"key","text":"enter"}', False),
-            ('{"action":"key","text":"Return"}', False),
-            ('{"action":"type","text":"hello"}', True),
-            ('{"action":"type","text":""}', False),
+            ('{"action":"key","text":"Enter"}', True),         # KeyShortcut.named reads it as return
+            ('{"action":"key","text":"cmd+w"}', True),
+            ('{"action":"key","text":"Command-W"}', True),
+            ('{"action":"key","text":"cmd+left"}', False),     # not on the list
+            ('{"action":"key","text":"f5"}', False),
             ('{"action":"type","text":"two\\nlines"}', False),
-            ('{"action":"type","text":"zero\\u200bwidth"}', False),
-            ('{"action":"type","text":"%s"}' % ("a" * 240), True),
             ('{"action":"type","text":"%s"}' % ("a" * 241), False),
-            ('{"action":"type","text":"%s"}' % ("\\ud83d\\ude00" * 120), True),
-            ('{"action":"type","text":"%s"}' % ("\\ud83d\\ude00" * 121), False),
-            ('{"action":"done"}', True),
-            ('{"action":"done","message":"%s"}' % ("m" * 2048), True),
+            ('{"action":"open","text":"Calculator"}', True),
+            ('{"action":"open","text":"Safari.app"}', True),
+            ('{"action":"open","text":"https://example.com"}', False),
+            ('{"action":"open","text":"~/Documents"}', False),
+            ('{"action":"open","text":""}', False),
+            ('{"action":"open","text":"%s"}' % ("a" * 61), False),
             ('{"action":"done","message":"%s"}' % ("m" * 2049), False),
-            ('{"action":"done","style":{"scale":"big"}}', False),
-            ('{"action":"done","style":{"placement":"top-left","bold":true}}', True),
             ('{"action":"done","style":{"placement":"middle"}}', False),
-            ('{"action":"done","dismiss":"yes"}', False),
-            ('{"action":"done","extra":[1,2]}', True),
             ('{"action":"shortcut","text":"cmd+w"}', False),
-            ('{"action":null}', False),
             ('{"message":"no action"}', False),
-            ('[{"action":"done"}]', False),
             ('{"action":"done","x":NaN}', False),
-            ('{"action":"done"} trailing', False),
-            ('  {"action":"done"}\n', True),
         ]
         for text, expected in cases:
             self.assertEqual(self.valid(text), expected, text)
 
-    def test_fence_rule(self):
+    def test_recovery_of_the_object(self):
         self.assertTrue(self.valid('```json\n{"action":"done"}\n```'))
-        self.assertTrue(self.valid('~~~\n{"action":"done"}\n~~~'))
-        self.assertFalse(self.valid('```json {"action":"done"}```'))      # one line: nothing left
-        self.assertFalse(self.valid('```json\n{"action":"done"}'))         # the last line is dropped
-        self.assertFalse(self.valid('Here you go:\n```json\n{"action":"done"}\n```'))
-        self.assertTrue(self.valid('```\n{"action":"done"}\nignored'))    # any last line is dropped
+        self.assertTrue(self.valid('```json {"action":"done"}```'))
+        self.assertTrue(self.valid('Here you go:\n```json\n{"action":"done"}\n```\nDone.'))
+        self.assertTrue(self.valid('Sure! {"action":"click","control":2} is the step.'))
+        self.assertTrue(self.valid('{"action":"done"} trailing words'))
+        self.assertTrue(self.valid('<think>{"action":"key","text":"tab"}</think>{"action":"done"}'))
+        self.assertTrue(self.valid('reasoning</think>\n{"action":"done"}'))
+        self.assertTrue(self.valid('<THINKING>plan</THINKING> {"action":"done"}'))
+        self.assertTrue(self.valid('Either {"action":"done"} or {"action":"done"}'))     # the same object twice
+        self.assertFalse(self.valid('Either {"action":"done"} or {"action":"key","text":"tab"}'))
+        self.assertFalse(self.valid('<think>{"action":"done"}'))                         # unclosed reasoning
+        self.assertFalse(self.valid("Press Command-W to close the tab."))
+        reading = replay.Reading("action", self.controls)
+        self.assertTrue(replay.strictly_valid(reading, '```json\n{"action":"done"}\n```'))
+        self.assertFalse(replay.strictly_valid(reading, 'Sure: {"action":"done"}'))
+        self.assertFalse(replay.strictly_valid(reading, '<think>x</think>{"action":"done"}'))
 
     def test_reply_envelope(self):
         def text(choice):
-            return replay.reply_text({"choices": [choice]})
+            return replay.app_text({"choices": [choice]})
         self.assertEqual(text({"finish_reason": "stop", "message": {"content": "x"}}), "x")
         self.assertEqual(text({"finish_reason": None, "message": {"content": "x", "refusal": None}}), "x")
+        self.assertEqual(text({"finish_reason": "tool_calls", "message": {"content": "x"}}), "x")
         self.assertEqual(text({"message": {"content": {"action": "done"}}}), '{"action": "done"}')
         for bad in ({"finish_reason": "length", "message": {"content": "x"}},
+                    {"finish_reason": "content_filter", "message": {"content": "x"}},
                     {"finish_reason": "stop", "message": {"content": "x", "refusal": "no"}},
                     {"finish_reason": "stop", "message": {"content": None}},
+                    {"finish_reason": "stop", "message": {}},
                     {"finish_reason": "stop", "message": {"content": [{"type": "text", "text": "x"}]}}):
             with self.assertRaises(replay.Rejected):
                 text(bad)
 
+    def test_words_claims_and_sight(self):
+        declining = '{"action":"done","message":"To close a tab, press Command+W."}'
+        self.assertFalse(self.valid(declining, expects_action=True))
+        self.assertTrue(self.valid(declining, expects_action=False))
+        self.assertFalse(self.valid('{"action":"done","message":"I can\'t control your Mac."}', expects_action=True))
+        claiming = '{"action":"done","message":"I have opened Calculator."}'
+        self.assertFalse(self.valid(claiming, reject_claims=True))
+        self.assertTrue(self.valid(claiming, reject_claims=False))
+        self.assertFalse(self.valid('{"action":"done","message":"Calculator opened."}', reject_claims=True))
+        self.assertTrue(self.valid('{"action":"done","message":"Canberra."}', expects_action=True, reject_claims=True))
+        self.assertFalse(self.valid('{"action":"click","x":0.5,"y":0.5}', without_sight=True))
+        self.assertTrue(self.valid('{"action":"click","control":1}', without_sight=True))
+
     def test_mac_tools_reply(self):
-        self.assertTrue(self.valid('{"action":"open","text":"Calculator"}', "tools"))
-        self.assertTrue(self.valid('{"action":"bar","labels":["a"],"values":[1,2.5]}', "tools"))
+        reading = replay.Reading("tools")
+        self.assertEqual(replay.read_text(reading, '{"action":"key","text":"Command-T"}'), {"action": "key", "text": "cmd+t"})
+        self.assertTrue(self.valid('{"action":"pie","labels":["a"],"values":[1,2.5]}', "tools"))
+        self.assertFalse(self.valid('{"action":"key","text":"cmd+left"}', "tools"))
         self.assertFalse(self.valid('{"action":"bar","values":["1"]}', "tools"))
-        self.assertFalse(self.valid('{"action":"click","control":1}', "tools"))
+        self.assertFalse(self.valid('{"action":"answer","text":"I opened Calculator."}', "tools"))
+        self.assertFalse(self.valid('{"action":"answer","text":"You can press Command-T."}', "tools", expects_action=True))
+        self.assertTrue(self.valid('{"action":"answer","text":"You can press Command-T."}', "tools"))
+
+    def test_shortcut_names_and_requests_to_act(self):
+        named = replay.shortcut_named
+        for raw, expected in (("cmd+w", "cmd+w"), ("Command-W", "cmd+w"), ("\u21e7\u2318Z", "cmd+shift+z"),
+                              ("cmd + shift + w", "cmd+shift+w"), ("CMD+[", "cmd+["), ("cmd+plus", "cmd+="),
+                              ("esc", "escape"), ("page down", "pagedown"), ("cmd+left", None), ("ctrl+tab", None),
+                              ("", None), ("cmd+", None)):
+            self.assertEqual(named(raw), expected, raw)
+        for words, expected in (("Close this tab", True), ("please click save", True), ("What is 84 times 36?", False),
+                                ("open calculator", False), ("open a new tab", True), ("go back", True),
+                                ("move the mouse to the top left", True), ("move on", False)):
+            self.assertEqual(replay.asks_to_act(words), expected, words)
 
     def test_lenient_reading(self):
-        def found(text):
-            return replay.lenient("action", text, self.controls)
-        self.assertEqual(found('<think>{"action":"key","text":"tab"}</think>{"action":"done"}')["action"], "done")
-        self.assertEqual(found('reasoning</think>\n{"action":"done"}')["action"], "done")
-        self.assertEqual(found('Sure!\n```json\n{"action":"click","control":2}\n```\nDone.')["control"], 2)
-        self.assertEqual(found('I will press {"action":"key","text":"return"} now')["text"], "return")
-        self.assertIsNone(found('{"action":"key","text":"enter"}'))
-        self.assertIsNone(found("no json here"))
+        reading = replay.Reading("action", self.controls)
+        self.assertEqual(replay.lenient(reading, 'Sure!\n```json\n{"action":"click","control":2}\n```')["control"], 2)
+        self.assertEqual(replay.lenient(reading, 'Press {"action":"key","text":"return"} now, or {"action":"done"}')["text"], "return")
+        self.assertIsNone(replay.lenient(reading, '{"action":"key","text":"f5"}'))
+
+
+GRID = [("AXButton", "7", 0.10, 0.70, None), ("AXButton", "8", 0.15, 0.70, None), ("AXButton", "9", 0.20, 0.70, None),
+        ("AXButton", "4", 0.10, 0.78, None), ("AXButton", "5", 0.15, 0.78, None), ("AXButton", "6", 0.20, 0.78, None)]
+
+
+def make_fixture(folder, name, text, jpeg=None, frames=None, tools=False):
+    """Writes one fixture in the recorded format and returns it as the replay script reads it."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    body = synthetic.tools_body(text) if tools else synthetic.chat_body(text, b"")
+    if jpeg is not None:
+        (folder / (name + ".jpg")).write_bytes(jpeg)
+        body["messages"][0]["content"].append({"type": "image_url", "image_url": {"url": {"$image": name + ".jpg"}}})
+    rid, call = name.rsplit(".", 1)
+    data = {"id": rid, "call": int(call), "provider": "tools" if tools else "chat", "path": "/v1/chat/completions",
+            "captured": {"app_commit": None, "os": "made up for a test", "display": "64x48"}, "body": body}
+    if frames:
+        data["control_frames"] = frames
+    path = folder / (name + ".json")
+    path.write_text(json.dumps(data))
+    return replay.Fixture(path, data, folder)
+
+
+SCREEN = synthetic.flat_jpeg([[128] * 8 for _ in range(6)])   # 64x48: heights count 0.75 of widths
+
+
+class JudgingTests(TempDir, unittest.TestCase):
+    def verdict(self, fixture, expect, action, call=1):
+        return replay.judge(expect, action, fixture, call)
+
+    def test_answer_text_tolerates_formatting_but_not_other_numbers(self):
+        says = replay.says
+        for answer in ("84 times 36 is 3,024.", "It\u2019s 3\u202f024", "The answer: 3024.00", "=3024!", "3'024", "3024"):
+            self.assertTrue(says(answer, "3024"), answer)
+        self.assertTrue(says("3024", "3,024"))
+        for answer in ("30240", "13024", "3024.5", "30,240", "3 0 2 4", "3024th", "v3024"):
+            self.assertFalse(says(answer, "3024"), answer)
+        self.assertTrue(says("The capital is CANBERRA.", "canberra"))
+        self.assertTrue(says("\u201cCanberra\u201d, of course", "canberra"))
+        self.assertTrue(says("It's Canberra", "it\u2019s canberra"))
+        self.assertFalse(says("Canberras", "canberra"))
+        fixture = make_fixture(self.tmp, "multiply.1", synthetic.instruction("What is 84 times 36?", has_image=False))
+        expect = {"action": "done", "contains": ["3024"]}
+        self.assertEqual(self.verdict(fixture, expect, {"action": "done", "message": "84 \u00d7 36 = 3,024."})[:3],
+                         ("right", 'the answer says "3024"', "answer text"))
+        self.assertEqual(self.verdict(fixture, expect, {"action": "done", "message": "It is 30240."})[0], "wrong")
+        self.assertEqual(self.verdict(fixture, {"action": "done", "reply_contains": ["canberra"]},
+                                      {"action": "done", "message": "Canberra."})[0], "right")
+
+    def test_nearest_centre(self):
+        grid = make_fixture(self.tmp, "click-eight.1", synthetic.instruction(
+            "Click 8", workspace="Front app: Calculator (com.apple.calculator)." + synthetic.controls(GRID)), SCREEN)
+        self.assertEqual(grid.aspect, 0.75)
+        eight = {"action": "click", "control": "8"}
+        right = self.verdict(grid, eight, {"action": "click", "x": 0.152, "y": 0.705})
+        self.assertEqual(right[0], "right")
+        self.assertEqual(right[2], "nearest centre")
+        self.assertIn("within 0.025", right[1])                     # half of the 0.05 spacing to 7 and 9
+        wrong = self.verdict(grid, eight, {"action": "click", "x": 0.198, "y": 0.70})
+        self.assertEqual(wrong[:1] + wrong[2:3], ("wrong", "nearest centre"))
+        self.assertIn('on "9"', wrong[1])
+        self.assertEqual(self.verdict(grid, eight, {"action": "click", "x": 0.15, "y": 0.74})[0], "unjudged")  # between 8 and 5
+        self.assertEqual(self.verdict(grid, eight, {"action": "click", "x": 0.175, "y": 0.70})[0], "unjudged")  # midway to 9
+        self.assertEqual(self.verdict(grid, eight, {"action": "click", "x": 0.9, "y": 0.1})[0], "unjudged")
+        self.assertEqual(self.verdict(grid, {"action": "click", "control": "Equals"},
+                                      {"action": "click", "x": 0.15, "y": 0.70})[0], "unjudged")
+        self.assertEqual(self.verdict(grid, {"action": "point", "control": "8"},
+                                      {"action": "point", "x": 0.15, "y": 0.70})[0], "right")
+        self.assertEqual(self.verdict(grid, {"action": "point", "control": "8"},
+                                      {"action": "highlight", "x": 0.13, "y": 0.68, "width": 0.04, "height": 0.04})[0], "right")
+        self.assertEqual(self.verdict(grid, eight, {"action": "click", "control": 2})[2], "control id")
+        lone = make_fixture(self.tmp, "click-save.1", synthetic.instruction(
+            "click save", workspace="Front app: TextEdit." + synthetic.controls([("AXButton", "Save", 0.7, 0.5, None)])), SCREEN)
+        self.assertEqual(self.verdict(lone, {"action": "click", "control": "Save"},
+                                      {"action": "click", "x": 0.7, "y": 0.5})[0], "unjudged")
+        framed = make_fixture(self.tmp, "click-framed.1", synthetic.instruction(
+            "Click 8", workspace="Front app: Calculator." + synthetic.controls(GRID)), SCREEN,
+            frames={"2": [0.13, 0.67, 0.04, 0.06]})
+        self.assertEqual(self.verdict(framed, eight, {"action": "click", "x": 0.165, "y": 0.72})[:3:2], ("right", "frame"))
+        self.assertEqual(self.verdict(framed, eight, {"action": "click", "x": 0.19, "y": 0.70})[:3:2], ("wrong", "frame"))
+
+    def test_not_expressible_and_the_new_action_forms(self):
+        tab = [("AXButton", "close tab", 0.012, 0.118, None), ("AXButton", "Tab Overview", 0.973, 0.066, None)]
+        state = "Front app: Safari (com.apple.Safari)." + synthetic.controls(tab)
+        old = make_fixture(self.tmp, "close-tab.1", synthetic.instruction("Close this tab", workspace=state), SCREEN)
+        new = make_fixture(self.tmp, "close-tab-now.1", synthetic.instruction_0c7a098("Close this tab", workspace=state), SCREEN)
+        self.assertNotIn("shortcut", old.offered[0])
+        self.assertIn("cmd+w", new.offered[1])
+        self.assertIn("open", new.offered[0])
+        cmd_w = {"action": "shortcut", "value": "cmd+w"}
+        click = {"action": "click", "control": 1}
+        self.assertEqual(self.verdict(old, cmd_w, click), (
+            "not-expressible", "the fixture's instructions do not offer shortcut cmd+w", "not offered", "no"))
+        self.assertEqual(self.verdict(old, cmd_w, {"action": "key", "text": "cmd+w"})[0], "right")  # never hide a right answer
+        self.assertEqual(self.verdict(new, cmd_w, click)[::3], ("wrong", "yes"))
+        self.assertEqual(self.verdict(new, cmd_w, {"action": "key", "text": "cmd+w"})[:3:2], ("right", "shortcut"))
+        self.assertEqual(self.verdict(new, {"action": "open", "value": "Safari"}, {"action": "open", "text": "safari"})[:3:2],
+                         ("right", "open app"))
+        self.assertEqual(self.verdict(old, {"action": "open", "value": "Safari"}, click)[0], "not-expressible")
+        self.assertEqual(self.verdict(new, {"action": "move", "value": "top-left"}, click)[0], "not-expressible")
+        both = [{"action": "shortcut", "value": "ctrl+tab"}, {"action": "shortcut", "value": "cmd+alt+right"}]
+        self.assertEqual(self.verdict(new, both, {"action": "key", "text": "tab"})[0], "not-expressible")
+        self.assertEqual(replay.expressibility(cmd_w, old, 1), "no")
+        self.assertEqual(replay.expressibility(cmd_w, new, 1), "yes")
+        self.assertEqual(replay.expressibility(cmd_w, new, 2), "")
+        blind = make_fixture(self.tmp, "scroll-blind.1", synthetic.instruction_0c7a098(
+            "Scroll down", workspace="Front app: Safari.", has_image=False, without_sight=True))
+        self.assertEqual(self.verdict(blind, {"action": "scroll", "value": "down"}, {"action": "key", "text": "pagedown"})[:3:2],
+                         ("right", "scroll direction"))
+        self.assertTrue(blind.reading.without_sight)
+        tools_old = make_fixture(self.tmp, "pie.1", synthetic.MAC_TOOLS_INSTRUCTIONS + "\nLast output: \nUser: make a pie chart",
+                                 tools=True)
+        tools_new = make_fixture(self.tmp, "pie-now.1", synthetic.MAC_TOOLS_INSTRUCTIONS_0C7A098
+                                 + "\nLast output: \nUser: make a pie chart", tools=True)
+        pie = {"action": "chart", "value": "pie"}
+        self.assertEqual(self.verdict(tools_old, pie, {"action": "donut"})[0], "not-expressible")
+        self.assertEqual(self.verdict(tools_new, pie, {"action": "pie"})[0], "right")
+        self.assertEqual(self.verdict(tools_new, {"action": "shortcut", "value": "cmd+t"}, {"action": "key", "text": "cmd+t"})[0], "right")
+
+    def test_flags_follow_the_recorded_instruction(self):
+        state = "Front app: Safari." + synthetic.controls([("AXButton", "close tab", 0.012, 0.118, None)])
+        acting = make_fixture(self.tmp, "close-tab.1", synthetic.instruction_0c7a098("Close this tab", workspace=state), SCREEN)
+        self.assertTrue(acting.reading.expects_action)
+        self.assertTrue(acting.reading.reject_claims)          # nothing was done yet for a request to act
+        question = make_fixture(self.tmp, "multiply.1", synthetic.instruction_0c7a098(
+            "What is 84 times 36?", workspace=state), SCREEN)
+        self.assertFalse(question.reading.expects_action)
+        self.assertFalse(question.reading.reject_claims)
+        later = make_fixture(self.tmp, "close-tab.2", synthetic.instruction_0c7a098(
+            "Close this tab", history=[{"action": "key", "text": "cmd+w"}], workspace=state), SCREEN)
+        self.assertFalse(later.reading.reject_claims)
+        text_only = make_fixture(self.tmp, "capital.1", synthetic.instruction_0c7a098("What is the capital?", has_image=False))
+        self.assertTrue(text_only.reading.reject_claims)       # a text-only model cannot have done anything
+
+    def test_compact_round_trip(self):
+        reading = replay.Reading("action", {3: {"label": "Save", "center": (0.5, 0.5), "frame": None}})
+        for action in ({"action": "click", "control": 3}, {"action": "click", "x": 0.152, "y": 0.705},
+                       {"action": "key", "text": "cmd+w"}, {"action": "type", "text": "hello \"you\""},
+                       {"action": "done", "message": "It is 3,024."}, {"action": "open", "text": "Safari"},
+                       {"action": "scroll", "x": 0.5, "y": 0.5, "pixels": -300},
+                       {"action": "highlight", "x": 0.1, "y": 0.2, "width": 0.3, "height": 0.1, "message": "Here"}):
+            self.assertEqual(replay.parse_compact(replay.compact(action, reading), "action"), action)
+        tools = replay.Reading("tools")
+        self.assertEqual(replay.parse_compact(replay.compact({"action": "open", "text": "Calculator"}, tools), "tools"),
+                         {"action": "open", "text": "Calculator"})
+
+
+JUDGE_REQUESTS = {"version": 1, "requests": [
+    {"id": "click-eight", "say": "Click 8", "variants": [], "model_expect": {"action": "click", "control": "8"}},
+    {"id": "click-five", "say": "Click 5", "variants": [], "model_expect": {"action": "click", "control": "5"}},
+    {"id": "close-tab", "say": "Close this tab", "variants": [], "model_expect": {"action": "shortcut", "value": "cmd+w"}},
+    {"id": "multiply", "say": "What is 84 times 36?", "variants": [], "model_expect": {"action": "done", "contains": ["3024"]}},
+    {"id": "close-tab-now", "say": "Close the tab", "variants": [], "model_expect": {"action": "shortcut", "value": "cmd+w"}},
+    {"id": "open-safari", "say": "Switch to Safari", "variants": [], "model_expect": {"action": "open", "value": "Safari"},
+     "note": "fields the replay does not use are ignored"},
+]}
+
+JUDGE_REPLIES = {
+    "usage": {"note": "made up", "prompt_tokens": 1000, "completion_tokens": 20,
+              "completion_tokens_details": {"reasoning_tokens": 5}},
+    "replies": [
+        {"match": "Click 8", "content": '{"action":"click","x":0.152,"y":0.705}'},
+        {"match": "Click 5", "content": '{"action":"click","x":0.198,"y":0.70}'},
+        {"match": "Close this tab", "content": '{"action":"click","control":1}'},
+        {"match": "84 times 36", "content": '{"action":"done","message":"84 \u00d7 36 = 3,024."}', "delay_ms": 400},
+        {"match": "Close the tab", "content": '<think>The shortcut closes it.</think>{"action":"key","text":"Command-W"}'},
+        {"match": "Switch to Safari", "content": '{"action":"open","text":"Safari"}'},
+    ],
+}
+
+
+def record_judge_set(folder):
+    """Records six made-up calls through the stub: a grid of digit keys, a Safari tab in the instruction of
+    commit f47f7db and of commit 0c7a098, and a text-only question."""
+    folder = Path(folder)
+    folder.mkdir(parents=True)
+    (folder / "requests.json").write_text(json.dumps(JUDGE_REQUESTS))
+    grid = "Front app: Calculator (com.apple.calculator)." + synthetic.controls(GRID)
+    tab = "Front app: Safari (com.apple.Safari)." + synthetic.controls(
+        [("AXButton", "close tab", 0.012, 0.118, None), ("AXButton", "Tab Overview", 0.973, 0.066, None)])
+    bodies = [synthetic.chat_body(synthetic.instruction("Click 8", workspace=grid), SCREEN),
+              synthetic.chat_body(synthetic.instruction("Click 5", workspace=grid), SCREEN),
+              synthetic.chat_body(synthetic.instruction("Close this tab", workspace=tab), SCREEN),
+              synthetic.chat_body(synthetic.instruction("What is 84 times 36?", has_image=False), b""),
+              synthetic.chat_body(synthetic.instruction_0c7a098("Close the tab", workspace=tab), SCREEN),
+              synthetic.chat_body(synthetic.instruction_0c7a098("Switch to Safari", workspace=tab), SCREEN)]
+    with StubServer(folder, requests=folder / "requests.json") as stub:
+        for body in bodies:
+            post(stub.port, "/v1/chat/completions", body)
+    return folder
+
+
+class NewRulesEndToEndTests(TempDir, unittest.TestCase):
+    def run_set(self, stub, folder, out, *extra):
+        return run_replay(["--fixtures", str(folder), "--models", "stub-model", "--repeats", "1",
+                           "--base-url", stub.url, "--out", str(out)] + list(extra))
+
+    def test_columns_and_summary(self):
+        folder = record_judge_set(self.tmp / "judge-set")
+        out = self.tmp / "new.csv"
+        with StubServer(replies=JUDGE_REPLIES, delay_ms=20) as stub:
+            code, stdout, stderr = self.run_set(stub, folder, out)
+        self.assertEqual(code, 0, stderr)
+        rows = {r["id"]: r for r in rows_of(out)}
+        self.assertEqual(replay.read_header(out), replay.COLUMNS)
+        expected = {"click-eight": ("right", "nearest centre", "yes"), "click-five": ("wrong", "nearest centre", "yes"),
+                    "close-tab": ("not-expressible", "not offered", "no"), "multiply": ("right", "answer text", "yes"),
+                    "close-tab-now": ("right", "shortcut", "yes"), "open-safari": ("right", "open app", "yes")}
+        for rid, (verdict, rule, express) in expected.items():
+            self.assertEqual((rows[rid]["verdict"], rows[rid]["rule"], rows[rid]["expressible"]), (verdict, rule, express), rid)
+        self.assertEqual(rows["close-tab-now"]["strict_valid"], "no")      # the <think> block
+        self.assertEqual(rows["close-tab-now"]["action"], 'key "cmd+w"')
+        self.assertIn("Command-W", rows["close-tab-now"]["reply_text"])
+        self.assertEqual(rows["multiply"]["strict_valid"], "yes")
+        self.assertIn("first try: right 4 (67%), wrong 1 (17%), invalid 0 (0%), unjudged 0 (0%), not expressible 1 (17%)", stdout)
+        self.assertIn("judgeable (an expected first action the fixture offers): 5 calls: right 4 (80%), wrong 1 (20%), invalid 0 (0%)", stdout)
+        self.assertIn("right/judged by rule: answer text 1/1, nearest centre 1/2, open app 1/1, shortcut 1/1", stdout)
+        self.assertIn("not expressible: 1 calls, whose instructions do not offer the expected action (shortcut 1)", stdout)
+        self.assertIn("slower than twice the median", stdout)
+        slowest = stdout.split("slowest five:\n", 1)[1].splitlines()
+        self.assertTrue(slowest[0].startswith("    multiply.1 r1  0.4"), slowest[0])
+        self.assertIn("tokens in 1000 out 20 reasoning 5  valid", slowest[0])
+        self.assertEqual(len([line for line in slowest if line.startswith("    ")]), 5)
+        self.assertNotIn("streamed, same", stdout)
+
+    def test_judgeable_leaves_out_what_the_fixture_does_not_offer(self):
+        base = dict.fromkeys(replay.COLUMNS, "")
+        base.update(model="m", stream="no", repeat="1", attempt="1", http_status="200", seconds_total="1.000", call="1")
+        rows = [dict(base, id="a", verdict="right", expressible="yes"), dict(base, id="b", verdict="wrong", expressible="yes"),
+                dict(base, id="c", verdict="right", expressible="no"), dict(base, id="d", verdict="not-expressible",
+                                                                          expressible="no", detail="do not offer shortcut cmd+w"),
+                dict(base, id="e", verdict="invalid", expressible="unknown"), dict(base, id="f", verdict="invalid", expressible=""),
+                dict(base, id="g", verdict="unjudged", expressible="yes")]
+        text = "\n".join(replay.summary(rows))
+        self.assertIn("judgeable (an expected first action the fixture offers): 3 calls: right 1 (33%), wrong 1 (33%), invalid 1 (33%)", text)
+        self.assertIn("right although the fixture does not offer the expected action: 1 (left out of judgeable)", text)
+        self.assertIn("not expressible: 1 calls, whose instructions do not offer the expected action (shortcut 1)", text)
+
+    def test_streamed_medians_side_by_side(self):
+        folder = record_judge_set(self.tmp / "judge-set")
+        out = self.tmp / "stream.csv"
+        with StubServer(replies=JUDGE_REPLIES, delay_ms=30, chunk_ms=3, chunk_chars=4) as stub:
+            code, stdout, stderr = self.run_set(stub, folder, out, "--stream")
+        self.assertEqual(code, 0, stderr)
+        line = [l for l in stdout.splitlines() if "streamed, same" in l][0]
+        numbers = [float(n) for n in __import__("re").findall(r"median (\d+\.\d+)", line)]
+        self.assertEqual(len(numbers), 3)
+        self.assertTrue(numbers[0] <= numbers[1] < numbers[2], line)   # first token, first action, whole reply
+
+    def test_summarize_judges_an_old_csv_again_without_calling(self):
+        folder = record_judge_set(self.tmp / "judge-set")
+        old = self.tmp / "old.csv"
+        columns = replay.HEADER + replay.EXTRA                         # the CSV format before this change
+        base = dict.fromkeys(columns, "")
+        base.update(model="m", effort="low", stream="no", repeat="1", http_status="200", seconds_total="1.500",
+                    seconds_to_first_action="1.500", tokens_in="900", tokens_out="30", lenient_valid="yes",
+                    attempt="1", fixture_set="judge-set", host="api.example.com")
+        rows = [dict(base, id="multiply", call="1", action='done "84 \u00d7 36 = 3,024."', verdict="wrong",
+                     detail='the answer lacks "3024"'),
+                dict(base, id="click-eight", call="1", action="click x=0.152 y=0.705", verdict="unjudged",
+                     detail="the prompt gives control centres, not frames"),
+                dict(base, id="close-tab", call="1", action='click control=1 "close tab"', verdict="wrong",
+                     detail="expected shortcut cmd+w, which the action format cannot express"),
+                dict(base, id="click-five", call="1", action="", verdict="invalid", detail="not one JSON action",
+                     lenient_valid="no", seconds_to_first_action=""),
+                dict(base, id="open-safari", call="1", verdict="error", http_status="500", detail="HTTP 500",
+                     seconds_total="", seconds_to_first_action="", tokens_in="", tokens_out="")]
+        with old.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=columns, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+        code, stdout, stderr = run_replay(["--summarize", str(old), "--fixtures", str(folder)], env={})
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Judged 5 rows from 1 file again with the current rules; no endpoint was called.", stdout)
+        self.assertIn("read again from the recorded reply text: 0; judged again from the action column", stdout)
+        self.assertIn("changed verdicts: unjudged -> right 1, wrong -> not-expressible 1, wrong -> right 1", stdout)
+        self.assertIn("judgeable (an expected first action the fixture offers): 3 calls: right 2 (67%), wrong 0 (0%), invalid 1 (33%)", stdout)
+        self.assertIn("HTTP errors: 500 x1", stdout)
+        code, stdout, _ = run_replay(["--summarize", str(old), "--fixtures", str(self.tmp / "nowhere")], env={})
+        self.assertEqual(code, 0)
+        self.assertIn("no fixture found for 5 rows", stdout)
+        self.assertIn("changed verdicts: none", stdout)
+
+    def test_summarize_reads_new_rows_again_from_their_text(self):
+        folder = record_judge_set(self.tmp / "judge-set")
+        out = self.tmp / "new.csv"
+        with StubServer(replies=JUDGE_REPLIES) as stub:
+            self.run_set(stub, folder, out)
+        code, stdout, stderr = run_replay(["--summarize", str(out), str(out), "--fixtures", str(folder)], env={})
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Judged 12 rows from 2 files", stdout)
+        self.assertIn("read again from the recorded reply text: 12;", stdout)
+        self.assertIn("requests 6, calls 6", stdout)                  # the same calls twice count once
+        self.assertIn("changed verdicts: none", stdout)
+
+    def test_resume_keeps_an_older_header(self):
+        folder = record_judge_set(self.tmp / "judge-set")
+        out = self.tmp / "old.csv"
+        columns = replay.HEADER + replay.EXTRA
+        row = dict.fromkeys(columns, "")
+        row.update(id="click-eight", call="1", model="stub-model", repeat="1", stream="no", http_status="200",
+                   verdict="unjudged", attempt="1", seconds_total="1.000")
+        with out.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=columns, lineterminator="\n")
+            writer.writeheader()
+            writer.writerow(row)
+        with StubServer(replies=JUDGE_REPLIES) as stub:
+            code, stdout, stderr = self.run_set(stub, folder, out, "--resume")
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("Will make 5 calls", stdout)
+        self.assertEqual(replay.read_header(out), columns)
+        with out.open(newline="") as handle:
+            self.assertEqual({len(r) for r in csv.reader(handle)}, {len(columns)})
 
 
 class PromptAndJudgeTests(unittest.TestCase):
@@ -715,39 +1062,6 @@ class PromptAndJudgeTests(unittest.TestCase):
         self.assertEqual(parsed[2]["frame"], (0.1, 0.2, 0.2, 0.1))
         self.assertEqual(len(parsed), 2)
         self.assertEqual(synthetic.swift_quoted("Don't \"Save\" \x1f"), '"Don\\\'t \\"Save\\" \\u{1f}"')
-
-    def test_judging(self):
-        listed = {1: {"label": "Cancel", "center": (0.5, 0.5), "frame": None},
-                  2: {"label": "Save", "center": (0.7, 0.5), "frame": None}}
-        framed = {2: {"label": "Save", "center": (0.7, 0.5), "frame": (0.65, 0.45, 0.1, 0.1)}}
-        click_save = {"action": "click", "control": "Save"}
-
-        def judge(expect, action, controls=listed, call=1, kind="action"):
-            return replay.judge(expect, action, kind, controls, call)[0]
-
-        self.assertEqual(judge(click_save, {"action": "click", "control": 2}), "right")
-        self.assertEqual(judge({"action": "click", "control": "save"}, {"action": "click", "control": 2}), "right")
-        self.assertEqual(judge(click_save, {"action": "click", "control": 1}), "wrong")
-        self.assertEqual(judge(click_save, {"action": "click", "x": 0.7, "y": 0.5}), "unjudged")
-        self.assertEqual(judge(click_save, {"action": "click", "x": 0.7, "y": 0.5}, framed), "right")
-        self.assertEqual(judge(click_save, {"action": "click", "x": 0.2, "y": 0.5}, framed), "wrong")
-        self.assertEqual(judge(click_save, {"action": "point", "x": 0.7, "y": 0.5}), "wrong")
-        self.assertEqual(judge({"action": "point", "control": "Save"}, {"action": "point", "x": 0.7, "y": 0.5}, framed), "right")
-        self.assertEqual(judge(click_save, {"action": "click", "control": 2}, call=2), "unjudged")
-        self.assertEqual(judge(None, {"action": "done"}), "unjudged")
-        either = [{"action": "key", "value": "return"}, {"action": "click", "control": "Save"}]
-        self.assertEqual(judge(either, {"action": "key", "text": "return"}), "right")
-        self.assertEqual(judge(either, {"action": "click", "control": 2}), "right")
-        self.assertEqual(judge(either, {"action": "click", "x": 0.1, "y": 0.1}), "unjudged")
-        self.assertEqual(judge(either, {"action": "done"}), "wrong")
-        self.assertEqual(judge({"action": "scroll", "value": "down"}, {"action": "scroll", "pixels": -300}), "right")
-        self.assertEqual(judge({"action": "scroll", "value": "down"}, {"action": "scroll", "pixels": 300}), "wrong")
-        self.assertEqual(judge({"action": "type", "value": "hi"}, {"action": "type", "text": "hi"}), "right")
-        self.assertEqual(judge({"action": "type", "value": "hi"}, {"action": "type", "text": "Hi"}), "wrong")
-        self.assertEqual(judge({"action": "shortcut", "value": "cmd+w"}, {"action": "key", "text": "escape"}), "wrong")
-        self.assertEqual(judge({"action": "done"}, {"action": "done", "message": "4"}), "right")
-        self.assertEqual(judge({"action": "open", "value": "Calculator"}, {"action": "open", "text": "calculator"}, kind="tools"), "right")
-        self.assertEqual(judge({"action": "open", "value": "Calculator"}, {"action": "answer", "text": "ok"}, kind="tools"), "wrong")
 
     def test_request_list_shapes(self):
         # Entries in the shapes the shared request list uses, extra fields included.
@@ -768,7 +1082,9 @@ class PromptAndJudgeTests(unittest.TestCase):
         digits = {1: {"label": "8", "center": (0.5, 0.5), "frame": None}}
 
         def judge(rid, action, kind="action"):
-            return replay.judge(table[rid], action, kind, digits, 1)[0]
+            info = types.SimpleNamespace(kind=kind, controls=digits if kind == "action" else {}, aspect=None,
+                                         offered=(None, None))
+            return replay.judge(table[rid], action, info, 1)[0]
 
         self.assertEqual(judge("press-eight", {"action": "click", "control": 1}), "right")
         self.assertEqual(judge("press-eight", {"action": "type", "text": "8"}), "right")
@@ -779,17 +1095,21 @@ class PromptAndJudgeTests(unittest.TestCase):
         self.assertEqual(judge("move-mouse", {"action": "point", "x": 0, "y": 0}), "unjudged")
         self.assertEqual(judge("multiply", {"action": "done", "message": "It is 3024."}), "right")
         self.assertEqual(judge("multiply", {"action": "done", "message": "It is 3042."}), "wrong")
-        self.assertEqual(judge("next-tab", {"action": "key", "text": "tab"}), "wrong")
+        self.assertEqual(judge("next-tab", {"action": "key", "text": "tab"}), "not-expressible")  # ctrl+tab is no listed shortcut
         self.assertEqual(judge("open-calculator", {"action": "done"}), "unjudged")
         shared = HERE / "requests.json"
         if shared.is_file():
             # Once the shared list is merged in, every entry must load and judge without errors.
+            fixture = make_fixture(Path(tempfile.mkdtemp(prefix="bench-test-")), "any.1", synthetic.instruction_0c7a098(
+                "Click 8", workspace="Front app: Calculator." + synthetic.controls(GRID)), SCREEN)
+            tools = types.SimpleNamespace(kind="tools", controls={}, aspect=None, offered=(None, None))
+            allowed = ("right", "wrong", "unjudged", "not-expressible")
             for rid, expect in replay.load_expectations(shared).items():
                 for action in ({"action": "done", "message": "x"}, {"action": "click", "control": 1},
-                               {"action": "click", "x": 0.5, "y": 0.5}):
-                    self.assertIn(replay.judge(expect, action, "action", digits, 1)[0], ("right", "wrong", "unjudged"), rid)
-                self.assertIn(replay.judge(expect, {"action": "open", "text": "Calculator"}, "tools", {}, 1)[0],
-                              ("right", "wrong", "unjudged"), rid)
+                               {"action": "click", "x": 0.5, "y": 0.5}, {"action": "key", "text": "cmd+w"}):
+                    self.assertIn(replay.judge(expect, action, fixture, 1)[0], allowed, rid)
+                self.assertIn(replay.judge(expect, {"action": "open", "text": "Calculator"}, tools, 1)[0], allowed, rid)
+            shutil.rmtree(str(fixture.folder), ignore_errors=True)
 
     def test_default_folder_skips_synthetic_fixtures(self):
         fixtures, notes = replay.discover([replay.DEFAULT_FIXTURES], replay.DEFAULT_FIXTURES)

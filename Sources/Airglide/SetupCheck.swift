@@ -7,10 +7,38 @@ struct SetupFacts: Equatable {
     var settings: Settings
     /// Whether a key is saved for the chosen model. The key itself is never read for this.
     var keyStored: Bool
-    /// Spoken commands go through Apple speech recognition unless a bundled Whisper model is chosen.
+    /// Spoken commands go through Apple speech recognition unless Airglide runs with --whisper,
+    /// which uses a separately installed whisper-cli instead.
     var appleSpeech = true
     /// The test request the person started, for these settings.
     var probe: ProbeResult?
+    /// What Apple's on-device recognizer says about Dictation, which none of the permissions show.
+    var dictation: DictationStatus = .unknown
+    /// Whether the Voice setting lets Apple's servers recognize speech while Dictation is off.
+    var serverRecognition = false
+}
+
+/// What the setup check knows about Dictation. Apple's on-device recognizer needs it on, and its
+/// availability flags still say it is ready when it is off.
+enum DictationStatus: Equatable {
+    /// Not checked, or the check could not tell.
+    case unknown
+    /// The on-device recognizer worked.
+    case on
+    /// The on-device recognizer said just now that Dictation is off.
+    case off
+    /// It said so the last time the mic was used, and the check now could not tell.
+    case offLastTime
+
+    /// The line in the plain text report.
+    var label: String {
+        switch self {
+        case .unknown: return "unknown"
+        case .on: return "on"
+        case .off: return "off"
+        case .offLastTime: return "off the last time the mic was used"
+        }
+    }
 }
 
 /// The one thing that fixes a finding.
@@ -21,6 +49,8 @@ enum SetupFix: Equatable {
     case openSettings(PermissionKind)
     case manageModels
     case testAgain
+    /// Keyboard in System Settings, where Dictation is turned on.
+    case dictationSettings
 
     /// The button that applies the fix in the setup view.
     var button: String {
@@ -29,6 +59,7 @@ enum SetupFix: Equatable {
         case .openSettings: return "Open Settings"
         case .manageModels: return "Manage Models…"
         case .testAgain: return "Test Again"
+        case .dictationSettings: return "Open Settings"
         }
     }
 
@@ -39,6 +70,7 @@ enum SetupFix: Equatable {
         case .openSettings(let kind): return "System Settings → Privacy & Security → \(kind.title)"
         case .manageModels: return "Airglide → Settings… (Manage Models)"
         case .testAgain: return "Airglide → Check Setup… → Test Again"
+        case .dictationSettings: return "System Settings → Keyboard → Dictation"
         }
     }
 }
@@ -47,7 +79,7 @@ struct SetupFinding: Equatable, Identifiable {
     enum Kind: String {
         case noModel, modelID, endpoint, key
         case localServer, unreachable, serverError, keyRefused, modelNotFound, rateLimited, unreadableReply, textOnly
-        case accessibility, screenRecording, screenContext, actions, microphone, speechRecognition
+        case accessibility, screenRecording, screenContext, actions, microphone, speechRecognition, dictation
     }
 
     let kind: Kind
@@ -95,6 +127,7 @@ enum SetupCheck {
         if facts.appleSpeech && !permissions.speechRecognition.isGranted {
             found.append(permission(.speechRecognition, permissions))
         }
+        if facts.appleSpeech, let dictation = dictationFinding(facts) { found.append(dictation) }
         return found
     }
 
@@ -149,6 +182,21 @@ enum SetupCheck {
             return SetupFinding(kind: .speechRecognition, title: "Speech Recognition is off",
                                 effect: "Airglide can’t understand what you say. Typing still works.", fix: fix)
         }
+    }
+
+    /// Dictation found off by the recognizer now, or remembered from the mic's last try when the check can't tell.
+    private static func dictationFinding(_ facts: SetupFacts) -> SetupFinding? {
+        let title: String
+        switch facts.dictation {
+        case .off: title = "Dictation is off"
+        case .offLastTime: title = "Dictation was off the last time you used the mic"
+        case .on, .unknown: return nil
+        }
+        // With the Voice setting on, the mic still works, but through Apple's servers.
+        let effect = facts.serverRecognition
+            ? "While it’s off, what you say is sent to Apple to be recognized. To keep your speech on this Mac, turn it on in System Settings, under Keyboard."
+            : "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard. Or let Apple’s servers recognize your speech, in Airglide’s Voice settings."
+        return SetupFinding(kind: .dictation, title: title, effect: effect, fix: .dictationSettings)
     }
 
     private static func modelFinding(_ facts: SetupFacts, includingTest: Bool) -> SetupFinding? {
@@ -244,6 +292,9 @@ extension SetupCheck {
         let permissions = facts.permissions
         for kind in [PermissionKind.accessibility, .screenRecording, .microphone, .speechRecognition] {
             lines.append("\(kind.title): \(permissions.grant(for: kind).label)")
+        }
+        if facts.appleSpeech && facts.dictation != .unknown {
+            lines.append("Dictation: " + facts.dictation.label)
         }
         let settings = facts.settings
         if settings.provider == .demo {

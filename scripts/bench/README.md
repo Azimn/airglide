@@ -32,7 +32,8 @@ and by a person scoring it by voice on a Mac, so every change can be judged by t
   - `reply_contains`: lowercase words or phrases that must all be in the reply.
   - `reply`: "any" when any answer is right.
   - `reply_style`: red, bigger or dismissed, for requests that change the reply on screen.
-  - `ask`: true when the right result is one short question instead of an action.
+  - `ask`: true when the right result is one short question instead of an action, or a question before the
+    action it names, such as whether to close a window when the app has no tabs.
   - `status_contains`: phrases that must be in the status line.
   - `calls`: how many model calls the request should take (0 means decided on the Mac).
   - `not_running`: apps that must not be running afterwards.
@@ -74,7 +75,9 @@ list of apps and prints a table between the lines `BENCHMARK-BEGIN` and `BENCHMA
 each step is reported just before it would reach the desktop and is answered in its place. Model replies come
 from a stand-in endpoint on 127.0.0.1 that answers with fixtures, not real model output: "ideal" is the best reply
 the app's own instructions allow, and "messy" is the same reply wrapped the way models often wrap it (a code
-fence, a `<think>` block, a sentence before it, or plain prose). The score never fails the test run.
+fence, a `<think>` block, a sentence before it, plain prose that turns right when the app asks again more strictly,
+or prose both times). A shortcut is read with the front app the request sets up, using the app's own rules for
+which shortcut that app gets and when to ask or refuse first. The score never fails the test run.
 Two outcomes exist only there: RIGHT DECISION (r) when the app decided the right step but the result also needs a
 window these tests cannot see, and UNKNOWN STEP (?) when the app decided a kind of step the benchmark does not know
 yet; such a step is listed by its description until the benchmark learns to score it.
@@ -148,25 +151,81 @@ app), `--max-requests` (default 100; a run that needs more is refused before any
 
 The CSV has the shared header
 `id,call,model,effort,repeat,http_status,seconds_total,seconds_to_first_action,tokens_in,tokens_out,action,verdict,detail`
-followed by `tokens_reasoning,tokens_cached,lenient_valid,stream,attempt,seconds_connect,seconds_to_first_token,finish_reason,fixture_set,host`.
+followed by `tokens_reasoning,tokens_cached,lenient_valid,stream,attempt,seconds_connect,seconds_to_first_token,finish_reason,fixture_set,host`
+and, since the judging rules below, `strict_valid,rule,expressible,reply_text`. A CSV written before those
+columns existed still reads, resumes with its own header, and can be judged again with `--summarize`.
 
 - `seconds_total`: request sent to whole body received. `seconds_to_first_action`: with `--stream`, until
   the streamed text first holds one complete action that passes the app's checks; without it, the same
   as `seconds_total`. It is blank when the app would reject the reply.
-- `verdict`: `invalid` when the app as it is today would reject the reply (finish reason other than
-  `stop`, a refusal, not exactly one JSON action after stripping one leading code fence, an action that
-  fails `Action.validated()`, or a control id that is not in the recorded list); otherwise `right` or
-  `wrong` against `model_expect` for the first call of a request, or `unjudged` (no `model_expect`, a
-  later call, a click by coordinates when the prompt gives control centres but no frames, or an
-  expectation such as a mouse move that a planning reply cannot express). A shortcut expectation is
-  always `wrong`, because a planning reply has no shortcut action. `error`: no reply to judge (HTTP
-  error or no answer); `http_status` and `detail` say which.
-- `lenient_valid`: whether a forgiving reader (text around the JSON, a fence anywhere, `<think>` blocks)
-  would have found a valid action, so the cost of strict reading shows.
-- The summary per model counts each call once, gives median and worst times, median tokens, and HTTP
-  errors by status. Later repeats of the same body can be served from the provider's prompt cache
-  (see `tokens_cached`), which the app's changing screenshots would not get, so the summary also gives
-  the median for repeat 1 alone.
+- Replies are read as the app reads them today (`Client.payload`, `ModelReply.object`, `Action.validated`,
+  `KeyShortcut.named`): reasoning blocks are dropped, and the one JSON object is recovered from the
+  whole text, a code fence, or a sentence around exactly one action object. `strict_valid` says whether
+  the older reading (one leading fence stripped, then exactly one JSON object) would also have accepted
+  it; `lenient_valid` whether a forgiving reader finds an action at all; `reply_text` keeps the reply.
+- `verdict`:
+  - `invalid`: the app would reject the reply. That covers a cut-off or filtered reply, a refusal, no
+    recoverable action, an action that fails `Action.validated()`, and a control id missing from the
+    recorded list. It also covers a done answer that refuses or explains instead of acting when the
+    request asks to act, a done answer that claims something was done when nothing could have been, and
+    a place on the screen chosen without a picture.
+  - `right` or `wrong`: judged against `model_expect` for the first call of a request.
+  - `not-expressible`: the reply is valid, but the fixture's own instruction does not offer the expected
+    action (for example a shortcut, in a set recorded before the app offered shortcuts), so no reply
+    could have been right. A reply that does the expected thing anyway is still `right`.
+  - `unjudged`: no `model_expect`, a later call, or geometry that cannot decide.
+  - `error`: no reply to judge (HTTP error or no answer); `http_status` and `detail` say which.
+- `expressible`: `yes` or `no` for the first call of a request with `model_expect`, `unknown` when the
+  instruction does not settle it. The offered forms are read from the instruction text: the screen
+  planner with actions offers point, highlight, click, scroll, type and key, plus shortcuts when it lists
+  them (`from: cmd+w (close tab or window), ...`) and open when it shows `{"action":"open"...}`. Guide
+  only offers point and highlight. The planner without sight offers controls by id, type, key and its
+  shortcut list. Text only offers done. Mac tools offers the actions in its examples.
+- `rule` says how a verdict was reached, so hard verdicts and geometric ones can be told apart:
+  `control id`, `nearest centre` (geometric), `frame`, `answer text`, `key`, `shortcut`, `typed text`,
+  `scroll direction`, `open app`, `action kind`, `not offered`, `reading`, `later call`, `no expectation`,
+  `unsupported`, `http`.
+- Answer text (`contains` or `reply_contains`): case, curly quotes, thousands separators (3,024, 3 024,
+  3'024) and surrounding words or a trailing period do not matter. A number must appear as a number of
+  the same value, so 30240, 13024 or 3024.5 never match 3024. Words must appear as whole words.
+- Clicks and points by coordinates (`nearest centre`). The app's control list gives each control's centre
+  and no size. Distances are measured in fractions of the screen width, with heights scaled by the
+  screenshot's height over its width. A control's tolerance is half the distance from its centre to the
+  nearest other listed centre, and never more than half the median of those nearest-neighbour distances
+  over the whole list. On the recorded Calculator that is 0.022 of the width, half its 0.045 key spacing.
+  Right: strictly within the expected control's tolerance and nearer to it than to any other listed
+  centre. Wrong: strictly within another listed control's tolerance and nearer to that one. Anything
+  else, an expected control that is not listed, or a list of one control is `unjudged`. A highlight is
+  judged by its centre. A shortcut press of page down or page up counts as scrolling down or up.
+- Exact frames: if a fixture carries the optional field `"control_frames": {"<id>": [x, y, w, h]}` (screen
+  fractions, ids as in the control list), coordinates are judged against frames instead (`frame`). No
+  capture records them yet. The smallest way to get them without changing what the app sends: in the
+  app's benchmark mode, write each control list's frames, in list order, to a JSON-lines file next to the
+  run, keyed by the SHA-256 of the exact control-list text that goes into the prompt. A step after the run
+  then adds `control_frames` to each fixture whose prompt holds the list with that hash. Existing fixtures
+  stay valid without it.
+- The summary per model counts each call once. It gives outcomes at the first try, a judgeable line
+  (right, wrong and invalid over calls whose expected action the fixture offers, leaving out unjudged
+  and not-expressible ones), right out of judged per rule, and not-expressible calls by expected action.
+  For times it gives median and worst, the share slower than twice the median, the five slowest calls
+  with their tokens, and with `--stream` the medians of first token, first action and whole reply over
+  the same calls. Then median tokens and HTTP errors by status. Later repeats of the same body can be
+  served from the provider's prompt cache (see `tokens_cached`), which the app's changing screenshots
+  would not get, so the summary also gives the median for repeat 1 alone.
+
+Judge results again without calling anything (no key needed):
+
+```sh
+python3 scripts/bench/replay_openai.py --summarize results-a.csv results-b.csv \
+  --fixtures scripts/bench/fixtures/runner-macos15 --requests scripts/bench/requests.json
+```
+
+Rows written with `reply_text` are read and judged again in full. Older rows keep their recorded
+validity (an `invalid` row stays invalid), and their `action` column is judged again: the answer-text,
+nearest-centre and not-expressible rules all apply. Answer texts there were cut at 60 characters and
+coordinates rounded to three decimals, so a click within 0.0005 of a tolerance edge can land on either
+side. A reply the older reading rejected cannot be read again, because its text was not kept. Rows
+whose fixture is not found keep their verdict.
 
 ### Synthetic set
 

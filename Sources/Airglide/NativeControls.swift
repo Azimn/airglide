@@ -5,9 +5,14 @@ struct NamedClick {
     let label: String
     let app: String?
 
-    init?(_ prompt: String) {
-        let pattern = #"(?i)^(?:(?:please|can you|could you) )?click (?:on )?(?:the )?(.+?)(?: button)?(?: in (.+?))?[.!?]*$"#
-        guard let match = prompt.wholeMatch(of: try! Regex(pattern)),
+    /// Built once: every request is checked against it several times.
+    private static let pattern = try! Regex(
+        #"(?i)^(?:(?:please|can you|could you) )?click (?:on )?(?:the )?(.+?)(?: button)?(?: in (.+?))?[.!?]*$"#)
+
+    init?(_ given: String) {
+        // "Click Save please" clicks Save. "Thanks" and "now" stay, since they end labels such as "No thanks" and "Buy Now".
+        let prompt = CommandPhrase.droppingClosers(given, keeping: ["thanks", "thank you", "now"])
+        guard let match = prompt.wholeMatch(of: Self.pattern),
               let raw = match[1].substring, raw.count <= 80,
               !raw.lowercased().contains(" and ") else { return nil }
         label = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"“” "))

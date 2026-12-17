@@ -453,6 +453,14 @@ struct Preferences: View {
             }
 
             TextField("Model ID", text: $model.draft.settings.model, prompt: Text("From your provider"))
+            if model.draft.settings.takesEffort {
+                Picker("Reasoning effort", selection: $model.draft.settings.effort) {
+                    Text("Provider default").tag(String?.none)
+                    ForEach(Settings.effortLevels, id: \.self) { level in
+                        Text(level.capitalized).tag(String?.some(level))
+                    }
+                }
+            }
         }
     }
 

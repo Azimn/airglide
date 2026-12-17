@@ -35,6 +35,21 @@ struct Settings: Codable, Equatable {
 
     // Only the original single-model configuration uses the unprefixed Keychain account.
     var keyScope: UUID?
+    /// The reasoning effort saved with the model, or nil for the provider's own default.
+    var effort: String?
+
+    /// The efforts Manage Models offers. None is not offered: replies without reasoning were often unusable.
+    static let effortLevels = ["low", "medium", "high"]
+
+    /// Whether requests can carry a reasoning effort: OpenAI compatible and Mac tools as `reasoning_effort`,
+    /// Messages as `output_config.effort`.
+    var takesEffort: Bool { [.chat, .tools, .anthropic].contains(provider) }
+
+    /// The saved effort when this provider takes one and it is one of the offered levels.
+    var savedEffort: String? {
+        guard takesEffort, let effort, Self.effortLevels.contains(effort) else { return nil }
+        return effort
+    }
 
     func validatedEndpointURL(modelPlaceholder: String = "model") throws -> URL {
         let token = model.isEmpty ? modelPlaceholder : model
@@ -536,6 +551,10 @@ struct Client {
     func request(prompt: String, jpeg: Data) throws -> URLRequest {
         Timings.instruction(prompt.count)
         var request = URLRequest(url: try settings.url(), timeoutInterval: 60)
+        // The launch option wins for its run; otherwise the effort saved with the model.
+        let effort = self.effort ?? settings.savedEffort
+        // A server that turned the effort down for this endpoint and model gets requests without it.
+        let learned = request.url.map { ChatCompletionFields.adjustment(for: $0, model: settings.model) } ?? []
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let image = jpeg.base64EncodedString()
@@ -546,11 +565,13 @@ struct Client {
         switch settings.provider {
         case .demo: throw UserIssue("Select a provider.")
         case .tools:
-            body = ChatCompletionFields.adjusted([
+            var tools: [String: Any] = [
                 "model": model, "temperature": 0, "max_tokens": 640,
                 "messages": [["role": "user", "content": prompt]],
                 "response_format": ["type": "json_object"]
-            ], request.url.map { ChatCompletionFields.adjustment(for: $0, model: model) } ?? [])
+            ]
+            if let effort { tools["reasoning_effort"] = effort }
+            body = ChatCompletionFields.adjusted(tools, learned)
         case .chat:
             var parts: [[String: Any]] = [["type": "text", "text": prompt]]
             if !jpeg.isEmpty {
@@ -558,7 +579,7 @@ struct Client {
             }
             var chat: [String: Any] = ["model": model, "messages": [["role": "user", "content": parts]]]
             if let effort { chat["reasoning_effort"] = effort }
-            body = chat
+            body = ChatCompletionFields.adjusted(chat, learned.intersection(.noEffort))
         case .anthropic:
             auth = "x-api-key"
             bearer = false
@@ -570,7 +591,7 @@ struct Client {
             parts.append(["type": "text", "text": prompt])
             var messages: [String: Any] = ["model": model, "max_tokens": 1024, "messages": [["role": "user", "content": parts]]]
             if let effort { messages["output_config"] = ["effort": effort] }
-            body = messages
+            body = ChatCompletionFields.adjusted(messages, learned.intersection(.noEffort))
         case .gemini:
             auth = "x-goog-api-key"
             bearer = false

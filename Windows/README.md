@@ -45,6 +45,10 @@ Replay a mono 16 kHz 16-bit PCM WAV through the same pause detector and Whisper 
 .\Airglide.exe --voice-file "C:\Media\commands.wav"
 ```
 
+### Measure speed and cost
+
+Start Airglide with `--timings` to write one line per step of every request to %LOCALAPPDATA%\Airglide\timings.log, or `--timings <file>` to choose the file. Each launch appends. It records in milliseconds when speech ended, the transcript and its recogniser, the plan and its route, the first review, your wait for **Allow once**, the first action and the reply, and for each model request its HTTP round trip, bytes and JPEG sent, and the tokens the provider reports, or “not reported”. Every request ends with a summary line, the one without `mark=`, that you can paste into a report. Keys and headers are never written, and words, what you typed or said, what the recognizer heard and the reply, are written only when you add `--timings-text`; otherwise only their lengths are. Without the flag nothing is measured and no file is written.
+
 ## Connect a model
 
 Use the grid button or tray → **Models and voice**. Choose a provider and complete POST URL, enter a model ID and optional key, then **Save and use**. Switch profiles from the grid or tray. Switching clears conversations and cancels tasks. Profile metadata is in %LOCALAPPDATA%\Airglide\profiles.json. Keys are stored separately in Windows Credential Manager per profile and resolved URL. Leave the field blank to retain the key for that destination. Supply credentials through the key field. HTTPS is required outside loopback. Redirects are disabled.

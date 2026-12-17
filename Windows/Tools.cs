@@ -143,8 +143,7 @@ partial class Tools
     public static void RevealFile(string path)
     {
         if (!File.Exists(path)) throw new UserIssue("Create a chart or document first.");
-        Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-            $"/select,\"{path}\""))?.Dispose();
+        FileReveal.Select(path);
     }
 
     /// The chart as shown in Airglide's windows: the saved picture's layout on a 1200 by 700 canvas.

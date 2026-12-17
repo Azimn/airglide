@@ -54,6 +54,40 @@ static class FileRevealChecks
 
     static Step Bars => new("bar", Title: "Visitors", Labels: new[] { "Mon", "Tue" }, Values: new[] { 40d, 90d });
 
+    /// After an email draft, File Explorer shows its folder with the .eml selected, and a second file of the
+    /// same folder is selected in that same window.
+    [Check]
+    static async Task AnEmailDraftIsSelectedInFileExplorer()
+    {
+        string scratch = Path.Combine(Path.GetTempPath(), "airglide-reveal-" + Guid.NewGuid().ToString("N"));
+        string? before = Tools.OutputFolder;
+        Tools.OutputFolder = scratch;
+        try
+        {
+            var tools = new Tools();
+            var chart = tools.Chart(Bars);
+            string picture = tools.KeepChart(Bars, chart, ChartArtRenderer.RenderPNG(new ChartArt(chart)).Data);
+            var draft = tools.DraftChart("reviewer@example.test");
+            // What the conversation does once a chart draft is saved.
+            Tools.RevealFile(draft.DraftURL);
+            var (selected, windows) = await Showing(draft.DraftURL);
+            Checks.Check(selected.Contains(draft.DraftURL, StringComparer.OrdinalIgnoreCase),
+                $"After an email draft, File Explorer shows its folder with {Path.GetFileName(draft.DraftURL)} selected " +
+                $"({windows} windows, selected: {string.Join(", ", selected.Select(Path.GetFileName))})");
+            Tools.RevealFile(picture);
+            (selected, windows) = await Showing(picture);
+            Checks.Check(selected.Contains(picture, StringComparer.OrdinalIgnoreCase) && windows == 1,
+                $"Another file of that folder is selected in the same File Explorer window ({windows} windows)");
+        }
+        finally
+        {
+            Tools.OutputFolder = before;
+            CloseUnder(scratch);
+            await Task.Delay(300);
+            try { Directory.Delete(scratch, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
     /// "Show my diagrams" selects the newest diagram, "show my files" the newest file of all, and a kind with
     /// nothing saved says so.
     [Check]

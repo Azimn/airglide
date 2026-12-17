@@ -162,6 +162,18 @@ struct AppTarget: Equatable {
         }
     }
 
+    /// The app that "open Calculator and add 2 and 2" opens first, and what to do once it is in front.
+    /// A second app named alone, as in "open Safari and Mail", opens after it.
+    static func leadingOpen(_ prompt: String, catalog: AppCatalog? = nil) -> (target: AppTarget, open: String, rest: String)? {
+        let catalog = catalog ?? .live
+        guard let step = AppPromptParser.leadingOpen(prompt),
+              case let .resolved(target, kind) = catalog.resolve(step.open), kind != .tokenPrefix else { return nil }
+        if case let .resolved(_, next) = catalog.resolve("open " + step.rest), next != .tokenPrefix {
+            return (target, step.open, "open " + step.rest)
+        }
+        return (target, step.open, step.rest)
+    }
+
     func open(display: Desktop) async throws -> NSRunningApplication {
         let outcome = try await openWithOutcome(display: display)
         if let app = NSRunningApplication(processIdentifier: outcome.handle.pid) {

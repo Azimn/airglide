@@ -53,6 +53,8 @@ struct QueuedRequest {
     let spoken: Bool
     var sourceRule: Rule?
     var queuedAt = Date()
+    /// The rest of "open Calculator and add 2 and 2". It names a new app only when one matches outright.
+    var afterOpen = false
 
     init(input: String, spoken: Bool, sourceRule: Rule? = nil) {
         self.input = input
@@ -252,6 +254,11 @@ final class Worker: Identifiable, ObservableObject {
         guard queue.count < Self.queueLimit else { return false }
         queue.append(request)
         return true
+    }
+
+    /// Puts the rest of a split request ahead of the others, so it runs as soon as the current task ends.
+    func enqueueNext(_ request: QueuedRequest) {
+        queue.insert(request, at: 0)
     }
 
     func dequeue() -> QueuedRequest? {

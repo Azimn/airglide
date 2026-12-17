@@ -154,6 +154,22 @@ final class WorkspaceTargetingTests: XCTestCase {
     }
 
     @MainActor
+    func testOpeningAnAppFirstLeavesTheRestForAfter() {
+        let catalog = fixtureCatalog()
+        let step = AppTarget.leadingOpen("Open Chrome and search for cats", catalog: catalog)
+        XCTAssertEqual(step?.target.bundle, "com.google.Chrome")
+        XCTAssertEqual(step?.open, "Open Chrome")
+        XCTAssertEqual(step?.rest, "search for cats")
+        XCTAssertEqual(AppTarget.leadingOpen(#"switch to TextEdit, then type "hello and goodbye""#, catalog: catalog)?.rest,
+                       #"type "hello and goodbye""#)
+        XCTAssertEqual(AppTarget.leadingOpen("open photo booth and then chrome", catalog: catalog)?.rest, "open chrome")
+        XCTAssertNil(AppTarget.leadingOpen("open the file and send it", catalog: catalog))
+        XCTAssertNil(AppTarget.leadingOpen("don't open chrome and textedit", catalog: catalog))
+        XCTAssertNil(AppTarget.leadingOpen("open chrome", catalog: catalog))
+        XCTAssertNil(AppTarget.leadingOpen("open chrome and", catalog: catalog))
+    }
+
+    @MainActor
     func testResolutionAliasesBundleIdentityMultilingualAndConservativeRejection() {
         let catalog = fixtureCatalog()
 

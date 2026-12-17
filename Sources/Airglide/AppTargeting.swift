@@ -306,6 +306,25 @@ enum AppPromptParser {
                       isNavigationVerb: matchedVerb.navigation)
     }
 
+    private static let stepMarkers = [" and then ", ", then ", ", and ", " then ", " and "]
+
+    /// Splits "open Calculator and add 2 and 2" at its first "and" or "then" when the words before it
+    /// open an app on their own. The rest keeps its wording.
+    static func leadingOpen(_ prompt: String) -> (open: String, rest: String)? {
+        var first: Range<String.Index>?
+        for marker in stepMarkers {
+            guard let found = prompt.range(of: marker, options: .caseInsensitive) else { continue }
+            if let current = first, found.lowerBound > current.lowerBound
+                || (found.lowerBound == current.lowerBound && found.upperBound <= current.upperBound) { continue }
+            first = found
+        }
+        guard let first else { return nil }
+        let open = String(prompt[..<first.lowerBound]).trimmingCharacters(in: trimChars)
+        let rest = String(prompt[first.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rest.isEmpty, parse(open) != nil else { return nil }
+        return (open, rest)
+    }
+
     static func webDestination(for query: String, isNavigationVerb: Bool) -> WebDestination? {
         let trimmed = query.trimmingCharacters(in: trimChars)
         let lower = trimmed.lowercased()

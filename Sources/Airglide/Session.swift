@@ -662,7 +662,8 @@ final class Session: ObservableObject {
     /// Runs a request on the selected assistant, or on the one given: a queued request
     /// on the assistant it waited for, or the task history on the report assistant.
     private func runRequest(_ input: String, spoken: Bool, sourceRule: Rule? = nil,
-                            history: TaskOverviewSnapshot? = nil, on assistant: Worker? = nil, fromQueue: Bool = false) {
+                            history: TaskOverviewSnapshot? = nil, on assistant: Worker? = nil, fromQueue: Bool = false,
+                            afterOpen: Bool = false) {
         let request = Assignment(input)
         var goal = request.prompt
         let owner = assistant ?? selected
@@ -738,14 +739,24 @@ final class Session: ObservableObject {
            !prompt.contains("/") { tool = nil }
         // An explicit app name is a local Launch Services request. It needs neither
         // a screenshot nor a model's permission to synthesize keyboard input.
-        let target: AppTarget?
+        // "Open Calculator and add 2 and 2" opens the app the same way and runs the rest after it.
+        let opening: (target: AppTarget, open: String?, rest: String?)?
         do {
-            target = !placement.secondary && tool == nil && direct == nil && click == nil && edit == nil
-                ? try AppTarget.resolveOrFail(prompt) : nil
+            if !placement.secondary && tool == nil && direct == nil && click == nil && edit == nil {
+                // After an app opens, "open a new tab" asks for something in it, not for an app called "new tab".
+                if let app = afterOpen ? AppTarget.resolve(prompt) : try AppTarget.resolveOrFail(prompt) {
+                    opening = (app, nil, nil)
+                } else {
+                    opening = AppTarget.leadingOpen(prompt).map { ($0.target, $0.open, $0.rest) }
+                }
+            } else {
+                opening = nil
+            }
         } catch {
             status = error.localizedDescription
             return
         }
+        let target = opening?.target
         // An export goes to the movie editor only with a movie open or named, never a misheard diagram export.
         let movieMode = local && tool == nil && !placement.secondary && !hearingCheck &&
             target == nil && direct == nil &&
@@ -824,7 +835,7 @@ final class Session: ObservableObject {
             annotations.dismiss(workerID: worker.id)
             worker.clearCursor()
         }
-        let generation = worker.beginTask(prompt: prompt)
+        let generation = worker.beginTask(prompt: opening?.open ?? prompt)
         if let shown {
             worker.result = shown
             worker.localOnlyReply = shownPrivate
@@ -837,6 +848,12 @@ final class Session: ObservableObject {
             return
         }
 
+        let followUpAt = opening?.rest.map { rest -> Date in
+            var request = QueuedRequest(input: rest, spoken: spoken, sourceRule: sourceRule)
+            request.afterOpen = true
+            worker.enqueueNext(request)
+            return request.queuedAt
+        }
         let config = settings
         let display = desktop
         worker.task = Task(priority: .userInitiated) {
@@ -904,6 +921,8 @@ final class Session: ObservableObject {
                     finish(worker, step: step, last: last)
                 }
             } catch {
+                // The rest of "open Calculator and …" waits on the app, so it goes when the app does not open.
+                if let followUpAt { worker.dropQueued { $0.queuedAt == followUpAt } }
                 guard !Task.isCancelled, worker.fail(message: error.localizedDescription, generation: generation) else { return }
                 if selected === worker {
                     status = error.localizedDescription
@@ -925,7 +944,8 @@ final class Session: ObservableObject {
     /// Starts what waits on an assistant once its task has ended, or else lets it close by itself.
     private func taskEnded(_ worker: Worker) {
         while !worker.running, workers.contains(where: { $0 === worker }), let next = worker.dequeue() {
-            runRequest(next.input, spoken: next.spoken, sourceRule: next.sourceRule, on: worker, fromQueue: true)
+            runRequest(next.input, spoken: next.spoken, sourceRule: next.sourceRule, on: worker, fromQueue: true,
+                       afterOpen: next.afterOpen)
         }
         if !worker.running { scheduleClose(worker) }
     }

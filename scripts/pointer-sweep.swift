@@ -481,6 +481,37 @@ func setupWindow() -> ListedWindow? {
         .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
 }
 
+/// The first-run window's frame and its display's visible area as the app last reported them (Cocoa coordinates).
+/// The app reads the visible area when it changes, as when the Dock resizes for an app that opened; the sweep's
+/// own copy is read once when it starts.
+func reportedFrames() -> (frame: CGRect, visible: CGRect)? {
+    guard let shots else { return nil }
+    let text = ["app-errors.log", "app.log"].compactMap { try? String(contentsOfFile: "\(shots)/\($0)", encoding: .utf8) }
+        .joined(separator: "\n")
+    let pattern = #"window "Airglide Permissions".*frame (-?\d+),(-?\d+) (\d+)x(\d+), visible area (-?\d+),(-?\d+) (\d+)x(\d+)"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    var last: (CGRect, CGRect)?
+    for line in text.split(separator: "\n") {
+        let line = String(line)
+        guard let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)), match.numberOfRanges == 9 else { continue }
+        let numbers = (1...8).compactMap { Range(match.range(at: $0), in: line).flatMap { Double(line[$0]) } }
+        guard numbers.count == 8 else { continue }
+        last = (CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]),
+                CGRect(x: numbers[4], y: numbers[5], width: numbers[6], height: numbers[7]))
+    }
+    return last
+}
+
+/// Whether the first-run window lies inside the visible area: by the app's latest report when there is one,
+/// otherwise by the window server's bounds against the sweep's own copy of the visible area.
+func windowInside(_ listed: ListedWindow) -> Bool {
+    if let reported = reportedFrames() {
+        print("sweep: the app reports the window at \(describe(reported.frame)) in a visible area of \(describe(reported.visible)) (Cocoa)")
+        return reported.visible.insetBy(dx: -0.5, dy: -0.5).contains(reported.frame)
+    }
+    return visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(listed.bounds)
+}
+
 /// The display's visible area (without menu bar and Dock) in Quartz coordinates.
 var visibleQuartz: CGRect {
     CGRect(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY, width: visible.width, height: visible.height)
@@ -661,7 +692,7 @@ func checkSetupWindow() {
     }
     print("sweep: first-run window \(window.text)")
     print("sweep: visible area \(describe(visibleQuartz)) (Quartz), \(describe(visible)) (Cocoa); display \(describe(frame))")
-    let inside = visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(window.bounds)
+    let inside = windowInside(window)
     print("sweep: first-run window inside the visible area: \(inside)")
     if !inside { fail("the first-run window at \(describe(window.bounds)) is not inside the visible area \(describe(visibleQuartz))") }
     _ = captureWindow(window.id, "setup-1-window")
@@ -751,7 +782,7 @@ func checkSetupWindow() {
     let now = after.map { describe($0.bounds) } ?? "gone"
     print("sweep: after one click: walkthrough open \(opened), window image changed \(changed), window \(now) (was \(describe(window.bounds)))")
     reportKeyState("after one click", element)
-    if let after, !visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(after.bounds) {
+    if let after, !windowInside(after) {
         fail("after the click the first-run window at \(describe(after.bounds)) is not inside the visible area")
     }
     if !opened {
@@ -798,8 +829,14 @@ func bringAnotherAppForward(_ window: AXUIElement) -> Bool {
         usleep(250_000)
         kept = !isKey(window) && axBool(application, kAXFrontmostAttribute) != "true"
     }
+    // Still on screen where it was: listed by the window server, at the same left edge and width. Its height may
+    // follow a visible area that changed when the Dock resized; macOS moving windows aside removes it from the list.
     let now = setupWindow()
-    let shown = now.map { $0.bounds == listed.bounds } ?? false
+    let shown = now.map { abs($0.bounds.minX - listed.bounds.minX) < 2 && abs($0.bounds.width - listed.bounds.width) < 2
+        && $0.bounds.intersection(listed.bounds).height >= listed.bounds.height * 0.9 } ?? false
+    if let now, now.bounds != listed.bounds {
+        print("sweep: the window resized itself from \(describe(listed.bounds)) to \(describe(now.bounds))")
+    }
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
     let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
     print("sweep: Calculator opened and minimised: front app \(front), the window lost the keyboard \(lost), "
@@ -849,10 +886,21 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
 /// effect can't be missed and raises no system prompt: the first-run window closes and Settings opens.
 func checkButtonClick(_ window: AXUIElement) {
     let title = "Manage Models"
-    guard let button = axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix(title) })?.element,
-          let box = axFrame(button) else {
+    let find = { axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix(title) }) }
+    guard var found = find(), var box = axFrame(found.element) else {
         fail("there is no \(title)… button in the first-run window")
         return
+    }
+    // The findings sit at the top of the region the walkthrough check scrolled down: scroll back up first.
+    if let listed = setupWindow(), !shownArea(found.ancestors, window: listed).insetBy(dx: 2, dy: 2).intersects(box) {
+        let over = shownArea(found.ancestors, window: listed)
+        print("sweep: \(title)… at \(describe(box)) is out of view; scrolling up")
+        scroll(at: CGPoint(x: over.midX, y: over.midY), lines: 10)
+        scroll(at: CGPoint(x: over.midX, y: over.midY), lines: 10)
+        if let again = find(), let frame = axFrame(again.element) {
+            found = again
+            box = frame
+        }
     }
     let shown = box.intersection(visibleQuartz)
     guard !shown.isNull, shown.width >= 4, shown.height >= 4 else {

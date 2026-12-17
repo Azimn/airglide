@@ -41,10 +41,13 @@ sealed partial class AccessSetup : Window
         Background = Brushes.White;
         FontFamily = new("Segoe UI");
         FontSize = 14;
-        var page = new DockPanel { LastChildFill = true };
-        DockPanel.SetDock(footer,Dock.Bottom);
-        page.Children.Add(footer);
+        // The scrolling part comes first so Tab reaches Start last, as it reads.
+        var page = new Grid();
+        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1,GridUnitType.Star) });
+        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         page.Children.Add(new ScrollViewer { Content = body, Padding = new(24,18,24,8), VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Grid.SetRow(footer,1);
+        page.Children.Add(footer);
         Content = page;
         SourceInitialized += (_,_) => Desktop.Exclude(new WindowInteropHelper(this).Handle);
         // Coming back from Settings or from an installer is the moment to look again.

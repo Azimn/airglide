@@ -7,7 +7,7 @@ namespace Airglide;
 sealed partial class Bar
 {
     Border? microphone;
-    readonly TextBlock microphoneWords = new() { FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxWidth = 300,
+    readonly TextBlock microphoneWords = new() { FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxWidth = 360,
         Margin = new(8,2,4,2), VerticalAlignment = VerticalAlignment.Center, Foreground = Ink("#171A20") };
     Button? microphoneDismiss;
     // What the status says while the microphone is off, and the defaults a launch reminder is turned off in.

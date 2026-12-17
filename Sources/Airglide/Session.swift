@@ -462,8 +462,10 @@ final class Session: ObservableObject {
         if opening { AppCatalog.refreshIfStale() }
         if opening && spokenDraft && !draft.isEmpty { endpoint.carry(draft) }
         guard endpoint.hear(words, at: now, final: final) else { return }
-        if Self.stopsListening(endpoint.text) {
-            voiceCommand(endpoint.finish())
+        // "Stop listening" acts at once, also when said after words that wait for the rest.
+        if let stop = [endpoint.text, endpoint.afterHeld].compactMap({ $0 }).first(where: Self.stopsListening) {
+            _ = endpoint.finish()
+            voiceCommand(stop)
             return
         }
         // The words show as they are spoken, even over a running task's caption or above a reply.

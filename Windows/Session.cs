@@ -6,7 +6,12 @@ namespace Airglide;
 // interfaces the session in Core is written against, and the bars that draw it.
 
 /// A control found through UI Automation, as the session presses and compares it.
-sealed partial class NativeControl : ISessionControl { }
+sealed partial class NativeControl : ISessionControl
+{
+    /// False for a control the pointing snapshot chose because a labelled search could not finish.
+    public bool ExactMatch { get; private set; } = true;
+    internal NativeControl Approximate() { ExactMatch = false; return this; }
+}
 
 partial class Bar
 {
@@ -52,6 +57,10 @@ partial class Bar
         public bool Unchanged(Desktop display) => Forms.Screen.AllScreens.Any(screen => screen.Bounds == display.Screen);
         public void ReleaseBar(Airglide.Worker worker) => For(worker).desktop.ReleaseBar();
         public void SetBarVisible(Airglide.Worker worker, bool visible) => For(worker).SetBarVisible(visible);
+        // The window in front when the request was read, or else the first window of its app.
+        public Task<bool> Restore(Airglide.Worker worker, Workspace target, Desktop display, CancellationToken token) =>
+            display.Refocus(target.Window != 0 ? target.Window : target.Windows.FirstOrDefault(window => window.Pid == target.Front)?.Id ?? 0,
+                target.Front,token);
 
         public bool InFront(AppTarget target, Desktop display)
         {
@@ -70,7 +79,7 @@ partial class Bar
             // A labelled search finds nothing in a window too large to search completely, as a browser is.
             // The snapshot that pointing grounds against decides then, and the press is still reviewed.
             var resolved = await NativeControl.Resolve("Point to "+label,display.DisplayBounds,pid,display.FrontWindow,token: token);
-            return resolved.Control is { } control ? new[] { control } : found;
+            return resolved.Control is { } control ? new[] { control.Approximate() } : found;
         }
 
         public async Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
@@ -117,6 +126,46 @@ partial class Bar
 
         public bool SetFullScreen(bool enabled) => Desktop.SetFullScreen(enabled);
 
+        // A Tab control with tab items in the app's front window. A window too slow to read counts as having none.
+        public async Task<bool> HasTabs(int pid, Desktop display, CancellationToken token)
+        {
+            nint window = display.FrontWindow;
+            if (window == 0) return false;
+            var read = Task.Run(() =>
+            {
+                try
+                {
+                    var root = System.Windows.Automation.AutomationElement.FromHandle(window);
+                    if (root.Current.ProcessId != pid) return false;
+                    var type = System.Windows.Automation.AutomationElement.ControlTypeProperty;
+                    var strips = root.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                        new System.Windows.Automation.PropertyCondition(type, System.Windows.Automation.ControlType.Tab));
+                    foreach (System.Windows.Automation.AutomationElement strip in strips)
+                        if (strip.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                            new System.Windows.Automation.PropertyCondition(type, System.Windows.Automation.ControlType.TabItem)) != null) return true;
+                    return false;
+                }
+                catch (Exception e) when (e is System.Windows.Automation.ElementNotAvailableException or InvalidOperationException or
+                    COMException or ArgumentException) { return false; }
+            });
+            try { return await read.WaitAsync(TimeSpan.FromMilliseconds(900), token); }
+            catch (TimeoutException) { return false; }
+        }
+
+        // The window that takes the keyboard, checked against the app that was reviewed, right before it changes.
+        public Task ShowWindow(int pid, Desktop display, string command, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            nint window = display.FrontWindow;
+            GetWindowThreadProcessId(window,out int owner);
+            if (window == 0 || owner != pid || pid == Environment.ProcessId)
+                throw new UserIssue("The active app or display changed. Send a new request.");
+            if (!ShowWindowAsync(window,command == "minimize" ? 6 : 3)) throw new UserIssue("Couldn’t change the window in front.");
+            return Task.CompletedTask;
+        }
+
+        [DllImport("user32")] static extern bool ShowWindowAsync(nint window, int command);
+
         public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null)
         {
             // Airglide's own bar and review panel are never the target, even while they have the keyboard.
@@ -143,7 +192,8 @@ partial class Bar
                 HasAccessibility: snapshot.CanControlDesktop,
                 HasScreenRecording: snapshot.CanCaptureScreen,
                 // A command line is recognized by its window class too, so its input always asks first.
-                WindowClass: type.Length == 0 ? null : type.ToString());
+                WindowClass: type.Length == 0 ? null : type.ToString())
+                { PasswordField = front != null && ReviewPanel.PasswordFocused(front.Id,state.Front) };
         }
 
         [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder text, int count);
@@ -176,11 +226,13 @@ partial class Bar
             hiddenForInput = IsVisible;
             if (!hiddenForInput) return;
             desktop.ReleaseBar();
+            Desktop.Takeover.RecordOwnActivation();
             Hide();
         }
         else if (hiddenForInput)
         {
             hiddenForInput = false;
+            Desktop.Takeover.RecordOwnActivation();
             bool activated = ShowActivated;
             ShowActivated = false;
             Show();
@@ -188,6 +240,36 @@ partial class Bar
         }
     }
     bool hiddenForInput;
+
+    // While a review waits, its bar has the keyboard, so Alt+A, Alt+U, Alt+D, Tab, Enter and Esc reach it whatever app the
+    // request was spoken over, and a screen reader lands on it. Decline takes the focus: a key meant for the other app
+    // allows nothing. When the review closes, the keyboard goes back to that app unless the person has moved it.
+    // What Windows has in front decides, not IsActive, which can still say true once another app has the keyboard.
+    internal void TakeKeyboard(bool asking)
+    {
+        reviewing = asking;
+        if (!asking)
+        {
+            desktop.ReleaseBar();
+            return;
+        }
+        if (!IsVisible || handle == 0) return;
+        if (GetForegroundWindow() != handle)
+        {
+            desktop.Remember();
+            Desktop.Takeover.RecordOwnActivation();
+            LiveDesktopDriver.Foreground(handle);
+        }
+        FocusReview();
+    }
+    bool reviewing;
+
+    async void FocusReview()
+    {
+        for (int i = 0; i < 40 && reviewing && (GetForegroundWindow() != handle || !IsActive); i++) await Task.Delay(25);
+        if (reviewing && GetForegroundWindow() == handle && review.Child is ReviewPanel panel) panel.FocusSafeChoice();
+    }
+    [DllImport("user32")] static extern nint GetForegroundWindow();
 
     delegate void WinEvent(nint hook, uint type, nint window, int item, int child, uint thread, uint time);
     [DllImport("user32")] static extern nint SetWinEventHook(uint first, uint last, nint module, WinEvent handler, uint process, uint thread, uint flags);
@@ -344,6 +426,7 @@ static class SessionDesktopChecks
     [DllImport("user32")] static extern bool ShowWindow(nint window,int command);
     [DllImport("user32")] static extern bool MoveWindow(nint window,int x,int y,int width,int height,bool repaint);
     [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32")] static extern nint GetForegroundWindow();
     const int WM_SETTEXT = 0x000C, EM_SETSEL = 0x00B1;
 
     static HashSet<int> Notepads() => Process.GetProcessesByName("notepad").Select(app => app.Id).ToHashSet();
@@ -406,23 +489,29 @@ static class SessionDesktopChecks
             // The bar takes the keyboard first, as it does when the person clicks the mark and types.
             bar.Open();
             await Checks.Until(() => bar.IsActive);
+            bool asked = false;
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 await Task.Delay(800);
                 session.Submit("Click File in Notepad");
                 await Done(session);
-                if (session.Pending == null)
+                if (session.Pending != null)
+                {
+                    asked = true;
+                    session.Approve();
+                    await Done(session);
+                }
+                if (session.Reply == null && session.Status.StartsWith("Couldn’t identify"))
                 {
                     Checks.Skip("No single File control was found to press: " + session.Status);
                     return;
                 }
-                Checks.Check(session.Pending.Message.Contains("File"),"Pressing a named control asks first and names it");
-                session.Approve();
-                await Done(session);
                 if (session.Reply?.Text.StartsWith("Pressed File") == true || !session.Status.Contains("changed")) break;
             }
+            // A text-only model has desktop actions switched off, so even a press that names the control and the app asks first.
+            Checks.Check(asked,"With desktop actions off for the model, a press that names the control and the app asks first");
             Checks.Check(session.Reply?.Text.StartsWith("Pressed File") == true,
-                "An allowed press uses the control once ("+(session.Reply?.Text ?? session.Status)+")");
+                "The press uses the control once ("+(session.Reply?.Text ?? session.Status)+")");
         }
         finally
         {
@@ -450,6 +539,19 @@ static class SessionDesktopChecks
         catch (System.ComponentModel.Win32Exception) { return null; }
     }
 
+    // A button with this name that UI Automation reports on screen in the window.
+    static bool Visible(nint window, string name)
+    {
+        try
+        {
+            var button = System.Windows.Automation.AutomationElement.FromHandle(window).FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.NameProperty, name));
+            return button != null && !button.Current.IsOffscreen && button.Current.BoundingRectangle is { IsEmpty: false, Width: > 1 };
+        }
+        catch (Exception e) when (e is System.Windows.Automation.ElementNotAvailableException or InvalidOperationException or
+            COMException or ArgumentException) { return false; }
+    }
+
     [Check]
     static async Task NamedControlsArePointedToAndPressedInAnotherApp()
     {
@@ -468,8 +570,15 @@ static class SessionDesktopChecks
                 Checks.Skip("No fixture window from another process opened here");
                 return;
             }
-            SetForegroundWindow(window);
-            await Task.Delay(600);
+            // The fixture is in front and UI Automation sees its Details button before the bar opens over it.
+            bool front = false, shown = false;
+            for (var wait = Stopwatch.StartNew(); !(front && shown) && wait.ElapsedMilliseconds < 15000; await Task.Delay(100))
+            {
+                front = GetForegroundWindow() == window || AppWindows.Focus(window) && GetForegroundWindow() == window;
+                shown = await Task.Run(() => Visible(window, "Details")).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            Checks.Check(front && shown, $"The fixture window is in front with its Details button showing (in front: {front}, button: {shown}, " +
+                $"front window: “{AppWindows.Title(GetForegroundWindow())}”)");
             var session = bar.Session;
             bar.Open();
             await Checks.Until(() => bar.IsActive);
@@ -533,15 +642,21 @@ static class SessionDesktopChecks
             var session = bar.Session;
             session.Submit("Click New tab in Microsoft Edge");
             await Done(session);
+            // A button found by its exact name presses without a review. One the pointing snapshot had to
+            // choose, because the window was too large to search completely, asks first.
+            string? asked = session.ReviewGate.ActiveRequest?.Scope;
+            if (session.Pending != null)
+            {
+                Checks.Check(asked == "Asks because the control found is not exactly the one you named.",
+                    "A New tab button chosen by the pointing snapshot asks first (" + asked + ")");
+                session.Approve();
+                await Done(session);
+            }
             // What each test said about the button, so a failure says why.
-            string seen = session.Pending == null ? NativeControl.Explain(app.Id,window,bar.Display.DisplayBounds,"New Tab") : "";
-            Checks.Check(session.Pending != null,
-                "The New tab button in Microsoft Edge is one control to press (" + session.Status + " · " + seen + ")");
-            if (session.Pending == null) return;
-            session.Approve();
-            await Done(session);
+            string seen = session.Reply == null ? NativeControl.Explain(app.Id,window,bar.Display.DisplayBounds,"New Tab") : "";
             Checks.Check(session.Reply?.Text.StartsWith("Pressed New Tab",StringComparison.OrdinalIgnoreCase) == true,
-                "An allowed press uses the New tab button once (" + (session.Reply?.Text ?? session.Status) + ")");
+                "The New tab button in Microsoft Edge is pressed once (" + (session.Reply?.Text ?? session.Status) + " · " +
+                (asked ?? "no review") + " · " + seen + ")");
         }
         finally
         {
@@ -602,7 +717,7 @@ static class SessionDesktopChecks
 static class SessionPictures
 {
     // Draws the bars as they sit on the display, over a plain backdrop, at twice the size.
-    static void Picture(string name, IEnumerable<Window> windows)
+    internal static void Picture(string name, IEnumerable<Window> windows)
     {
         var shown = windows.Where(window => window.IsVisible && window.Content is FrameworkElement { ActualWidth: > 0 }).ToList();
         if (shown.Count == 0) { Checks.Skip("No bar was on screen for " + name); return; }
@@ -728,6 +843,7 @@ partial class Bar
     public Desktop Display => desktop;
     public string Reads => answer.Words;
     public bool Asking => review.IsVisible;
+    public ReviewPanel? Review => review.Child as ReviewPanel;
     public List<Bar> Team => agents;
 }
 #endif

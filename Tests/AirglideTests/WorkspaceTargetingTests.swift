@@ -537,6 +537,44 @@ final class WorkspaceTargetingTests: XCTestCase {
     }
 
     @MainActor
+    func testRepeatedOpensThroughOneCoordinatorLeaveNothingInFlight() async throws {
+        let calculator = AppTarget(name: "Calculator", bundle: "com.apple.calculator",
+                                   url: URL(fileURLWithPath: "/System/Applications/Calculator.app"))
+        let notes = AppTarget(name: "Notes", bundle: "com.apple.Notes", url: URL(fileURLWithPath: "/System/Applications/Notes.app"))
+        let calculatorWindow = WindowState(pid: 60, id: 1, bounds: CGRect(x: 100, y: 100, width: 300, height: 400), title: "Calculator")
+        let notesWindow = WindowState(pid: 70, id: 2, bounds: CGRect(x: 200, y: 100, width: 800, height: 600), title: "Notes")
+        let calculatorHandle = RunningAppHandle(pid: 60, bundle: calculator.bundle, localizedName: "Calculator",
+                                                isActive: true, isHidden: false, isFinishedLaunching: true)
+        let notesHandle = RunningAppHandle(pid: 70, bundle: notes.bundle, localizedName: "Notes",
+                                           isActive: true, isHidden: false, isFinishedLaunching: true)
+        let calculatorFront = Workspace(front: 60, frontName: "Calculator", frontBundle: calculator.bundle, windows: [calculatorWindow])
+        let notesFront = Workspace(front: 70, frontName: "Notes", frontBundle: notes.bundle, windows: [notesWindow, calculatorWindow])
+        let coordinator = AppLaunchCoordinator()
+
+        // An app already running and in front is opened twice in a row, each time after the last has ended.
+        let calculatorDriver = MockWorkspaceDriver(steps: [.init(running: [calculatorHandle], workspace: calculatorFront)])
+        for _ in 0..<2 {
+            let outcome = try await calculator.openWithOutcome(bounds: screenBounds, driver: calculatorDriver,
+                                                               coordinator: coordinator)
+            XCTAssertTrue(outcome.reusedProcess)
+            XCTAssertTrue(outcome.content.isUsable)
+            XCTAssertTrue(coordinator.isIdle, "Nothing of an ended launch stays in flight")
+        }
+        XCTAssertEqual(calculatorDriver.openCalls.count, 0)
+
+        // Then another app, not running yet, launches through the same coordinator.
+        let notesDriver = MockWorkspaceDriver(steps: [
+            .init(running: [calculatorHandle], workspace: calculatorFront),
+            .init(running: [notesHandle, calculatorHandle], workspace: notesFront)
+        ])
+        let launched = try await notes.openWithOutcome(bounds: screenBounds, driver: notesDriver, coordinator: coordinator)
+        XCTAssertFalse(launched.reusedProcess)
+        XCTAssertTrue(launched.content.isUsable)
+        XCTAssertEqual(notesDriver.openCalls.count, 1)
+        XCTAssertTrue(coordinator.isIdle)
+    }
+
+    @MainActor
     func testDeniedAccessibilityStillVerifiesFrontmostWindow() async throws {
         let notes = AppTarget(name: "Notes", bundle: "com.apple.Notes",
                               url: URL(fileURLWithPath: "/System/Applications/Notes.app"))

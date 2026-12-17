@@ -47,6 +47,7 @@ struct KeyShortcut: Equatable, Sendable {
         KeyShortcut("cmd+=", "Zoom in", key: "equal"),
         KeyShortcut("cmd+-", "Zoom out", key: "minus"),
         KeyShortcut("cmd+0", "Actual size", key: "0"),
+        KeyShortcut("cmd+l", "Address bar", key: "l"),
         KeyShortcut("ctrl+tab", "Next tab", key: "tab", command: false, control: true),
         KeyShortcut("ctrl+shift+tab", "Previous tab", key: "tab", command: false, shift: true, control: true),
         KeyShortcut("pagedown", "page down", key: "pagedown", command: false),
@@ -110,6 +111,8 @@ struct KeyShortcut: Equatable, Sendable {
 /// What a shortcut visibly does that Airglide can check after pressing it.
 enum ShortcutEffect: Equatable {
     case newTab, closed, newWindow, otherTab, pageMoved
+    /// A text field took the keyboard, as a browser's address bar does for ⌘L.
+    case addressBar
 
     /// Whether the app's windows show the effect. A tab bar that cannot be read counts as one tab, since a window with
     /// one tab often hides its bar. A window that changed its title counts too, as a new tab or another tab does.
@@ -123,7 +126,14 @@ enum ShortcutEffect: Equatable {
         case .newWindow: return after.windows > before.windows || titled
         case .otherTab: return titled
         case .pageMoved: return false
+        case .addressBar: return after.typing == true
         }
+    }
+
+    /// Whether the window as it was before the press can show the effect at all. Where Accessibility gives no
+    /// focused element, nothing can tell whether the address bar took the keyboard.
+    func checkable(_ before: WindowShape) -> Bool {
+        self != .addressBar || before.typing != nil
     }
 
     /// The end of "Sent ⌘T to Safari, but …" when the check saw nothing happen.
@@ -134,6 +144,7 @@ enum ShortcutEffect: Equatable {
         case .newWindow: return "no new window opened"
         case .otherTab: return "the tab didn’t change"
         case .pageMoved: return "the page didn’t move"
+        case .addressBar: return "the address bar didn’t take the keyboard"
         }
     }
 }
@@ -157,9 +168,14 @@ extension KeyShortcut {
         case "cmd+n": return .newWindow
         case "ctrl+tab", "ctrl+shift+tab": return .otherTab
         case "pagedown", "pageup", "home", "end": return .pageMoved
+        case "cmd+l": return .addressBar
         default: return nil
         }
     }
+
+    /// True for a shortcut that means one thing only in a web browser: ⌘L, which focuses the address bar there and
+    /// does something unrelated in other apps.
+    var browsersOnly: Bool { text == "cmd+l" }
 
     /// The reply after pressing it in an app: "Pressed" only when the check saw it work, a plain "Sent" when nothing
     /// can check it, and a failure that says so when it was checked and nothing happened.
@@ -422,7 +438,9 @@ struct ShortcutRequest: Equatable {
             return (named("cmd+f"), "Find “\(typing)” in \(frontName)?")
         }
         switch intent {
-        case .keys(let shortcut): return (shortcut, nil)
+        case .keys(let shortcut):
+            guard !shortcut.browsersOnly || browser else { throw UserIssue(Self.needsBrowser) }
+            return (shortcut, nil)
         case .quit: return (named("cmd+q"), nil)
         case .closeTab:
             // Outside a browser ⌘W may close the whole window, so ask first.
@@ -445,6 +463,7 @@ struct ShortcutRequest: Equatable {
     }
 
     static let needsAccessibility = "Airglide needs Accessibility to press keys. Enable it in Airglide → Permissions."
+    static let needsBrowser = "The address bar is in a web browser. Bring one to the front, then try again."
     static let needsFrontApp = "Bring the app you want to the front, then try again."
     static func needsWindow(_ app: String) -> String { "There’s no \(app) window on this screen. Open one, then try again." }
     static let needsFocus = "Click the text or item first, then try again."

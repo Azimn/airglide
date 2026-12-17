@@ -196,6 +196,8 @@ final class BenchRecorder {
             if SelectionImport.isEmail(address) {
                 effect.openedApp = "Finder"
                 effect.outputFile = "Draft-00000000.eml"
+            } else if EmailAddress.looksMisheard(address) {
+                effect.error = "Which address should get the draft? I heard “\(address)”."
             } else {
                 effect.error = "Specify one recipient email address."
             }

@@ -80,8 +80,16 @@ sealed partial class Desktop
         }
     }
 
+    /// Sends one input. The place a click, drag or scroll put the pointer stops counting once it has gone out, however
+    /// that ends.
     public async Task Perform(DesktopInput input, int pid, HumanTakeoverMonitor? takeover = null,
         CancellationToken token = default)
+    {
+        try { await Send(input, pid, takeover, token); }
+        finally { if (input.UsesPointer) takeover?.EndPointerAction(); }
+    }
+
+    async Task Send(DesktopInput input, int pid, HumanTakeoverMonitor? takeover, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var validated = input.Validated();
@@ -303,6 +311,14 @@ sealed partial class Desktop
     {
         retry ??= ExecutionRetryPolicy.None;
         var validated = input.Validated();
+        // The pointer keeps its place while what the input did is watched, and is the person's again afterwards.
+        try { return await SendAndObserve(validated, pid, baseline, policy, retry, takeover, tracker, token); }
+        finally { if (validated.UsesPointer) takeover?.EndPointerAction(); }
+    }
+
+    async Task<ActionExecutionResult> SendAndObserve(DesktopInput validated, int pid, byte[]? baseline, ObservationPolicy? policy,
+        ExecutionRetryPolicy retry, HumanTakeoverMonitor? takeover, ActionLatencyTracker? tracker, CancellationToken token)
+    {
         tracker?.MarkFirstFeedback();
         var effectivePolicy = (policy ?? ObservationPolicy.Default).Focused(validated.FocusPoint);
         int allowedAttempts = validated.IsConsequential && !retry.AllowRetryForConsequential
@@ -318,7 +334,7 @@ sealed partial class Desktop
             token.ThrowIfCancellationRequested();
             attempts++;
             tracker?.MarkActionDispatched();
-            await Perform(validated, pid, takeover, token);
+            await Send(validated, pid, takeover, token);
             var observation = await ObserveChange(currentBaseline, pid, effectivePolicy, takeover, token);
             lastObservation = observation;
             if (observation.Changed)

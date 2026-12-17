@@ -95,8 +95,11 @@ final class Session: ObservableObject {
     /// Sees each step a request takes just before it reaches the desktop. A test answers a step here
     /// to keep it off the desktop; the app leaves this nil and runs every step.
     var standIn: ((PlannedStep) -> Action?)?
-    /// Stands for Launch Services and the wait until an opened app is in front, so tests can hold an open in flight.
-    var appLaunch: ((AppTarget) async throws -> Void)?
+    /// Stands for the Launch Services launch of an app, so tests can hold one in flight or let it never report back.
+    /// Returning means the launch reported back with the app in front.
+    var appLaunch: (@MainActor (AppTarget) async throws -> Void)?
+    /// Stands for the check that an app is in front with a window on this display, for tests with `appLaunch`.
+    var appInFront: (@MainActor (AppTarget) -> Bool)?
     private var closeTimes: [UUID: ContinuousClock.Instant] = [:]
     private var closeTasks: [UUID: Task<Void, Never>] = [:]
     /// The assistant that shows the task list, updated in place for each new list.
@@ -817,6 +820,13 @@ final class Session: ObservableObject {
             }
             return
         }
+        // "Make it way bigger" or "get rid of that" change the reply on screen. With none showing there is nothing to
+        // change, and the words are no desktop action for a model to guess at.
+        if !placement.secondary, !request.parallel, owner?.result == nil, Self.changesOnlyAReply(prompt) {
+            early("reply change with no reply")
+            status = "There’s no reply on screen to change."
+            return
+        }
         let check = CommandPhrase.normalized(prompt)
         let hearingCheck = HearingCheck.matches(prompt, parallel: request.parallel)
         let sideDisplay: Desktop?
@@ -1124,6 +1134,22 @@ final class Session: ObservableObject {
     }
 
     static let stoppedEarly = "Stopped before it finished. Try again."
+
+    /// True for words that can only mean the reply on screen: a change of its size, colour or weight, or "get rid of
+    /// that" and the other words that clear a reply. "Close it", "hide that" or "move it left" can mean a window too.
+    static func changesOnlyAReply(_ words: String) -> Bool {
+        guard let followUp = Reply.parseFollowUp(words) else { return false }
+        let style = followUp.style
+        if style.scale != nil || style.color != nil || style.background != nil || style.bold != nil || style.italic != nil {
+            return true
+        }
+        let said = CommandPhrase.normalized(CommandPhrase.droppingClosers(words))
+            .replacingOccurrences(of: #"[,.!?;:]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:(?:okay|ok|nice|um|uh|so|please|actually|just|can you|could you)\s+)+"#,
+                                  with: "", options: .regularExpression)
+        return followUp.dismiss && ["get rid of that", "get rid of it", "dismiss", "dismiss that", "dismiss it",
+                                    "clear the reply", "clear reply"].contains(said)
+    }
 
     /// What the status line says about a waiting request that will not run: the rest of "open Calculator and …"
     /// when the open did not finish, or anything waiting on an assistant that was stopped or closed.
@@ -1453,17 +1479,18 @@ final class Session: ObservableObject {
                     state.windows.contains { $0.pid == pid && !$0.bounds.intersection(display.bounds).isEmpty }
             }
             releaseBar()
-            if let front = NSWorkspace.shared.frontmostApplication, visible(front.processIdentifier) {
+            @MainActor func inFront() -> Bool {
+                if let appInFront { return appInFront(target) }
+                guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+                return visible(front.processIdentifier)
+            }
+            if inFront() {
                 return Action(action: .done, message: "\(target.name) is already in front")
             }
             worker.progress = "Opening \(target.name)"
             try Task.checkCancellation()
             defer { inputLane.didChangeDesktop() }
-            if let appLaunch {
-                try await appLaunch(target)
-            } else {
-                try await bringToFront(target, display: display, visible: visible)
-            }
+            try await bringToFront(target, display: display, visible: visible, inFront: inFront)
             return Action(action: .done, message: "\(target.name) is in front")
         }
     }
@@ -1471,10 +1498,17 @@ final class Session: ObservableObject {
     /// Opens the app and returns once it is in front with a window on this display. The app can come to the front
     /// before Launch Services reports the launch, so the front app is watched too. The launch is never waited on past
     /// a deadline: a launch that never reports back ends the request with a message instead of holding it.
-    private func bringToFront(_ target: AppTarget, display: Desktop, visible: @escaping @MainActor (pid_t) -> Bool) async throws {
+    private func bringToFront(_ target: AppTarget, display: Desktop, visible: @escaping @MainActor (pid_t) -> Bool,
+                              inFront: @escaping @MainActor () -> Bool) async throws {
         let launch = LaunchProgress()
+        let standIn = appLaunch
         let opening = Task { @MainActor in
             do {
+                if let standIn {
+                    try await standIn(target)
+                    launch.done = true
+                    return
+                }
                 let app = try await target.open(display: display)
                 for _ in 0..<60 {
                     try Task.checkCancellation()
@@ -1498,7 +1532,7 @@ final class Session: ObservableObject {
             try Task.checkCancellation()
             if launch.done { return }
             if let error = launch.error { throw error }
-            if let front = NSWorkspace.shared.frontmostApplication, visible(front.processIdentifier) { return }
+            if inFront() { return }
             guard ContinuousClock.now < deadline else { throw UserIssue("\(target.name) didn’t come to the front. Try again.") }
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -1572,11 +1606,22 @@ final class Session: ObservableObject {
     private func enterCalculatorKeys(_ keys: String, worker: Worker, display: Desktop, review: Bool,
                                      offline: Bool) async throws -> Action? {
         if let done = standIn?(.calculatorKeys(keys)) { return done }
-        guard Workspace(display).frontBundle?.lowercased() == Calculator.bundle else {
+        let front = Workspace(display).frontBundle ?? "none"
+        KeyReport.route("Calculator route started for keys \(keys), front app \(front)")
+        guard front.lowercased() == Calculator.bundle else {
+            KeyReport.route("Calculator route ended: Calculator is not in front, nothing pressed"
+                            + (offline ? ", the reply asks to bring it forward" : ", the request goes on to the model"))
             if offline { throw UserIssue("Bring Calculator to the front, then try again.") }
             return nil
         }
-        return try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+        do {
+            let pressed = try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+            KeyReport.route("Calculator route ended with the reply “\(pressed.message ?? "")”")
+            return pressed
+        } catch {
+            KeyReport.route("Calculator route ended without pressing all keys: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     /// Enters "add 2 and 2" in Calculator when it is in front, after the same review as pressing its keys, and answers
@@ -1592,6 +1637,10 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
+            // The bar lets go of the keyboard and stays out of the way while the keys go, as for a shortcut.
+            releaseBar()
+            setBarVisible(false)
+            defer { setBarVisible(true) }
             let seen = try await Calculator.enter(expression, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
@@ -1611,6 +1660,9 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Press \(keys) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
+            releaseBar()
+            setBarVisible(false)
+            defer { setBarVisible(true) }
             let seen = try await Calculator.press(keys, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
@@ -1656,6 +1708,8 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(step, worker: worker, required: review || question != nil, question: question)
             try await ActionPace.current.beforeInput()
+            // A click on "Allow once" gives the bar the keyboard; it lets go before the bar hides.
+            releaseBar()
             setBarVisible(false)
             defer { setBarVisible(true) }
             await Task.yield()
@@ -1923,6 +1977,11 @@ final class Session: ObservableObject {
                     worker.fly(step, in: display.bounds.size, duration: 5)
                 }
                 return told(step)
+            }
+            // ⌘L reaches the address bar only in a web browser; anywhere else it does something unrelated.
+            if step.action == .key, KeyShortcut.named(step.text ?? "")?.browsersOnly == true,
+               !ShortcutRequest.isBrowser(state.frontBundle) {
+                throw UserIssue(ShortcutRequest.needsBrowser)
             }
             guard effective.allowActions && AXIsProcessTrusted() else {
                 if step.x != nil { worker.fly(step, in: display.bounds.size, duration: 5) }

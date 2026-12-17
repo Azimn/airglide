@@ -3,7 +3,14 @@ namespace Airglide;
 /// A request to click one named control, optionally in a named app.
 sealed record NamedClick(string Label, string? App)
 {
-    public static NamedClick? Parse(string prompt)
+    /// A click on one label. A label with “and” in it reads as two requests, as in “click Save and close the window”.
+    public static NamedClick? Parse(string prompt) => Parse(prompt, joined: false);
+
+    /// The same words with “and” allowed in the label, as in “click Find and Replace”. They are a click
+    /// only when one control has that label.
+    public static NamedClick? Literal(string prompt) => Parse(prompt, joined: true);
+
+    static NamedClick? Parse(string prompt, bool joined)
     {
         var match = Regex.Match(prompt,
             @"^(?:(?:please|can you|could you) )?click (?:on )?(?:the )?(.+?)(?: button)?(?: in (.+?))?[.!?]*\z",
@@ -11,10 +18,25 @@ sealed record NamedClick(string Label, string? App)
         if (!match.Success) return null;
         string raw = match.Groups[1].Value;
         if (new System.Globalization.StringInfo(raw).LengthInTextElements > 80 ||
-            raw.ToLowerInvariant().Contains(" and ")) return null;
+            !joined && raw.ToLowerInvariant().Contains(" and ")) return null;
         string label = raw.Trim('"', '“', '”', ' ');
         if (label.Length == 0) return null;
         return new(label, match.Groups[2].Success ? match.Groups[2].Value : null);
+    }
+
+    static readonly Regex heardIn = new(
+        @"^(?<head>(?:(?:please|can you|could you) )?(?:click|press|tap|point to|where is|find|locate|show me|highlight)\b.*[^\s,]),? (?:and the|and|an|inn|on) (?<app>[^,]+?)[.!?]*\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// Speech recognition often hears “in Calculator” as “and Calculator”, “an”, “inn”, “on” or “and the”.
+    /// The request as it reads with “in” and the words after the last of them, which are the app only
+    /// when they name one. A request that already says “in” is left as it is.
+    public static (string Request, string App)? HeardIn(string prompt)
+    {
+        if (heardIn.Match(prompt.Trim()) is not { Success: true } match ||
+            match.Groups["head"].Value.Contains(" in ", StringComparison.OrdinalIgnoreCase)) return null;
+        string app = match.Groups["app"].Value.Trim();
+        return app.Length == 0 ? null : (match.Groups["head"].Value + " in " + app, app);
     }
 }
 

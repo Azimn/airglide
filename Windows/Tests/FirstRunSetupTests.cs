@@ -698,7 +698,7 @@ public class ExistingProfileSetupTests
         string file = MakeLibraryFile();
         var store = new FakeKeyStore();
         var model = new ProfileSetupModel(new Preferences(), keyStore: store, file: file);
-        Assert.Equal("Enter an API key to discover models or run commands.", model.KeyStatusLabel);
+        Assert.Equal("Cloud providers need an API key. A model server on this PC needs none.", model.KeyStatusLabel);
         model.SelectProvider(Profile.Custom);
         Assert.Equal(Profile.Endpoints[Profile.Custom], model.Draft.Endpoint);
         Assert.True(model.IsLocalEndpoint);

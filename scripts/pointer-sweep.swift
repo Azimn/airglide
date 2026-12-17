@@ -4,14 +4,15 @@ import ApplicationServices
 // Drives the real pointer over the running app: a slow sweep across the display,
 // repeated passes over the mark, a hover, a click and a drag of the mark.
 // Exits 0 when the app is still running at the end, 1 when it died.
-// Modes: idle, tasks, setup (the first-run window's checks, then the idle sweep)
-// and setup-only (the first-run window's checks alone).
+// Modes: idle, tasks, setup (the first-run window's checks, then the idle sweep),
+// setup-only (the first-run window's checks alone), open-again (requests that open apps again)
+// and keys-land (keys sent to Safari opened again and to Calculator, which must all land).
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 2, let pid = pid_t(arguments[1]) else {
-    print("usage: pointer-sweep <pid> [screenshot-directory] [idle|tasks|setup|setup-only]")
+    print("usage: pointer-sweep <pid> [screenshot-directory] [idle|tasks|setup|setup-only|open-again|keys-land]")
     exit(2)
 }
 let shots = arguments.count >= 3 ? arguments[2] : nil
@@ -109,6 +110,18 @@ if mode == "setup" || mode == "setup-only" {
         check("the first-run window")
         finish()
     }
+}
+
+if mode == "open-again" {
+    runOpenAgain()
+    check("the requests that open apps again")
+    finish()
+}
+
+if mode == "keys-land" {
+    runKeysLand()
+    check("the keys sent to Safari opened again and to Calculator")
+    finish()
 }
 
 let probe = CGPoint(x: 200, y: 300)
@@ -481,6 +494,37 @@ func setupWindow() -> ListedWindow? {
         .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
 }
 
+/// The first-run window's frame and its display's visible area as the app last reported them (Cocoa coordinates).
+/// The app reads the visible area when it changes, as when the Dock resizes for an app that opened; the sweep's
+/// own copy is read once when it starts.
+func reportedFrames() -> (frame: CGRect, visible: CGRect)? {
+    guard let shots else { return nil }
+    let text = ["app-errors.log", "app.log"].compactMap { try? String(contentsOfFile: "\(shots)/\($0)", encoding: .utf8) }
+        .joined(separator: "\n")
+    let pattern = #"window "Airglide Permissions".*frame (-?\d+),(-?\d+) (\d+)x(\d+), visible area (-?\d+),(-?\d+) (\d+)x(\d+)"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    var last: (CGRect, CGRect)?
+    for line in text.split(separator: "\n") {
+        let line = String(line)
+        guard let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)), match.numberOfRanges == 9 else { continue }
+        let numbers = (1...8).compactMap { Range(match.range(at: $0), in: line).flatMap { Double(line[$0]) } }
+        guard numbers.count == 8 else { continue }
+        last = (CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]),
+                CGRect(x: numbers[4], y: numbers[5], width: numbers[6], height: numbers[7]))
+    }
+    return last
+}
+
+/// Whether the first-run window lies inside the visible area: by the app's latest report when there is one,
+/// otherwise by the window server's bounds against the sweep's own copy of the visible area.
+func windowInside(_ listed: ListedWindow) -> Bool {
+    if let reported = reportedFrames() {
+        print("sweep: the app reports the window at \(describe(reported.frame)) in a visible area of \(describe(reported.visible)) (Cocoa)")
+        return reported.visible.insetBy(dx: -0.5, dy: -0.5).contains(reported.frame)
+    }
+    return visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(listed.bounds)
+}
+
 /// The display's visible area (without menu bar and Dock) in Quartz coordinates.
 var visibleQuartz: CGRect {
     CGRect(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY, width: visible.width, height: visible.height)
@@ -661,7 +705,7 @@ func checkSetupWindow() {
     }
     print("sweep: first-run window \(window.text)")
     print("sweep: visible area \(describe(visibleQuartz)) (Quartz), \(describe(visible)) (Cocoa); display \(describe(frame))")
-    let inside = visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(window.bounds)
+    let inside = windowInside(window)
     print("sweep: first-run window inside the visible area: \(inside)")
     if !inside { fail("the first-run window at \(describe(window.bounds)) is not inside the visible area \(describe(visibleQuartz))") }
     _ = captureWindow(window.id, "setup-1-window")
@@ -730,8 +774,8 @@ func checkSetupWindow() {
         return
     }
     // As on a Mac where another app is in front: the click below is the one that brings the window forward.
-    if !bringFinderForward(element) {
-        fail("Finder could not be put in front before the first click on the walkthrough")
+    if !bringAnotherAppForward(element) {
+        fail("another app could not be put in front before the first click on the walkthrough")
     }
     reportHits(point)
     let before = captureWindow(window.id, "setup-2-window-before-click")
@@ -751,7 +795,7 @@ func checkSetupWindow() {
     let now = after.map { describe($0.bounds) } ?? "gone"
     print("sweep: after one click: walkthrough open \(opened), window image changed \(changed), window \(now) (was \(describe(window.bounds)))")
     reportKeyState("after one click", element)
-    if let after, !visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(after.bounds) {
+    if let after, !windowInside(after) {
         fail("after the click the first-run window at \(describe(after.bounds)) is not inside the visible area")
     }
     if !opened {
@@ -769,39 +813,50 @@ func checkSetupWindow() {
     if mode == "setup-only" { checkButtonClick(element) }
 }
 
-/// Puts Finder in front with one click on the desktop beside the first-run window, as a person does, waits until
-/// the window has lost the keyboard, then watches that Airglide leaves the front to Finder for 2.5 seconds.
+/// Puts another app in front, as when the person switches to it: Calculator, opened through Launch Services with
+/// its window minimised so nothing covers the first-run window. A click on the wallpaper would not do: macOS can
+/// move every window aside to show the desktop. Waits until the first-run window has lost the keyboard, then
+/// watches that Airglide leaves the front to the other app for 2.5 seconds.
 /// True when the next click on the window is the one that brings it forward.
-func bringFinderForward(_ window: AXUIElement) -> Bool {
+func bringAnotherAppForward(_ window: AXUIElement) -> Bool {
     guard let listed = setupWindow() else { return false }
-    let spot = CGPoint(x: max(24, listed.bounds.minX / 2), y: visibleQuartz.midY)
-    guard !listed.bounds.contains(spot) else {
-        print("sweep: no desktop beside the first-run window to click")
-        return false
-    }
-    glide(from: pointer(), to: spot, steps: 12)
-    usleep(100_000)
-    post(.leftMouseDown, spot)
-    usleep(60_000)
-    post(.leftMouseUp, spot)
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-a", "Calculator"]
+    try? task.run()
+    task.waitUntilExit()
     var lost = false
-    for _ in 0..<10 where !lost {
+    for _ in 0..<15 where !lost {
         usleep(200_000)
         lost = !isKey(window)
     }
+    if let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first {
+        let app = AXUIElementCreateApplication(calculator.processIdentifier)
+        for other in (axValue(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+            _ = AXUIElementSetAttributeValue(other, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        }
+    }
+    usleep(800_000)
     var kept = lost
     for _ in 0..<10 where kept {
         usleep(250_000)
         kept = !isKey(window) && axBool(application, kAXFrontmostAttribute) != "true"
     }
-    let moved = setupWindow().map { $0.bounds != listed.bounds } ?? true
+    // Still on screen where it was: listed by the window server, at the same left edge and width. Its height may
+    // follow a visible area that changed when the Dock resized; macOS moving windows aside removes it from the list.
+    let now = setupWindow()
+    let shown = now.map { abs($0.bounds.minX - listed.bounds.minX) < 2 && abs($0.bounds.width - listed.bounds.width) < 2
+        && $0.bounds.intersection(listed.bounds).height >= listed.bounds.height * 0.9 } ?? false
+    if let now, now.bounds != listed.bounds {
+        print("sweep: the window resized itself from \(describe(listed.bounds)) to \(describe(now.bounds))")
+    }
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
     let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
-    print("sweep: one click on the desktop at \(Int(spot.x)),\(Int(spot.y)): front app \(front), "
-          + "the window lost the keyboard \(lost), Airglide left the front to it for 2.5 s \(kept), the window moved \(moved)")
+    print("sweep: Calculator opened and minimised: front app \(front), the window lost the keyboard \(lost), "
+          + "Airglide left the front to it for 2.5 s \(kept), the window still on screen where it was \(shown)")
     if lost && !kept { fail("Airglide took the front back after another app was brought forward") }
-    if moved { fail("the click on the desktop moved the first-run window") }
-    return lost && kept && !moved
+    if !shown { fail("the first-run window is no longer on screen where it was after another app came forward") }
+    return lost && kept && shown
 }
 
 /// One click on "Run desktop actions without asking each time" while another app is in front must not change it:
@@ -818,8 +873,8 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
         return
     }
     let before = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
-    guard bringFinderForward(window) else {
-        fail("Finder could not be put in front, so the checkbox was not clicked")
+    guard bringAnotherAppForward(window) else {
+        fail("another app could not be put in front, so the checkbox was not clicked")
         return
     }
     // The box itself, at the start of the control, where a person aims.
@@ -833,29 +888,42 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
     usleep(1_000_000)
     capture("setup-4-after-one-click-on-the-checkbox")
     let after = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
-    print("sweep: checkbox before \(before.map(String.init) ?? "?"), after one click while Finder was in front \(after.map(String.init) ?? "?")")
+    print("sweep: checkbox before \(before.map(String.init) ?? "?"), after one click while another app was in front \(after.map(String.init) ?? "?")")
     reportKeyState("after the click on the checkbox", window)
     if before == nil || before != after {
         fail("one click on Run desktop actions without asking each time, while another app was in front, changed it")
     }
 }
 
-/// One click on Skip for now, a plain button whose effect can't be missed: the first-run window closes.
+/// One click on the findings' Manage Models… button, a plain button of the same kind as the Enable buttons, whose
+/// effect can't be missed and raises no system prompt: the first-run window closes and Settings opens.
 func checkButtonClick(_ window: AXUIElement) {
-    guard let skip = axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix("Skip for now") })?.element,
-          let box = axFrame(skip) else {
-        fail("there is no Skip for now button in the first-run window")
+    let title = "Manage Models"
+    let find = { axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix(title) }) }
+    guard var found = find(), var box = axFrame(found.element) else {
+        fail("there is no \(title)… button in the first-run window")
         return
+    }
+    // The findings sit at the top of the region the walkthrough check scrolled down: scroll back up first.
+    if let listed = setupWindow(), !shownArea(found.ancestors, window: listed).insetBy(dx: 2, dy: 2).intersects(box) {
+        let over = shownArea(found.ancestors, window: listed)
+        print("sweep: \(title)… at \(describe(box)) is out of view; scrolling up")
+        scroll(at: CGPoint(x: over.midX, y: over.midY), lines: 10)
+        scroll(at: CGPoint(x: over.midX, y: over.midY), lines: 10)
+        if let again = find(), let frame = axFrame(again.element) {
+            found = again
+            box = frame
+        }
     }
     let shown = box.intersection(visibleQuartz)
     guard !shown.isNull, shown.width >= 4, shown.height >= 4 else {
-        fail("Skip for now at \(describe(box)) is not on screen")
+        fail("\(title)… at \(describe(box)) is not on screen")
         return
     }
     let point = CGPoint(x: shown.midX, y: shown.midY)
-    print("sweep: Skip for now at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
-    if !bringFinderForward(window) {
-        fail("Finder could not be put in front before the click on Skip for now")
+    print("sweep: \(title)… at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
+    if !bringAnotherAppForward(window) {
+        fail("another app could not be put in front before the click on \(title)…")
     }
     reportHits(point)
     glide(from: pointer(), to: point, steps: 16)
@@ -864,8 +932,479 @@ func checkButtonClick(_ window: AXUIElement) {
     usleep(60_000)
     post(.leftMouseUp, point)
     usleep(1_500_000)
-    capture("setup-5-after-one-click-on-skip")
+    capture("setup-5-after-one-click-on-manage-models")
     let names = listedWindows().filter { $0.pid == pid && $0.layer == 0 }.map { "\"\($0.name)\"" }
-    print("sweep: after one click on Skip for now, the app's windows: \(names.joined(separator: ", "))")
-    if names.contains("\"Airglide Permissions\"") { fail("one click on Skip for now did not close the first-run window") }
+    print("sweep: after one click on \(title)…, the app's windows: \(names.joined(separator: ", "))")
+    if names.contains("\"Airglide Permissions\"") || !names.contains("\"Airglide Settings\"") {
+        fail("one click on \(title)… on a window without the keyboard did not close setup and open Settings")
+    }
+}
+
+// MARK: - Opening apps again in one session
+
+/// A request typed in the command field as a person types it: one key down and up for each character, from the
+/// hardware state, 30 ms apart. The field is read back before Return; when the keys did not land, its value is set
+/// through accessibility. False when the request could not be typed.
+func typeRequest(_ text: String) -> Bool {
+    openField()
+    let source = CGEventSource(stateID: .hidSystemState)
+    for unit in text.utf16 {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+            var character = unit
+            event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
+            event.post(tap: .cghidEventTap)
+            usleep(30_000)
+        }
+    }
+    usleep(300_000)
+    let field = axFind(application) { axString($0, kAXRoleAttribute) == kAXTextFieldRole }?.element
+    var typed = field.flatMap { axString($0, kAXValueAttribute) } ?? ""
+    if !typed.contains(text), let field {
+        _ = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString)
+        usleep(300_000)
+        typed = axString(field, kAXValueAttribute) ?? ""
+    }
+    print("sweep: the command field holds \"\(typed)\"\(field == nil ? " (no text field found)" : "")")
+    guard typed.contains(text) else { return false }
+    key(36)
+    return true
+}
+
+/// Waits, checking every quarter second that the app is still running. False as soon as it is gone.
+func staysAlive(for seconds: Double, until done: () -> Bool = { false }) -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        guard alive() else { return false }
+        if done() { return true }
+        usleep(250_000)
+    }
+    return alive()
+}
+
+func frontApp() -> String {
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    return NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+}
+
+/// The words an app shows, as its accessibility elements give them.
+func shownTexts(of element: AXUIElement, limit: Int = 8) -> [String] {
+    var found: [String] = []
+    _ = axFind(element) { node in
+        if found.count < limit, axString(node, kAXRoleAttribute) == kAXStaticTextRole,
+           let value = axString(node, kAXValueAttribute), !value.isEmpty {
+            found.append("\"\(value.prefix(80))\"")
+        }
+        return false
+    }
+    return found
+}
+
+func calculatorDisplay() -> String {
+    guard let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first else {
+        return "Calculator is not running"
+    }
+    let texts = shownTexts(of: AXUIElementCreateApplication(calculator.processIdentifier), limit: 4)
+    return texts.isEmpty ? "nothing readable" : texts.joined(separator: " ")
+}
+
+/// Copies the app's new crash reports into the sweep record and prints the start of each.
+func keepCrashReports(since start: Date) {
+    let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/DiagnosticReports")
+    for _ in 0..<20 {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let reports = files.filter { file in
+            let changed = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return file.lastPathComponent.hasPrefix("Airglide") && changed >= start
+        }
+        if !reports.isEmpty {
+            for report in reports {
+                if let shots {
+                    try? FileManager.default.copyItem(at: report, to: URL(fileURLWithPath: shots).appendingPathComponent(report.lastPathComponent))
+                }
+                print("sweep: crash report \(report.lastPathComponent), first 40 lines:")
+                let text = (try? String(contentsOf: report, encoding: .utf8)) ?? ""
+                for line in text.split(separator: "\n", omittingEmptySubsequences: false).prefix(40) {
+                    print("    \(line)")
+                }
+            }
+            return
+        }
+        usleep(500_000)
+    }
+    print("sweep: no crash report from Airglide appeared within 10 seconds")
+}
+
+func died(after request: String, since start: Date) -> Never {
+    fail("Airglide died after \u{201C}\(request)\u{201D}")
+    keepCrashReports(since: start)
+    finish()
+}
+
+/// The requests that crashed builds made with the Command Line Tools on a Mac: opening an app that is already
+/// running, or opening apps again in the same session. Each is typed in the command field; the app must stay up.
+/// Last, with Calculator quit, a sum after its launch must show in Calculator and in Airglide.
+func runOpenAgain() {
+    let start = Date()
+    let steps: [(request: String, seconds: Double)] = [
+        ("open calculator", 6), ("press 7", 3), ("can you hear me", 3),
+        ("open safari and mail", 8), ("open calculator", 6), ("can you hear me", 3)
+    ]
+    var previous = "launch"
+    for step in steps {
+        guard alive() else { died(after: previous, since: start) }
+        guard typeRequest(step.request) else {
+            fail("could not type the request \u{201C}\(step.request)\u{201D}")
+            previous = step.request
+            continue
+        }
+        print("sweep: sent \"\(step.request)\"")
+        let calculatorInFront = { frontApp() == "Calculator" }
+        let up = step.request == "open calculator"
+            ? staysAlive(for: step.seconds, until: calculatorInFront) && staysAlive(for: 1)
+            : staysAlive(for: step.seconds)
+        let texts = up ? shownTexts(of: application).joined(separator: " ") : "none"
+        var line = "sweep: after \"\(step.request)\": Airglide running \(alive()), front app \(frontApp()), Airglide shows \(texts)"
+        if step.request == "press 7" { line += ", Calculator shows \(calculatorDisplay())" }
+        if step.request == "can you hear me" { line += ", reply read \(texts.contains("I can read your message"))" }
+        print(line)
+        guard up else { died(after: step.request, since: start) }
+        previous = step.request
+    }
+
+    // Two steps in one request, the first launching Calculator: the sum waits for that launch and must finish with it.
+    let sum = "open calculator and add 2 and 2"
+    guard alive() else { died(after: previous, since: start) }
+    quitCalculator()
+    guard typeRequest(sum) else { return fail("could not type the request \u{201C}\(sum)\u{201D}") }
+    print("sweep: sent \"\(sum)\"")
+    let answer = "2 plus 2 is 4"
+    let answered = { shownTexts(of: application, limit: 20).joined(separator: " ").contains(answer) }
+    let up = staysAlive(for: 12, until: { answered() && calculatorShows("4") }) && staysAlive(for: 1)
+    let texts = up ? shownTexts(of: application, limit: 20).joined(separator: " ") : "none"
+    let display = calculatorDisplay()
+    print("sweep: after \"\(sum)\": Airglide running \(alive()), front app \(frontApp()), Airglide shows \(texts), " +
+          "Calculator shows \(display)")
+    guard up else { died(after: sum, since: start) }
+    if !texts.contains(answer) || !calculatorShows("4") {
+        fail("after \u{201C}\(sum)\u{201D} Airglide showed \(texts.isEmpty ? "nothing readable" : texts) and Calculator showed \(display)")
+    }
+}
+
+/// Quits Calculator and waits up to five seconds for it to go, so the next request launches it afresh.
+func quitCalculator() {
+    func running() -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").filter { !$0.isTerminated }
+    }
+    running().forEach { $0.terminate() }
+    let end = Date().addingTimeInterval(5)
+    while Date() < end, !running().isEmpty {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+    }
+    running().forEach { $0.forceTerminate() }
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
+    print("sweep: Calculator quit: \(running().isEmpty)")
+}
+
+/// True when one of the texts Calculator shows is the value, leaving out spaces and the direction marks it adds.
+func calculatorShows(_ value: String) -> Bool {
+    guard let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first else {
+        return false
+    }
+    return axFind(AXUIElementCreateApplication(calculator.processIdentifier)) { node in
+        guard axString(node, kAXRoleAttribute) == kAXStaticTextRole, let text = axString(node, kAXValueAttribute) else { return false }
+        let bare = text.unicodeScalars.filter {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && $0.properties.generalCategory != .format
+        }
+        return String(String.UnicodeScalarView(bare)) == value
+    } != nil
+}
+
+// MARK: - Keys that land in an app opened again, in one session
+
+/// Airglide's own words on screen, as Accessibility gives them.
+func airglideTexts() -> [String] {
+    var found: [String] = []
+    _ = axFind(application) { node in
+        if axString(node, kAXRoleAttribute) == kAXStaticTextRole, let value = axString(node, kAXValueAttribute), !value.isEmpty {
+            found.append(value)
+        }
+        return false
+    }
+    return found
+}
+
+/// Waits until Airglide shows one of the texts, for no longer than `seconds`. Returns what it shows then.
+func waitForReply(_ endings: [String], seconds: Double = 12) -> String {
+    let end = Date().addingTimeInterval(seconds)
+    var shown: [String] = []
+    while Date() < end, alive() {
+        shown = airglideTexts()
+        if shown.contains(where: { text in endings.contains { text.contains($0) } }) { break }
+        usleep(250_000)
+    }
+    return shown.map { "\"\($0.prefix(100))\"" }.joined(separator: " ")
+}
+
+/// How much of the app's output the sweep has printed. Top-level values here are set only when the sweep reaches
+/// them, after the scenarios run, so this one lives in a type.
+enum AppLog {
+    static var offset = 0
+}
+
+/// The app's key report lines written since the last call, printed under the step that caused them.
+func printKeyReport() {
+    guard let shots, let data = FileManager.default.contents(atPath: "\(shots)/app.log"), data.count > AppLog.offset else { return }
+    let text = String(decoding: data.subdata(in: AppLog.offset..<data.count), as: UTF8.self)
+    AppLog.offset = data.count
+    for line in text.split(separator: "\n") where line.contains("key report:") {
+        print("    \(line.prefix(1400))")
+    }
+}
+
+/// The first element under `root`, depth first in the order the app gives its children, that matches, looking no
+/// deeper than `depth` and inside no element that `skip` rejects.
+func axFirst(_ root: AXUIElement, depth: Int = 12, skip: (AXUIElement) -> Bool = { _ in false },
+             _ match: (AXUIElement) -> Bool) -> (element: AXUIElement, ancestors: [AXUIElement])? {
+    var stack: [(AXUIElement, [AXUIElement])] = [(root, [])]
+    var visited = 0
+    while let entry = stack.popLast(), visited < 3000 {
+        let (element, ancestors) = entry
+        visited += 1
+        if match(element) { return (element, ancestors) }
+        guard ancestors.count < depth, !skip(element) else { continue }
+        // The first child comes off the stack first.
+        for child in axChildren(element).reversed() { stack.append((child, ancestors + [element])) }
+    }
+    return nil
+}
+
+var safariBundle: String { "com.apple.Safari" }
+
+func running(_ bundle: String) -> NSRunningApplication? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
+}
+
+/// Quits the app and waits until it is gone, forcing it after ten seconds.
+func quit(_ bundle: String) {
+    guard let app = running(bundle) else { return }
+    let appPid = app.processIdentifier
+    app.terminate()
+    let end = Date().addingTimeInterval(10)
+    while kill(appPid, 0) == 0 && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2)) }
+    if kill(appPid, 0) == 0 {
+        app.forceTerminate()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
+    }
+}
+
+func openFile(_ path: String, in appName: String) {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-a", appName] + (path.isEmpty ? [] : [path])
+    try? task.run()
+    task.waitUntilExit()
+}
+
+/// A page of a few hundred lines, so a page down always has somewhere to go.
+func writeLongPage() -> String {
+    let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("airglide-long-page.html")
+    var lines = ["<!doctype html>", "<html><head><meta charset=\"utf-8\"><title>Long page</title></head><body>",
+                 "<h1>Long page</h1>"]
+    for number in 1...400 {
+        lines.append("<p>Line \(number): a long page for the keys Airglide sends, so that a page down always has somewhere to go.</p>")
+    }
+    lines.append("</body></html>")
+    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    return path
+}
+
+/// What Safari's focused window shows over Accessibility: its windows, title and tabs, and where its page is scrolled.
+struct SafariState {
+    var windows = 0
+    var title = ""
+    var tabs: Int?
+    var scrollBar: Double?
+    var firstLineY: CGFloat?
+
+    var tabsText: String { tabs.map(String.init) ?? "none shown" }
+}
+
+func safariState() -> SafariState? {
+    guard let safari = running(safariBundle) else { return nil }
+    let app = AXUIElementCreateApplication(safari.processIdentifier)
+    _ = AXUIElementSetMessagingTimeout(app, 3)
+    let windows = (axValue(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    guard let window = axElement(axValue(app, kAXFocusedWindowAttribute)) ?? windows.first else { return nil }
+    var state = SafariState(windows: windows.count, title: axString(window, kAXTitleAttribute) ?? "")
+    // The tab bar is among the window's own controls, never inside the page.
+    let isPage = { (element: AXUIElement) in axString(element, kAXRoleAttribute) == "AXWebArea" }
+    if let bar = axFirst(window, depth: 6, skip: isPage, { axString($0, kAXRoleAttribute) == kAXTabGroupRole })?.element {
+        state.tabs = axChildren(bar).filter { axString($0, kAXRoleAttribute) == kAXRadioButtonRole }.count
+    }
+    if let page = axFirst(window, skip: isPage, isPage) {
+        if let area = page.ancestors.last(where: { axString($0, kAXRoleAttribute) == kAXScrollAreaRole }),
+           let scrollBar = axElement(axValue(area, kAXVerticalScrollBarAttribute)) {
+            state.scrollBar = (axValue(scrollBar, kAXValueAttribute) as? NSNumber)?.doubleValue
+        }
+        if let line = axFirst(page.element, { axString($0, kAXValueAttribute)?.hasPrefix("Line 1:") == true })?.element {
+            state.firstLineY = axFrame(line)?.minY
+        }
+    }
+    return state
+}
+
+func describe(_ state: SafariState?) -> String {
+    guard let state else { return "Safari could not be read" }
+    return "\(state.windows) window(s), title \"\(state.title)\", tabs \(state.tabsText), scroll bar "
+        + (state.scrollBar.map { String(format: "%.3f", $0) } ?? "unread") + ", first line at y "
+        + (state.firstLineY.map { String(Int($0)) } ?? "unread")
+}
+
+/// Whether the page moved between two readings: the scroll bar went down, or the first line went up.
+func pageMoved(from before: SafariState?, to after: SafariState?) -> Bool? {
+    guard let before, let after else { return nil }
+    var signals: [Bool] = []
+    if let start = before.scrollBar, let end = after.scrollBar { signals.append(end > start + 0.001) }
+    if let start = before.firstLineY, let end = after.firstLineY { signals.append(end < start - 40) }
+    return signals.isEmpty ? nil : signals.contains(true)
+}
+
+/// Safari's front window as the window server draws it, saved in the sweep record.
+func safariWindowImage(_ name: String) -> Data? {
+    guard let safari = running(safariBundle),
+          let window = listedWindows().filter({ $0.pid == safari.processIdentifier && $0.layer == 0 })
+            .max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }) else { return nil }
+    return captureWindow(window.id, name)
+}
+
+/// Whether a tab or window opened between two readings, or the window's title changed as it does for a new tab.
+func tabOpened(from before: SafariState?, to after: SafariState?) -> Bool {
+    guard let before, let after else { return false }
+    return after.windows > before.windows || (after.tabs ?? 1) > (before.tabs ?? 1) || after.title != before.title
+}
+
+/// Quits Safari, opens it again on the long page and waits until that page is in front.
+func openSafariAgain(on page: String) -> Bool {
+    quit(safariBundle)
+    openFile(page, in: "Safari")
+    let end = Date().addingTimeInterval(25)
+    while Date() < end {
+        if frontApp() == "Safari", let state = safariState(), state.title.contains("Long page") {
+            usleep(800_000)
+            return true
+        }
+        usleep(300_000)
+    }
+    print("sweep: Safari did not show the long page in front: front app \(frontApp()), \(describe(safariState()))")
+    return false
+}
+
+/// The digits Calculator's display shows, as Accessibility gives its texts.
+func calculatorNumbers() -> [String] {
+    guard let calculator = running("com.apple.calculator") else { return [] }
+    let app = AXUIElementCreateApplication(calculator.processIdentifier)
+    _ = AXUIElementSetMessagingTimeout(app, 3)
+    var found: [String] = []
+    _ = axFind(app) { node in
+        if axString(node, kAXRoleAttribute) == kAXStaticTextRole, let value = axString(node, kAXValueAttribute) {
+            let number = value.filter { $0.isNumber || $0 == "." }
+            if !number.isEmpty { found.append(number) }
+        }
+        return false
+    }
+    return found
+}
+
+/// Types a request to Calculator and checks both the reply and what the display then shows.
+func calculatorStep(_ request: String, reply expected: String, display number: String) {
+    guard typeRequest(request) else {
+        fail("could not type the request \u{201C}\(request)\u{201D}")
+        return
+    }
+    let shown = waitForReply([expected, "to Calculator", "Calculator to the front", "stayed with Airglide"])
+    usleep(400_000)
+    let display = calculatorNumbers()
+    let landed = shown.contains(expected) && display.contains(number)
+    print("sweep: \"\(request)\": Airglide says \(shown); Calculator shows \(display); "
+          + (landed ? "landed" : "did not land (expected \u{201C}\(expected)\u{201D} and \(number) on the display)"))
+    printKeyReport()
+    if !landed { fail("\u{201C}\(request)\u{201D} did not land in Calculator: Airglide says \(shown), the display shows \(display)") }
+}
+
+/// In one session, three times: Safari quit and opened again on a long page, then "scroll down" and "open a new tab"
+/// typed as requests. Each key must reach Safari, as its page and its tabs show, and Airglide must say it pressed it.
+/// Then Calculator: "press 7" on a cleared display, a sum, and "press 7" again, each checked on the display.
+/// Requests are typed, so Airglide's bar has the keyboard while one is typed and lets go when it is sent; a spoken
+/// request never gives the bar the keyboard. Scrolling comes first, so the page it scrolls is the long page.
+func runKeysLand() {
+    let start = Date()
+    let page = writeLongPage()
+    for round in 1...3 {
+        guard alive() else { died(after: "round \(round)", since: start) }
+        guard openSafariAgain(on: page) else {
+            fail("round \(round): Safari did not open again on the long page")
+            continue
+        }
+        printKeyReport()
+
+        let beforeScroll = safariState()
+        let imageBefore = safariWindowImage("round-\(round)-before-scroll")
+        if typeRequest("scroll down") {
+            let shown = waitForReply(["Pressed page down in Safari", "Sent page down to Safari", "Safari to the front",
+                                      "stayed with Airglide"])
+            var afterScroll = safariState()
+            for _ in 0..<8 where pageMoved(from: beforeScroll, to: afterScroll) != true {
+                usleep(250_000)
+                afterScroll = safariState()
+            }
+            // Without a scroll bar or a line to read, the window's picture tells.
+            var moved = pageMoved(from: beforeScroll, to: afterScroll)
+            if moved == nil, let imageBefore, let imageAfter = safariWindowImage("round-\(round)-after-scroll") {
+                moved = imageAfter != imageBefore
+                print("sweep: round \(round): the page's position could not be read, so its window pictures were compared")
+            }
+            let landed = moved == true && shown.contains("Pressed page down in Safari")
+            print("sweep: round \(round) \"scroll down\": Airglide says \(shown); the page moved "
+                  + (moved.map { $0 ? "yes" : "no" } ?? "unknown") + " (before: \(describe(beforeScroll)); after: \(describe(afterScroll)))")
+            printKeyReport()
+            if !landed { fail("round \(round): \u{201C}scroll down\u{201D} did not land: Airglide says \(shown), page moved \(moved.map { "\($0)" } ?? "unknown")") }
+        } else {
+            fail("round \(round): could not type the request \u{201C}scroll down\u{201D}")
+        }
+
+        let beforeTab = safariState()
+        if typeRequest("open a new tab") {
+            let shown = waitForReply(["Pressed ⌘T in Safari", "Sent ⌘T to Safari", "Safari to the front", "stayed with Airglide"])
+            var afterTab = safariState()
+            for _ in 0..<8 where !tabOpened(from: beforeTab, to: afterTab) {
+                usleep(250_000)
+                afterTab = safariState()
+            }
+            let opened = tabOpened(from: beforeTab, to: afterTab)
+            let landed = opened && shown.contains("Pressed ⌘T in Safari")
+            print("sweep: round \(round) \"open a new tab\": Airglide says \(shown); a tab opened \(opened ? "yes" : "no") "
+                  + "(before: \(describe(beforeTab)); after: \(describe(afterTab)))")
+            printKeyReport()
+            if !landed { fail("round \(round): \u{201C}open a new tab\u{201D} did not land: Airglide says \(shown), tab opened \(opened)") }
+        } else {
+            fail("round \(round): could not type the request \u{201C}open a new tab\u{201D}")
+        }
+    }
+    quit(safariBundle)
+
+    // Calculator, opened afresh, starts on a cleared display; Escape clears it if it does not.
+    quit("com.apple.calculator")
+    openFile("", in: "Calculator")
+    let end = Date().addingTimeInterval(15)
+    while Date() < end && !(frontApp() == "Calculator" && !calculatorNumbers().isEmpty) { usleep(300_000) }
+    if calculatorNumbers() != ["0"] {
+        key(53)
+        usleep(400_000)
+    }
+    print("sweep: Calculator in front \(frontApp() == "Calculator"), its display shows \(calculatorNumbers())")
+    guard alive() else { died(after: "opening Calculator", since: start) }
+    calculatorStep("press 7", reply: "Pressed 7 in Calculator", display: "7")
+    calculatorStep("add 2 and 2", reply: "2 plus 2 is 4", display: "4")
+    calculatorStep("press 7", reply: "Pressed 7 in Calculator", display: "7")
 }

@@ -142,9 +142,14 @@ sealed class ProfileSetupModel
             if (SameDestination && HasStoredKey) return "Using this profile’s saved key for the new model.";
             if (Original != null && !SameDestination) return "Destination changed. Enter a key for this endpoint if required.";
             if (IsLocalEndpoint) return "Local endpoint — API key optional.";
-            return "Enter an API key to discover models or run commands.";
+            return KeyAdvice;
         }
     }
+
+    /// Under the key field: who needs a key.
+    public const string KeyAdvice = "Cloud providers need an API key. A model server on this PC needs none.";
+    /// Discover without a key at a cloud endpoint, said instead of a request that could only be refused.
+    public const string KeyNeeded = "This provider needs an API key to list its models. Enter one above, or type a model ID yourself.";
 
     public ModelCatalog? LoadedCatalog => (discovery as DiscoveryState.Loaded)?.Catalog;
 
@@ -274,6 +279,13 @@ sealed class ProfileSetupModel
         catch (Exception e)
         {
             Discovery = new DiscoveryState.Failed(e.Message, false, Array.Empty<string>());
+            return;
+        }
+        // A model listing on this PC or the local network needs no key; one in the cloud refuses a request without it.
+        if (secret.Length == 0 && settings.Kind is not (Profile.Custom or Profile.Demo) && !ModelWait.IsLocal(settings))
+        {
+            manualEntryExpanded = true;
+            Discovery = new DiscoveryState.Failed(KeyNeeded, false, Array.Empty<string>());
             return;
         }
         int generation = ++discoveryGeneration;

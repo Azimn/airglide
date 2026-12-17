@@ -1567,10 +1567,12 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
-            try await Calculator.enter(expression, display: display) { [weak worker] action in
+            let seen = try await Calculator.enter(expression, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
             }
+            // The answer is worked out here; it is said as entered only when Calculator's display did not stay as it was.
+            if seen == .unseen { throw UserIssue("Sent \(said) to Calculator, but its display didn’t change.") }
             return Action(action: .done, message: sum.answer)
         }
     }
@@ -1584,11 +1586,15 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Press \(keys) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
-            try await Calculator.press(keys, display: display) { [weak worker] action in
+            let seen = try await Calculator.press(keys, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
             }
-            return Action(action: .done, message: "Pressed \(keys) in Calculator")
+            switch seen {
+            case .confirmed: return Action(action: .done, message: "Pressed \(keys) in Calculator")
+            case .unchecked: return Action(action: .done, message: "Sent \(keys) to Calculator")
+            case .unseen: throw UserIssue("Sent \(keys) to Calculator, but its display didn’t change.")
+            }
         }
     }
 

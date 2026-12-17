@@ -65,17 +65,20 @@ final class WindowRoom: ObservableObject {
 }
 
 /// How a titled window handles clicks while it or the app is not active. By default, as everywhere on macOS, a click
-/// in the content of such a window only brings it forward. A window that takes the first click lets that click reach
-/// the control under it too, and marks it as activating until the next click or key press.
+/// in the content of such a window only brings it forward. A window that takes the first click also presses the button
+/// under that click, and marks it as activating until the next click or key press.
 struct ClickRouting: Equatable {
     enum Outcome: Equatable {
         /// The event goes to the window as usual.
         case deliver
-        /// The window comes forward with the keyboard and the click goes to the control under it.
+        /// The window comes forward with the keyboard and the click goes to what is under it, as in the title bar.
         case bringForwardAndDeliver
+        /// The window comes forward with the keyboard and the button under the click is pressed for it. SwiftUI
+        /// ignores a click that activates its window, whatever the hosting view answers to the first mouse.
+        case bringForwardAndPress
         /// The window comes forward with the keyboard; the click goes nowhere.
         case bringForwardOnly
-        /// The rest of a click that only brought the window forward.
+        /// The rest of a click that brought the window forward.
         case drop
     }
 
@@ -96,14 +99,14 @@ struct ClickRouting: Equatable {
                 activating = false
                 return .deliver
             }
-            if takesFirstClick || !inContent {
+            if !inContent {
                 swallowing = false
-                activating = inContent
+                activating = false
                 return .bringForwardAndDeliver
             }
             swallowing = true
-            activating = false
-            return .bringForwardOnly
+            activating = takesFirstClick
+            return takesFirstClick ? .bringForwardAndPress : .bringForwardOnly
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
             guard swallowing else { return .deliver }
             swallowing = false
@@ -116,6 +119,53 @@ struct ClickRouting: Equatable {
         default:
             return .deliver
         }
+    }
+
+    /// The click that brought the window forward goes to the window after all, with the rest of it.
+    mutating func deliverRest() {
+        swallowing = false
+    }
+}
+
+/// What the click that activates the setup window does to the control under it, found through the window's own
+/// accessibility elements: a button is pressed, a switch is left alone, and anything else gets the click as usual.
+enum FirstClickPress {
+    enum Decision {
+        /// Press this button.
+        case press(AnyObject)
+        /// A switch or a disabled button: the click only brings the window forward.
+        case leave
+        /// No control was found: the click goes to the window.
+        case pass
+    }
+
+    static let buttons: Set<NSAccessibility.Role> = [.button, .disclosureTriangle]
+    /// Never changed by the click that brings the window forward, so turning on actions without review stays deliberate.
+    static let switches: Set<NSAccessibility.Role> = [.checkBox, .radioButton, .slider, .incrementor, .popUpButton,
+                                                      .comboBox, .textField, .textArea]
+
+    /// An element's role and label, for the window report.
+    static func describe(_ element: AnyObject?) -> String {
+        guard let element else { return "nothing" }
+        let role = element.accessibilityRole?()?.rawValue ?? "no role"
+        let label = element.accessibilityLabel?() ?? ""
+        return label.isEmpty ? role : "\(role) \"\(label)\""
+    }
+
+    /// The element under the click and the elements it sits in, nearest first.
+    static func decide(_ hit: Any?) -> Decision {
+        var node: AnyObject? = hit.map { $0 as AnyObject }
+        for _ in 0..<8 {
+            guard let element = node else { return .pass }
+            let role = element.accessibilityRole?()
+            if let role, switches.contains(role) { return .leave }
+            if let role, buttons.contains(role) {
+                return element.isAccessibilityEnabled?() == false ? .leave : .press(element)
+            }
+            if role == .window || role == .application { return .pass }
+            node = element.accessibilityParent?().map { $0 as AnyObject }
+        }
+        return .pass
     }
 }
 
@@ -258,6 +308,10 @@ final class TitledWindow: NSWindow {
     let room = WindowRoom()
     /// How clicks are handled while the window or the app is not active.
     private(set) var clicks = ClickRouting(takesFirstClick: false)
+    /// Told what each click that activated the window did, for `--window-report`.
+    var firstClickReport: ((String) -> Void)?
+    /// Marks a click given to the window again once it has the keyboard.
+    private static let replayNumber = 0x41474C44
     /// The display the window opens on.
     private weak var home: NSScreen?
     /// Whether the window has been placed on its display since it was last presented.
@@ -292,9 +346,17 @@ final class TitledWindow: NSWindow {
     }
 
     /// Shows the window centred on its display at its content's size, in front, with the keyboard when macOS
-    /// lets Airglide take it.
+    /// lets Airglide take it. macOS may turn down the first request of an app without a Dock icon, so it asks
+    /// again after the first turn of the run loop and once more a moment later.
     func present() {
         place()
+        bringForward()
+        DispatchQueue.main.async { [weak self] in self?.askForKeyboardAgain() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.askForKeyboardAgain() }
+    }
+
+    private func askForKeyboardAgain() {
+        guard isVisible, !(isKeyWindow && NSApp.isActive) else { return }
         bringForward()
     }
 
@@ -309,6 +371,7 @@ final class TitledWindow: NSWindow {
 
     /// Brings the window in front and gives it the keyboard.
     func bringForward() {
+        NSApp.activate()
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
         orderFrontRegardless()
@@ -326,16 +389,59 @@ final class TitledWindow: NSWindow {
         if target != frame { setFrame(target, display: isVisible) }
     }
 
-    /// A click on a window that is not key makes it key first. In a window that takes the first click the click
-    /// then goes on to the control under it; otherwise, in the content, it goes nowhere.
+    /// A click on a window that is not key makes it key first. In a window that takes the first click the button
+    /// under the click is then pressed; otherwise, in the content, the click goes nowhere.
     override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .leftMouseUp].contains(event.type), event.eventNumber == Self.replayNumber {
+            // The activating click again: it still counts as activating for a switch that checks.
+            room.activatingClick = true
+            super.sendEvent(event)
+            return
+        }
         let mouse: [NSEvent.EventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp,
                                           .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         let inContent = mouse.contains(event.type) && contentLayoutRect.contains(event.locationInWindow)
         let outcome = clicks.route(event.type, inContent: inContent, windowIsKey: isKeyWindow, appIsActive: NSApp.isActive)
         room.activatingClick = clicks.activating
-        if outcome == .bringForwardAndDeliver || outcome == .bringForwardOnly { bringForward() }
-        if outcome == .deliver || outcome == .bringForwardAndDeliver { super.sendEvent(event) }
+        switch outcome {
+        case .deliver:
+            super.sendEvent(event)
+        case .bringForwardAndDeliver:
+            bringForward()
+            super.sendEvent(event)
+        case .bringForwardAndPress:
+            let point = convertPoint(toScreen: event.locationInWindow)
+            let hit = contentView?.accessibilityHitTest(point)
+            let decision = FirstClickPress.decide(hit)
+            bringForward()
+            switch decision {
+            case .press(let button):
+                let done = button.accessibilityPerformPress?() ?? false
+                firstClickReport?("first click pressed \(FirstClickPress.describe(button)), done \(done)")
+            case .leave:
+                firstClickReport?("first click left \(FirstClickPress.describe(hit.map { $0 as AnyObject })) alone")
+            case .pass:
+                // Nothing under the click says what it is: the window gets the click again once it has the keyboard.
+                firstClickReport?("first click found no control under it (\(FirstClickPress.describe(hit.map { $0 as AnyObject }))); giving it again")
+                let location = event.locationInWindow
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.replayClick(at: location) }
+            }
+        case .bringForwardOnly:
+            bringForward()
+        case .drop:
+            break
+        }
+    }
+
+    private func replayClick(at location: CGPoint) {
+        guard isVisible else { return }
+        for (type, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, Float(0))] {
+            if let click = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,
+                                              context: nil, eventNumber: Self.replayNumber, clickCount: 1, pressure: pressure) {
+                NSApp.postEvent(click, atStart: false)
+            }
+        }
     }
 
     private var visibleArea: CGRect {

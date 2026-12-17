@@ -283,9 +283,6 @@ enum FixtureReply {
     static func envelope(_ text: String, provider: Provider, shape: ReplyShape) -> Data {
         let body: Any
         switch provider {
-        case .anthropic:
-            body = ["type": "message", "role": "assistant", "stop_reason": "end_turn",
-                    "content": [["type": "text", "text": text]]]
         case .gemini:
             body = ["candidates": [["finishReason": "STOP", "content": ["role": "model", "parts": [["text": text]]]]]]
         case .custom:
@@ -297,6 +294,10 @@ enum FixtureReply {
         case .chat, .tools, .demo:
             body = ["id": "fixture", "object": "chat.completion",
                     "choices": [["index": 0, "finish_reason": "stop", "message": ["role": "assistant", "content": text]]]]
+        default:
+            // The Messages provider.
+            body = ["type": "message", "role": "assistant", "stop_reason": "end_turn",
+                    "content": [["type": "text", "text": text]]]
         }
         return (try? JSONSerialization.data(withJSONObject: body, options: [.fragmentsAllowed])) ?? Data()
     }

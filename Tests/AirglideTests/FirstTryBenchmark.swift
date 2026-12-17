@@ -227,9 +227,20 @@ struct BenchPath {
 
 @MainActor
 final class FirstTryBenchmark: XCTestCase {
-    private static let providers: [(Provider, String)] = [
-        (.tools, "tools"), (.chat, "chat"), (.anthropic, "anth"), (.gemini, "gem"), (.custom, "cust")
-    ]
+    /// Every provider a profile can use, Mac tools and Chat Completions first, each with a short column name.
+    private static let providers: [(Provider, String)] = {
+        let first: [Provider] = [.tools, .chat]
+        let rest = Provider.allCases.filter { $0 != .demo && !first.contains($0) }
+        return (first + rest).map { provider in
+            switch provider {
+            case .tools: return (provider, "tools")
+            case .chat: return (provider, "chat")
+            case .gemini: return (provider, "gem")
+            case .custom: return (provider, "cust")
+            default: return (provider, "msg")
+            }
+        }
+    }()
 
     /// The ways the app is run, most telling first, so a run that hits the time budget drops the least.
     /// Mac tools has no screen path: it never reads the screen context or the actions switch.
@@ -282,10 +293,10 @@ final class FirstTryBenchmark: XCTestCase {
         let base = "http://127.0.0.1:\(port)"
         let endpoint: String
         switch path.provider {
-        case .anthropic: endpoint = base + "/v1/messages"
         case .gemini: endpoint = base + "/v1beta/models/{model}:generateContent"
         case .custom: endpoint = base + "/step"
-        default: endpoint = base + "/v1/chat/completions"
+        case .chat, .tools: endpoint = base + "/v1/chat/completions"
+        default: endpoint = base + "/v1/messages"
         }
         let scope = UUID(uuidString: "00000000-0000-0000-0000-0000000000" + String(format: "%02ld", Provider.allCases.firstIndex(of: path.provider) ?? 0))
         return Settings(provider: path.provider, endpoint: endpoint, model: "bench-model", allowActions: path.screen,
@@ -742,8 +753,8 @@ final class FirstTryBenchmark: XCTestCase {
         out.append("<p>.s = screen context and actions on, with this runner's permissions, ideal fixtures. <p>.m = fresh profile, " +
                    "messy fixtures on the line itself (fence, think, sentence first, prose). <p>.k = the app's model instructions " +
                    "and decoding only, as if Screen Recording and Accessibility were granted (ideal, then the four messy shapes).")
-        out.append("Fixtures are made-up model replies, not captured output. tools = Mac tools · Chat Completions, " +
-                   "chat = OpenAI compatible, anth = Anthropic Messages, gem = Gemini, cust = Custom JSON.")
+        out.append("Fixtures are made-up model replies, not captured output. Providers: " +
+                   Self.providers.map { "\($0.1) = \($0.0.rawValue)" }.joined(separator: ", ") + ".")
         out.append("Cell: outcome of the line itself, then RIGHT forms/all forms. R right, r decided right but needs a window " +
                    "these tests cannot see, W wrong, X refused, M needs model, U not reachable by the model instructions, " +
                    "N not done, . not scored (messy: the line reached no model, so the reply shape changes nothing)")

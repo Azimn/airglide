@@ -61,7 +61,7 @@ final class SightlessActingTests: XCTestCase {
                                              workspace: "1 AXButton \"Reload\"", withoutSight: true, strict: true)
         XCTAssertEqual(step, Action(action: .click, control: 1))
         let body = try XCTUnwrap(ReplyFixture.bodies.first)
-        XCTAssertTrue(body.contains("Allowed actions: click with a listed control ID, type, key, done"))
+        XCTAssertTrue(body.contains("Allowed actions: click with a listed control ID, type, key, open, done"))
         XCTAssertFalse(body.contains("image_url"))
     }
 }

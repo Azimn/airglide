@@ -143,6 +143,8 @@ sealed partial class LocalSpeech
 
     public Action<VoiceChannelState>? OnStateChange { get; set; }
     public TimeSpan TypedSwitchGuard = TimeSpan.FromMilliseconds(350);
+    /// Marks the end of each utterance and its transcript when Airglide runs with --timings.
+    public Timings? Timing { get; set; } = Timings.Active;
 
     readonly Transcriber transcriber;
     readonly bool realtimeFilePlayback;
@@ -258,6 +260,7 @@ sealed partial class LocalSpeech
             onLevel(level);
             if (detector.Append(chunk, rate, level) is not { } samples) return;
             double voicedSeconds = detector.LastVoicedSeconds, loudest = detector.LastLoudest;
+            var heard = Timings.Heard(Timing, Timings.Recogniser(model), TimeSpan.FromSeconds(detector.SilenceSeconds), onText);
             string? language = SpeechLocale.WhisperLanguageCode(Locale);
             var pending = decode;
             decode = Next();
@@ -268,7 +271,7 @@ sealed partial class LocalSpeech
                 if (pending != null) await pending;
                 else await Task.Yield();
                 if (token != generation || stopped.IsCancellationRequested) return;
-                await DecodeUtterance(samples, rate, voicedSeconds, loudest, model, language, token, stopped, onText, onError);
+                await DecodeUtterance(samples, rate, voicedSeconds, loudest, model, language, token, stopped, heard, onError);
             }
         }
 
@@ -338,6 +341,7 @@ sealed partial class LocalSpeech
             {
                 string raw = await transcriber(samples, rate, model, language, stopped);
                 if (token != generation || stopped.IsCancellationRequested) return;
+                Timing?.Recognised(raw);
                 errorPolicy.RecordSuccess();
                 string trimmed = WhisperArtefacts.Clean(raw, voicedSeconds, loudest) ?? "";
                 if (trimmed.Length == 0) return;

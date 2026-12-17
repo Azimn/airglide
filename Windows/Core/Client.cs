@@ -64,6 +64,7 @@ sealed partial class Provider
         byte[] data;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(60));
+        var started = Timings.Started();
         try
         {
             response = await session.SendAsync(request, limit.Token);
@@ -80,6 +81,7 @@ sealed partial class Provider
         using (response)
         {
             int status = (int)response.StatusCode;
+            Timings.Exchange(Settings, request, data, status, started);
             bool success = status is >= 200 and <= 299;
             if (OnUsage != null)
             {
@@ -310,6 +312,7 @@ sealed partial class Provider
             }
         }
         var request = new HttpRequestMessage(HttpMethod.Post, url);
+        Timings.Tag(request, jpeg.Length);
         foreach (var (field, value) in extra) request.Headers.TryAddWithoutValidation(field, value);
         if (key != "") request.Headers.TryAddWithoutValidation(auth, (bearer ? "Bearer " : "") + key);
         request.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body.ToJsonString(Wire)));

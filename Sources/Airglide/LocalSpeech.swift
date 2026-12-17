@@ -11,7 +11,7 @@ extension CommandLine {
 struct Utterance {
     var voiceThreshold: Double = 0.065
     // The same pause ends a sentence in both speech engines.
-    var silenceSeconds: Double = VoiceEndpoint.Timing().pause.inSeconds
+    var silenceSeconds: Double = VoiceEndpoint.Timing.launch.pause.inSeconds
     var maxSeconds: Double = 18
     var minVoicedSeconds: Double = 0.12
     var leadInSeconds: Double = 0.18

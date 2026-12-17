@@ -681,6 +681,36 @@ final class VoiceEndpointTests: XCTestCase {
         XCTAssertEqual(timing.minimumWords, 3)
     }
 
+    func testPauseCanBeSetForOneLaunch() {
+        XCTAssertEqual(VoiceEndpoint.Timing.launch, VoiceEndpoint.Timing(), "Without the option the timings stay as they are.")
+        XCTAssertEqual(VoiceEndpoint.Timing.withPause("500").pause, .milliseconds(500))
+        XCTAssertEqual(VoiceEndpoint.Timing.withPause(" 650 ").pause, .milliseconds(650))
+        XCTAssertEqual(VoiceEndpoint.Timing.withPause("50").pause, .milliseconds(200))
+        XCTAssertEqual(VoiceEndpoint.Timing.withPause("90000").pause, .milliseconds(2000))
+        for value in [nil, "", "fast", "0.5", "-"] {
+            XCTAssertEqual(VoiceEndpoint.Timing.withPause(value), VoiceEndpoint.Timing(), String(describing: value))
+        }
+        var expected = VoiceEndpoint.Timing()
+        expected.pause = .milliseconds(400)
+        XCTAssertEqual(VoiceEndpoint.Timing.withPause("400"), expected, "Only the pause changes.")
+    }
+
+    func testPauseSetForALaunchMovesEveryDeadline() {
+        var line = Timeline()
+        line.endpoint = VoiceEndpoint(timing: .withPause("400"))
+        line.partial("open notes")
+        line.silence(for: 2000)
+        XCTAssertEqual(line.submittedAt, [.milliseconds(400)])
+
+        var open = Timeline()
+        open.endpoint = VoiceEndpoint(timing: .withPause("400"))
+        open.partial("open notes and")
+        open.silence(for: 7900)
+        XCTAssertEqual(open.drafts, [], "Unfinished words still wait the whole hold.")
+        open.silence(for: 200)
+        XCTAssertEqual(open.drafts, ["open notes and"])
+    }
+
     func testLoudRoomStillEndsTheCommand() {
         var line = Timeline()
         line.partial("play some music")

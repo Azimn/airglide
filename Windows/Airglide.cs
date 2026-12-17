@@ -443,8 +443,13 @@ sealed partial class Bar : Window, IDisposable
         // The person's own mouse and keyboard, so desktop work yields the moment they take over.
         // Airglide's input carries its own tag and is not counted.
         takeoverWatch = HumanInput.Attach(Desktop.Takeover,_ => Dispatcher.BeginInvoke(Refresh));
-        // The local speech model loads while nobody waits for it.
-        if (Program.Option("--whisper") is { } model) _ = session.WarmUpSpeech(model).ContinueWith(_ => { },TaskScheduler.Default);
+        // The local speech model loads once Airglide is on screen and idle, while nobody waits for it, so the
+        // first press of the microphone button does not wait for the decoder and the model to come off the disk.
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,async () =>
+        {
+            string? model = await Task.Run(LocalSpeech.Model);
+            if (model != null && File.Exists(model)) _ = session.WarmUpSpeech(model).ContinueWith(_ => { },TaskScheduler.Default);
+        });
         escape = new EmergencyEscape(new EscapeKeyMonitor());
         escape.Triggered += () => Dispatcher.BeginInvoke(ResetSession);
         escape.Start();

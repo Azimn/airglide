@@ -74,19 +74,34 @@ enum Calculator {
             KeyReport.write("after", code: code, modifiers: [], pid: pid, note: "Calculator key \(key)")
             try await Task.sleep(for: .milliseconds(55))
         }
-        // The display shows a key at once; a short wait covers a slow redraw.
-        let deadline = ContinuousClock.now + .milliseconds(600)
-        var seen = Self.outcome(after: presses, before: before, now: readout(pid))
-        while seen != .confirmed, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-            seen = Self.outcome(after: presses, before: before, now: readout(pid))
-        }
+        let seen = await displayCheck(after: presses, before: before) { readout(pid) }
         KeyReport.write("checked", code: 0, modifiers: [], pid: pid,
-                        note: "Calculator display before \(before ?? []) now \(readout(pid) ?? []) saw \(seen)")
+                        note: "Calculator display before \(before ?? []) saw \(seen)"
+                            + (seen == .unchecked && before == nil ? " (its display could not be read)" : ""))
+        return seen
+    }
+
+    /// Reads the display until it shows the keys took, for no longer than `wait` in all. The display shows a key at
+    /// once; the wait only covers a slow redraw. A display that cannot be read ends the wait at once.
+    static func displayCheck(after presses: String, before: [String]?, wait: Duration = .milliseconds(600),
+                             read: () -> [String]?) async -> KeyOutcome {
+        let deadline = ContinuousClock.now + wait
+        var now = read()
+        var seen = outcome(after: presses, before: before, now: now)
+        while seen != .confirmed, now != nil, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { break }
+            now = read()
+            seen = outcome(after: presses, before: before, now: now)
+        }
         return seen
     }
 
     /// The texts Calculator's window shows, its display among them, read over Accessibility. Nil when none can be read.
+    /// How long one walk through Calculator's window may take on the main actor. Each Accessibility call also has a
+    /// short timeout, so a walk never runs much past this.
+    static let searchBudget: Duration = .milliseconds(250)
+
     static func readout(_ pid: pid_t) -> [String]? {
         guard AXIsProcessTrusted() else { return nil }
         func get(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -94,11 +109,12 @@ enum Calculator {
             var value: CFTypeRef?
             return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
         }
+        let deadline = ContinuousClock.now + searchBudget
         guard let windows = get(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] else { return nil }
         var queue = windows
         var texts: [String] = []
         var visited = 0
-        while !queue.isEmpty, visited < 300 {
+        while !queue.isEmpty, visited < 300, ContinuousClock.now < deadline {
             let node = queue.removeFirst()
             visited += 1
             if get(node, kAXRoleAttribute) as? String == kAXStaticTextRole as String,
@@ -139,18 +155,23 @@ enum Calculator {
         }
     }
 
+    /// Where Calculator's buttons are, for the pointer to show each key. It runs on the main actor, so every
+    /// Accessibility call has a short timeout and the whole search stops after `searchBudget`: the keys are pressed
+    /// whether or not every button was found.
     private static func findButtons(_ app: AXUIElement) -> [String: CGPoint] {
         guard AXIsProcessTrusted() else { return [:] }
         func get(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(element, 0.25)
             var value: CFTypeRef?
             AXUIElementCopyAttributeValue(element, name as CFString, &value)
             return value
         }
+        let deadline = ContinuousClock.now + searchBudget
         guard let windows = get(app, kAXWindowsAttribute) as? [AXUIElement] else { return [:] }
         var queue = windows
         var buttons: [String: CGPoint] = [:]
         for _ in 0..<240 {
-            guard let node = queue.popLast() else { break }
+            guard ContinuousClock.now < deadline, let node = queue.popLast() else { break }
             queue.append(contentsOf: get(node, kAXChildrenAttribute) as? [AXUIElement] ?? [])
             guard get(node, kAXRoleAttribute) as? String == kAXButtonRole,
                   let value = get(node, "AXFrame"), CFGetTypeID(value) == AXValueGetTypeID() else { continue }

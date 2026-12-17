@@ -32,7 +32,8 @@ and by a person scoring it by voice on a Mac, so every change can be judged by t
   - `reply_contains`: lowercase words or phrases that must all be in the reply.
   - `reply`: "any" when any answer is right.
   - `reply_style`: red, bigger or dismissed, for requests that change the reply on screen.
-  - `ask`: true when the right result is one short question instead of an action.
+  - `ask`: true when the right result is one short question instead of an action, or a question before the
+    action it names, such as whether to close a window when the app has no tabs.
   - `status_contains`: phrases that must be in the status line.
   - `calls`: how many model calls the request should take (0 means decided on the Mac).
   - `not_running`: apps that must not be running afterwards.
@@ -74,7 +75,9 @@ list of apps and prints a table between the lines `BENCHMARK-BEGIN` and `BENCHMA
 each step is reported just before it would reach the desktop and is answered in its place. Model replies come
 from a stand-in endpoint on 127.0.0.1 that answers with fixtures, not real model output: "ideal" is the best reply
 the app's own instructions allow, and "messy" is the same reply wrapped the way models often wrap it (a code
-fence, a `<think>` block, a sentence before it, or plain prose). The score never fails the test run.
+fence, a `<think>` block, a sentence before it, plain prose that turns right when the app asks again more strictly,
+or prose both times). A shortcut is read with the front app the request sets up, using the app's own rules for
+which shortcut that app gets and when to ask or refuse first. The score never fails the test run.
 Two outcomes exist only there: RIGHT DECISION (r) when the app decided the right step but the result also needs a
 window these tests cannot see, and UNKNOWN STEP (?) when the app decided a kind of step the benchmark does not know
 yet; such a step is listed by its description until the benchmark learns to score it.

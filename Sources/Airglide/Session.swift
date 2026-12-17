@@ -1365,6 +1365,7 @@ final class Session: ObservableObject {
     /// blind: not into Airglide itself, not without a window, and not a paste or cut with nothing focused.
     private func pressShortcut(_ request: ShortcutRequest, worker: Worker, display: Desktop, review: Bool,
                                asking: Bool = false) async throws -> Action {
+        if let done = standIn?(.shortcut(request, asking: asking)) { return done }
         guard AXIsProcessTrusted() else { throw UserIssue(ShortcutRequest.needsAccessibility) }
         releaseBar()
         if let name = request.app {
@@ -1408,6 +1409,7 @@ final class Session: ObservableObject {
     /// Brings the app a request names to the front the way "open" does, with no review. An unclear or missing name gets
     /// the plain not-found line instead. Without `launching`, an app that is not running is reported rather than opened.
     private func bringForward(_ name: String, worker: Worker, display: Desktop, launching: Bool) async throws {
+        if standIn?(.bringForward(name)) != nil { return }
         let resolution = AppTarget.resolveResult("open " + name)
         guard let target = resolution.target else {
             throw resolution.failureIssue ?? UserIssue("Bring \(name) to the front, then try again.")
@@ -1815,4 +1817,8 @@ enum PlannedStep {
     case command(MacCommand)
     case movie(MovieEdit)
     case action(Action)
+    /// A shortcut request, before the front app it reaches is known. `asking` means the press is asked about first.
+    case shortcut(ShortcutRequest, asking: Bool)
+    /// The app a request names, brought to the front before it acts.
+    case bringForward(String)
 }

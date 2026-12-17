@@ -1060,6 +1060,65 @@
       "wrong": "The window closes, Safari quits, or another app's tab closes."
     },
     {
+      "id": "close-tab-no-tabs",
+      "category": "tabs-windows",
+      "source": "everyday",
+      "say": "Close this tab",
+      "variants": [
+        "close this tab",
+        "Close this tab.",
+        "Can you close this tab?"
+      ],
+      "setup": {
+        "state": "TextEdit has one document window open.",
+        "front": "TextEdit",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "ask": true,
+        "input": {
+          "kind": "shortcut",
+          "value": "cmd+w",
+          "app": "TextEdit"
+        },
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "Airglide asks whether to close the TextEdit window, because TextEdit has no tabs, and closes nothing until you say yes.",
+      "wrong": "The window closes without asking, or a tab or window of another app closes.",
+      "note": "The same words as close-tab in an app without tabs: there the shortcut may close the whole window, so asking first is right."
+    },
+    {
+      "id": "reload-outside-browser",
+      "category": "keys",
+      "source": "everyday",
+      "say": "Reload the page",
+      "variants": [
+        "reload the page",
+        "Reload the page.",
+        "Please reload the page"
+      ],
+      "setup": {
+        "state": "TextEdit has one document window open.",
+        "front": "TextEdit",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "status_contains": [
+          "web browser"
+        ],
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "Airglide says reloading works in a web browser and presses nothing.",
+      "wrong": "A key is pressed in TextEdit, or a browser opens and reloads something.",
+      "note": "The same words as reload-page with no browser in front: the right result is a plain refusal."
+    },
+    {
       "id": "close-window",
       "category": "tabs-windows",
       "source": "everyday",

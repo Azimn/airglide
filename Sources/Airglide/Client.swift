@@ -470,7 +470,7 @@ struct Client {
         let value = try content(data)
         if let string = value as? String {
             guard let object = ModelReply.object(in: string) else {
-                let empty = string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let empty = ModelReply.withoutReasoning(string).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 throw ModelReplyIssue(kind: empty || ModelReply.looksLikeObject(string) ? .invalid : .words)
             }
             return Data(object.utf8)

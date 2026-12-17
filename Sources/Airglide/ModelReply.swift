@@ -82,7 +82,8 @@ enum ModelReply {
         """
     }
 
-    private static func withoutReasoning(_ reply: String) -> String {
+    /// The reply without its reasoning blocks.
+    static func withoutReasoning(_ reply: String) -> String {
         var text = reply
         for tag in ["think", "thinking", "reasoning"] {
             // A closed block goes. An unclosed one is reasoning cut short and holds no answer.

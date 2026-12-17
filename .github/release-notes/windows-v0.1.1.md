@@ -1,4 +1,4 @@
-second windows build of airglide, still an early beta for x64 pcs on windows 10 (2004 or later) and windows 11. this one fixes what people ran into with 0.1.0: the pie chart that came out as a donut, everyday requests that did nothing, and too many prompts. tested on windows server 2022.
+second windows build of airglide, still an early beta for x64 pcs on windows 10 (2004 or later) and windows 11. this one fixes what people ran into with 0.1.0: the pie chart that came out as a donut, everyday requests that did nothing, and too many prompts.
 
 the mac app is in the [latest mac release](https://github.com/castor639/airglide/releases/latest).
 
@@ -19,6 +19,7 @@ the zip has `Airglide.exe` with .net 8 built in, and `runtime\` with whisper, it
 - a chart from numbers you say works with no model again: "make a bar chart with live 2, fixture 44, partial 20, reference 3, blocked 1". pie and donut too.
 - "chart selected table" makes the chart instead of stopping after allow once.
 - typing and shortcuts reach the app you were in after you click allow once, and alt+a approves from the keyboard.
+- for the first moment after a review appears, only a click can allow it, so keys you were typing for another app can't approve it by accident. declining works at once.
 - diagrams and clocks open in a window and change there as you add to them. the files are still saved.
 - "click 7 and calculator", which is how whisper often writes "click 7 in calculator", is read as "in calculator". labels with "and" in them, like "find and replace", can be clicked.
 - the bar shows what it heard next to every spoken request, so you can tell a mishearing from a failure.
@@ -61,7 +62,7 @@ start with `Airglide.exe --timings` and airglide writes how long each step took 
 - the first launch is slow while windows defender scans the app: about 3 to 4 seconds on a fast machine, longer on a slow one.
 - the crash while a screen reader polls your windows was not reproduced. selection reading now runs on one thread with time limits, which should prevent it.
 - "open that on the other screen" for a diagram or a clock was only tried with one display.
-- the app is built on .net 8, which microsoft stopped updating in november 2026.
+- the app is built on .net 8, which microsoft stopped supporting on november 10, 2026.
 - spoken replies need an elevenlabs key, and with them on, airglide sends its replies to elevenlabs.
 - on a non-english windows, voice uses the windows speech recognizer, which mishears more than whisper.
 - the build is unsigned, so smartscreen warns before the first run.
@@ -70,4 +71,4 @@ start with `Airglide.exe --timings` and airglide writes how long each step took 
 
 the zip is built from the `Windows` folder by `Windows\release.ps1`. the same sources give the same zip byte for byte on any x64 windows with the .net sdk 8.0.428, so you can clone the repository, run the script and compare.
 
-sha256 of `Airglide-Windows.zip`: `1ccb970c29a49b860bbad849acd300c3024ee43df5a1e90caf4d96b3acddf1b7`
+sha256 of `Airglide-Windows.zip`: `7c015160192612bc5a984a2c36cafde6bda795c45c656eeb868a12ad0cfad827`

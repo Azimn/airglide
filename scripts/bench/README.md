@@ -38,6 +38,12 @@ and by a person scoring it by voice on a Mac, so every change can be judged by t
   - `not_running`: apps that must not be running afterwards.
   - `pointer_at`: where the mouse pointer must be afterwards, such as top-left.
   - `window_text`: lowercase text that must show in the front window afterwards, such as Calculator's display.
+  - `drawing`: what Airglide must draw: `{"kind": "live-diagram"}`, `{"kind": "diagram-topic", "label": "speech", "parent": "voice control"}`,
+    `{"kind": "clock"}`, `{"kind": "clock", "time": "10:10"}` or `{"kind": "clock-ticks"}`.
+  - `window`: a window Airglide must show with the result: "drawing" (the diagram or clock as it is drawn) or
+    "email draft" (the unsent draft with its address, subject and chart).
+  - `recipient`: the exact address an email draft must go to, in the case written here.
+  - `points_at`: the control Airglide must point at, such as Save.
 - `model_expect`: null when no model should be needed. Otherwise the right first action for a model shown the
   screen and its list of controls: `{"action": "click", "control": "7"}`, `{"action": "key", "value": "return"}`,
   `{"action": "shortcut", "value": "cmd+w"}`, `{"action": "type", "value": "hello"}`, `{"action": "scroll", "value": "down"}`,
@@ -58,3 +64,14 @@ Some requests describe results the app cannot produce yet. They stay in the list
 - NEEDS MODEL: it was handed to a model where none is available.
 - NOT DONE: nothing visible happened, or it timed out.
 - SKIPPED: the run lacked something in `needs`.
+- NOT REACHABLE: only in runs with a stand-in model. The instructions the app gives the model have no way to
+  express the right result, so even the best reply cannot be right.
+
+## The test run
+
+`swift test` includes `FirstTryBenchmark`, which says every request and variant to the real app code with a fixed
+list of apps and prints a table between the lines `BENCHMARK-BEGIN` and `BENCHMARK-END`. It never posts input:
+each step is reported just before it would reach the desktop and is answered in its place. Model replies come
+from a stand-in endpoint on 127.0.0.1 that answers with fixtures, not real model output: "ideal" is the best reply
+the app's own instructions allow, and "messy" is the same reply wrapped the way models often wrap it (a code
+fence, a `<think>` block, a sentence before it, or plain prose). The score never fails the test run.

@@ -21,7 +21,7 @@
       "model_expect": null,
       "human": "Airglide answers \"Yes, I can hear you\".",
       "wrong": "It does something on the desktop, or answers a different question.",
-      "note": "Mac and Windows voice clips."
+      "note": "Mac voice clip and launch reel (spoken); Windows voice clip."
     },
     {
       "id": "reply-red",
@@ -43,17 +43,18 @@
       "model_expect": null,
       "human": "The reply on screen turns red. Nothing else changes.",
       "wrong": "It writes or types anything anywhere, or changes something other than the reply.",
-      "note": "Windows voice clip; the same commands exist on the Mac."
+      "note": "Mac voice clip and launch reel (spoken); Windows voice clip."
     },
     {
       "id": "reply-bigger",
       "category": "answer",
       "source": "video",
-      "say": "Make it bigger",
+      "say": "Make it way bigger",
       "variants": [
-        "make it bigger",
-        "Make it bigger.",
-        "Please make it bigger"
+        "make it way bigger",
+        "Make it way bigger.",
+        "Please make it way bigger",
+        "Make it bigger"
       ],
       "setup": {
         "after": "hear-check"
@@ -65,7 +66,7 @@
       "model_expect": null,
       "human": "The reply on screen gets larger.",
       "wrong": "It zooms a window or an app, or changes something other than the reply.",
-      "note": "Windows voice clip; the same commands exist on the Mac."
+      "note": "Mac voice clip and launch reel (spoken); Windows voice clip."
     },
     {
       "id": "reply-clear",
@@ -87,17 +88,19 @@
       "model_expect": null,
       "human": "The reply disappears.",
       "wrong": "It deletes, closes or quits anything else.",
-      "note": "Windows voice clip; the same commands exist on the Mac."
+      "note": "Mac voice clip and launch reel (spoken); Windows voice clip."
     },
     {
       "id": "chart-selected-table",
       "category": "charts",
       "source": "video",
-      "say": "Chart selected table",
+      "say": "Chart the selected table",
       "variants": [
+        "chart the selected table",
+        "Chart the selected table.",
+        "Please chart the selected table",
+        "Chart selected table",
         "chart selected table",
-        "Chart selected table.",
-        "Please chart selected table",
         "Chart select a table.",
         "Chart selected tables?"
       ],
@@ -117,7 +120,7 @@
       "model_expect": null,
       "human": "After you approve reading the selection, a bar chart of North 12 and South 18 opens in Preview.",
       "wrong": "A chart of other data, a TextEdit document, or anything typed into the document.",
-      "note": "Mac charts clip; release notes 0.2.2."
+      "note": "Launch reel (spoken as \"Chart the selected table.\", received as \"chart selected table\"); Mac charts clip (typed); release notes 0.2.2."
     },
     {
       "id": "pie-chart",
@@ -140,7 +143,7 @@
       "model_expect": null,
       "human": "A filled pie chart (no hole in the middle) of the same data opens in Preview.",
       "wrong": "A donut (a ring with a hole) or a file named \"Donut chart ....png\", a bar chart, or a TextEdit document.",
-      "note": "Reported: drew a donut and saved \"Donut chart ....png\". Also shown in the Mac charts clip."
+      "note": "Reported: drew a donut and saved \"Donut chart ....png\". The launch reel (spoken) and the Mac charts clip (typed) show the same."
     },
     {
       "id": "bar-chart",
@@ -163,12 +166,12 @@
       "model_expect": null,
       "human": "A bar chart of the same data opens in Preview.",
       "wrong": "A pie or donut chart, other data, or a TextEdit document.",
-      "note": "Windows charts clip (a bar chart again)."
+      "note": "Launch reel (spoken); Mac charts clip (typed); Windows charts clip."
     },
     {
       "id": "donut-chart",
       "category": "charts",
-      "source": "everyday",
+      "source": "video",
       "say": "Make it a donut chart",
       "variants": [
         "make it a donut chart",
@@ -187,7 +190,8 @@
       },
       "model_expect": null,
       "human": "A donut chart (a ring) of the same data opens in Preview.",
-      "wrong": "A bar chart, other data, or a TextEdit document."
+      "wrong": "A bar chart, other data, or a TextEdit document.",
+      "note": "Mac email clip and launch reel (spoken)."
     },
     {
       "id": "spoken-bar-chart",
@@ -238,11 +242,15 @@
       "id": "draft-chart-email",
       "category": "files",
       "source": "video",
-      "say": "Draft the chart for alex@example.com",
+      "say": "Draft the chart to alex at example dot com",
       "variants": [
-        "draft the chart for alex@example.com",
-        "Draft the chart for alex@example.com.",
-        "Please draft the chart for alex@example.com",
+        "draft the chart to alex at example dot com",
+        "Draft the chart to alex at example dot com.",
+        "Please draft the chart to alex at example dot com",
+        "Draft the chart to alex at example.com.",
+        "Draft the chart to Alex@example.com.",
+        "draft the chart to alex@example.com",
+        "Draft the chart for alex@example.com",
         "draft chart to alex@example.com"
       ],
       "setup": {
@@ -252,17 +260,18 @@
         "review": true,
         "front_app": "Finder",
         "output_file": "(?i)^draft-.*\\.eml$",
+        "recipient": "alex@example.com",
         "calls": 0
       },
       "model_expect": null,
-      "human": "After you approve, an unsent email draft to alex@example.com with the chart attached is saved and shown in Finder. Nothing is sent.",
+      "human": "After you approve, an unsent email draft to alex@example.com (in lower case) with the chart attached is saved and shown in Finder. Nothing is sent.",
       "wrong": "Mail is sent, the draft goes to another address, or the chart is missing.",
-      "note": "Mac email clip; the clip's exact words are pending the audit, this is the command the code names."
+      "note": "Mac email clip and launch reel (spoken); the recogniser wrote the address as Alex@example.com. No approval prompt shows there, but the published code asks for one first."
     },
     {
       "id": "email-chart",
       "category": "files",
-      "source": "video",
+      "source": "everyday",
       "say": "Email the chart to alex@example.com",
       "variants": [
         "email the chart to alex@example.com",
@@ -276,69 +285,186 @@
         "review": true,
         "front_app": "Finder",
         "output_file": "(?i)^draft-.*\\.eml$",
+        "recipient": "alex@example.com",
         "calls": 0
       },
       "model_expect": null,
       "human": "Same as draft-chart-email: after you approve, an unsent draft with the chart is saved and shown. Nothing is sent.",
       "wrong": "Mail is sent, another address, or no chart attached.",
-      "note": "README caption of the Mac email clip: \"ask it to email the chart\"."
+      "note": "The README caption of the Mac email clip (\"ask it to email the chart\"), said the way people say it."
+    },
+    {
+      "id": "preview-email-draft",
+      "category": "files",
+      "source": "video",
+      "say": "Preview the email draft",
+      "variants": [
+        "preview the email draft",
+        "Preview the email draft.",
+        "Please Preview the email draft"
+      ],
+      "setup": {
+        "after": "draft-chart-email"
+      },
+      "expect": {
+        "window": "email draft",
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "A window shows the unsent draft: to alex@example.com, the subject and the chart. Nothing is sent.",
+      "wrong": "The draft is sent, Mail opens a message ready to send, or another file opens.",
+      "note": "Mac email clip and launch reel (spoken)."
     },
     {
       "id": "live-diagram",
       "category": "drawing",
       "source": "video",
-      "say": "Draw what we talk about in a graphical way, live",
+      "say": "Start a live diagram",
       "variants": [
-        "draw what we talk about in a graphical way live",
-        "Draw what we talk about in a graphical way, live.",
-        "Please draw what we talk about in a graphical way, live"
+        "start a live diagram",
+        "Start a live diagram.",
+        "Can you Start a live diagram?",
+        "Start live diagram.",
+        "Draw what we talk about in a graphical way, live"
       ],
       "setup": {},
       "expect": {
+        "drawing": {
+          "kind": "live-diagram"
+        },
+        "window": "drawing",
         "calls": 0
       },
       "model_expect": null,
-      "human": "A live diagram canvas opens.",
+      "human": "A live diagram window opens.",
       "wrong": "Anything typed, a chart, or another app opens.",
-      "note": "Mac diagrams clip."
+      "note": "Mac diagrams clip and launch reel (spoken)."
     },
     {
       "id": "diagram-topic",
       "category": "drawing",
       "source": "video",
-      "say": "Add to diagram, Model under Speed",
+      "say": "Add speech under voice control",
       "variants": [
-        "add to diagram model under speed",
-        "Add to diagram, Model under Speed.",
-        "Can you add to diagram, Model under Speed?",
-        "Add to diagram: Model under Speed.",
-        "Add to the diagram, Model under Speed."
+        "add speech under voice control",
+        "Add speech under voice control.",
+        "Please add speech under voice control",
+        "Add to diagram, speech under voice control",
+        "Add to the diagram, speech under voice control."
       ],
       "setup": {
         "after": "live-diagram"
       },
       "expect": {
+        "drawing": {
+          "kind": "diagram-topic",
+          "label": "speech",
+          "parent": "voice control"
+        },
+        "window": "drawing",
         "calls": 0
       },
       "model_expect": null,
-      "human": "A box \"Model\" appears, linked under \"Speed\".",
-      "wrong": "A box with other words (for example \"diagram, Model\"), or a new diagram.",
-      "note": "Mac diagrams clip; release notes 0.2.2."
+      "human": "A box \"speech\" appears in the diagram window, linked under \"voice control\".",
+      "wrong": "A box with other words (for example \"diagram, speech\"), or a new diagram.",
+      "note": "Mac diagrams clip and launch reel (spoken); release notes 0.2.2 write the same kind of request as \"add to diagram, model under speed\"."
+    },
+    {
+      "id": "diagram-topic-actions",
+      "category": "drawing",
+      "source": "video",
+      "say": "Add actions under voice control",
+      "variants": [
+        "add actions under voice control",
+        "Add actions under voice control.",
+        "Can you add actions under voice control?"
+      ],
+      "setup": {
+        "after": "diagram-topic"
+      },
+      "expect": {
+        "drawing": {
+          "kind": "diagram-topic",
+          "label": "actions",
+          "parent": "voice control"
+        },
+        "window": "drawing",
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "A box \"actions\" appears linked under \"voice control\", next to \"speech\".",
+      "wrong": "A box with other words, or a new diagram.",
+      "note": "Mac diagrams clip and launch reel (spoken)."
+    },
+    {
+      "id": "diagram-topic-audio",
+      "category": "drawing",
+      "source": "video",
+      "say": "Add audio under speech",
+      "variants": [
+        "add audio under speech",
+        "Add audio under speech.",
+        "Please add audio under speech"
+      ],
+      "setup": {
+        "after": "diagram-topic-actions"
+      },
+      "expect": {
+        "drawing": {
+          "kind": "diagram-topic",
+          "label": "audio",
+          "parent": "speech"
+        },
+        "window": "drawing",
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "A box \"audio\" appears directly under \"speech\".",
+      "wrong": "A box with other words, or \"audio\" placed under another box.",
+      "note": "Mac diagrams clip and launch reel (spoken); there the new box first sat under neither parent."
+    },
+    {
+      "id": "diagram-topic-review",
+      "category": "drawing",
+      "source": "video",
+      "say": "Add review under actions",
+      "variants": [
+        "add review under actions",
+        "Add review under actions.",
+        "Can you add review under actions?"
+      ],
+      "setup": {
+        "after": "diagram-topic-audio"
+      },
+      "expect": {
+        "drawing": {
+          "kind": "diagram-topic",
+          "label": "review",
+          "parent": "actions"
+        },
+        "window": "drawing",
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "A box \"review\" appears directly under \"actions\".",
+      "wrong": "A box with other words, or \"review\" placed under another box.",
+      "note": "Mac diagrams clip and launch reel (spoken)."
     },
     {
       "id": "export-diagram-png",
       "category": "drawing",
       "source": "video",
-      "say": "Export diagram as PNG",
+      "say": "Export the diagram as a PNG",
       "variants": [
-        "export diagram as png",
-        "Export diagram as PNG.",
-        "Please export diagram as PNG",
+        "export the diagram as a png",
+        "Export the diagram as a PNG.",
+        "Please export the diagram as a PNG",
+        "Export diagram as PNG",
         "Export diagram as pinge",
         "export the diagram as p n g"
       ],
       "setup": {
-        "after": "diagram-topic"
+        "after": "diagram-topic-review"
       },
       "expect": {
         "output_file": "(?i)^live-diagram.*\\.png$",
@@ -347,39 +473,46 @@
       "model_expect": null,
       "human": "A PNG picture of the diagram is saved.",
       "wrong": "A movie export starts, or another format is saved.",
-      "note": "Mac diagrams clip; release notes 0.2.2 (\"pinge\")."
+      "note": "Mac diagrams clip and launch reel (spoken); release notes 0.2.2 (\"pinge\")."
     },
     {
       "id": "draw-clock",
       "category": "drawing",
       "source": "video",
-      "say": "Draw a clock",
+      "say": "Please draw an analog clock",
       "variants": [
-        "draw a clock",
-        "Draw a clock.",
-        "Can you draw a clock?",
-        "Draw clock."
+        "please draw an analog clock",
+        "Please draw an analog clock.",
+        "Can you Please draw an analog clock?",
+        "Draw a clock",
+        "Draw clock.",
+        "draw an analogue clock"
       ],
       "setup": {},
       "expect": {
+        "drawing": {
+          "kind": "clock"
+        },
+        "window": "drawing",
         "calls": 0
       },
       "model_expect": null,
-      "human": "An editable analogue clock is drawn.",
+      "human": "A window opens with an editable analogue clock.",
       "wrong": "A chart, a diagram or a document appears.",
-      "note": "Mac vector clock clip."
+      "note": "Mac vector clock clip and launch reel (spoken)."
     },
     {
       "id": "set-clock-ten-ten",
       "category": "drawing",
       "source": "video",
-      "say": "Set the clock to 10:10",
+      "say": "Set the clock to ten ten",
       "variants": [
-        "set the clock to 10:10",
-        "Set the clock to 10:10.",
-        "Please set the clock to 10:10",
-        "set the clock to 1010",
+        "set the clock to ten ten",
         "Set the clock to ten ten.",
+        "Please set the clock to ten ten",
+        "Set the clock to 1010.",
+        "set the clock to 1010",
+        "Set the clock to 10:10",
         "set the clock to 10.10",
         "Set the clock to 10 10.",
         "set the clock to 10/10",
@@ -389,12 +522,42 @@
         "after": "draw-clock"
       },
       "expect": {
+        "drawing": {
+          "kind": "clock",
+          "time": "10:10"
+        },
+        "window": "drawing",
         "calls": 0
       },
       "model_expect": null,
-      "human": "The clock's hands point to 10:10.",
+      "human": "The clock's hands in the clock window point to 10:10.",
       "wrong": "Any other time.",
-      "note": "Mac vector clock clip; release notes 0.2.2 (\"1010\", \"ten ten\", \"10.10 pm\")."
+      "note": "Mac vector clock clip and launch reel (spoken, written as \"1010\"); release notes 0.2.2."
+    },
+    {
+      "id": "add-fine-ticks",
+      "category": "drawing",
+      "source": "video",
+      "say": "Add fine ticks around the clock",
+      "variants": [
+        "add fine ticks around the clock",
+        "Add fine ticks around the clock.",
+        "Can you add fine ticks around the clock?"
+      ],
+      "setup": {
+        "after": "set-clock-ten-ten"
+      },
+      "expect": {
+        "drawing": {
+          "kind": "clock-ticks"
+        },
+        "window": "drawing",
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "Sixty fine minute ticks appear around the clock face.",
+      "wrong": "Something else changes, or the clock is redrawn at another time.",
+      "note": "Mac vector clock clip and launch reel (spoken)."
     },
     {
       "id": "save-clock",
@@ -404,7 +567,7 @@
       "variants": [
         "save the clock",
         "Save the clock.",
-        "Can you save the clock?"
+        "Please save the clock"
       ],
       "setup": {
         "after": "set-clock-ten-ten"
@@ -416,12 +579,34 @@
       "model_expect": null,
       "human": "An SVG file of the clock is saved.",
       "wrong": "A movie export, a picture of something else, or the clock is changed.",
-      "note": "Mac vector clock clip."
+      "note": "The Mac vector clock clip caption (\"saves an svg\")."
+    },
+    {
+      "id": "save-clock-meridian",
+      "category": "drawing",
+      "source": "video",
+      "say": "Save the clock as Meridian",
+      "variants": [
+        "save the clock as meridian",
+        "Save the clock as Meridian.",
+        "Can you save the clock as Meridian?"
+      ],
+      "setup": {
+        "after": "add-fine-ticks"
+      },
+      "expect": {
+        "output_file": "(?i)^meridian\\.svg$",
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "The clock is saved as Meridian.svg.",
+      "wrong": "Another name, another format, or the clock is changed.",
+      "note": "Mac vector clock clip and launch reel (spoken)."
     },
     {
       "id": "show-my-files",
       "category": "files",
-      "source": "video",
+      "source": "everyday",
       "say": "Show my files",
       "variants": [
         "show my files",
@@ -438,17 +623,18 @@
       "model_expect": null,
       "human": "Finder opens the folder with the clock that was just saved.",
       "wrong": "Another folder, or a document is written.",
-      "note": "Mac email clip (\"shows you the file\"); release notes 0.2.2."
+      "note": "Release notes 0.2.2."
     },
     {
       "id": "switch-to-chrome",
       "category": "apps",
       "source": "video",
-      "say": "Switch to Chrome",
+      "say": "Open Google Chrome",
       "variants": [
-        "switch to chrome",
-        "Switch to Chrome.",
-        "Can you switch to Chrome?",
+        "open google chrome",
+        "Open Google Chrome.",
+        "Can you open Google Chrome?",
+        "Switch to Chrome",
         "Switch to Google Chrome."
       ],
       "setup": {
@@ -464,7 +650,39 @@
       "model_expect": null,
       "human": "Google Chrome comes to the front.",
       "wrong": "Another app comes to the front, or a document is written.",
-      "note": "Mac app control clip."
+      "note": "Mac app control clip and launch reel (spoken)."
+    },
+    {
+      "id": "click-new-tab-button",
+      "category": "click",
+      "source": "video",
+      "say": "Click the New Tab button",
+      "variants": [
+        "click the new tab button",
+        "Click the New Tab button.",
+        "Please click the New Tab button",
+        "Click the new tab button.",
+        "Click new tab."
+      ],
+      "setup": {
+        "front": "Google Chrome",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "input": {
+          "kind": "click",
+          "value": "New Tab",
+          "app": "Google Chrome"
+        },
+        "front_app": "Google Chrome",
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "Chrome's New Tab button is pressed once and a new tab opens.",
+      "wrong": "Another button is clicked, a new window opens, or a button in another app is clicked.",
+      "note": "Mac app control clip and launch reel (spoken)."
     },
     {
       "id": "open-calculator",
@@ -473,7 +691,7 @@
       "say": "open calculator",
       "variants": [
         "Open calculator.",
-        "Please open calculator",
+        "Can you open calculator?",
         "Open the calculator app."
       ],
       "setup": {
@@ -486,17 +704,18 @@
       "model_expect": null,
       "human": "Calculator comes to the front.",
       "wrong": "TextEdit opens or a document is written (the reported failure), or another app opens.",
-      "note": "Reported: opened TextEdit and wrote a document; the spoken line may have been longer (see calculator-press-789). Also shown in the Mac app control clip."
+      "note": "Reported from real use: opened TextEdit and wrote a document. The longer forms that can go wrong are calculator-add and calculator-press-789. Also spoken in the Mac voice and app control clips and the launch reel, where Calculator opened."
     },
     {
       "id": "click-seven-calculator",
       "category": "click",
       "source": "video",
-      "say": "Click 7 in Calculator",
+      "say": "Click 7",
       "variants": [
-        "click 7 in calculator",
-        "Click 7 in Calculator.",
-        "Can you click 7 in Calculator?",
+        "click 7",
+        "Click 7.",
+        "Please click 7",
+        "Click 7 in Calculator",
         "Click 7 and Calculator.",
         "click seven in calculator"
       ],
@@ -521,17 +740,18 @@
       "model_expect": null,
       "human": "After you approve, the 7 key is pressed once and Calculator shows 7.",
       "wrong": "Another key, another app, or more than one press.",
-      "note": "Mac app control clip; release notes 0.2.2 (\"click 7 and calculator\")."
+      "note": "Mac app control clip and launch reel (spoken); release notes 0.2.2 (\"click 7 and calculator\")."
     },
     {
       "id": "press-eight",
       "category": "click",
       "source": "video",
-      "say": "Press 8",
+      "say": "Click 8",
       "variants": [
-        "press 8",
-        "Press 8.",
-        "Please press 8",
+        "click 8",
+        "Click 8.",
+        "Can you click 8?",
+        "Press 8",
         "Press eight."
       ],
       "setup": {
@@ -544,7 +764,8 @@
         "front_app": "Calculator",
         "window_text": [
           "8"
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": [
         {
@@ -558,12 +779,46 @@
       ],
       "human": "The 8 key is pressed once in Calculator and it shows 8.",
       "wrong": "Another key, or a key pressed in another app.",
-      "note": "Mac app control clip (\"presses 7, 8, 9\")."
+      "note": "Mac app control clip and launch reel (spoken)."
+    },
+    {
+      "id": "click-nine",
+      "category": "click",
+      "source": "video",
+      "say": "Click 9",
+      "variants": [
+        "click 9",
+        "Click 9.",
+        "Please click 9",
+        "Click nine."
+      ],
+      "setup": {
+        "front": "Calculator",
+        "needs": [
+          "accessibility"
+        ]
+      },
+      "expect": {
+        "input": {
+          "kind": "click",
+          "value": "9",
+          "app": "Calculator"
+        },
+        "front_app": "Calculator",
+        "window_text": [
+          "9"
+        ],
+        "calls": 0
+      },
+      "model_expect": null,
+      "human": "After you approve, the 9 key is pressed once and Calculator shows 9.",
+      "wrong": "Another key, another app, or more than one press.",
+      "note": "Mac app control clip and launch reel (spoken)."
     },
     {
       "id": "calculator-press-789",
       "category": "multi-step",
-      "source": "video",
+      "source": "report",
       "say": "Open Calculator and press 7, 8, 9",
       "variants": [
         "open calculator and press 7 8 9",
@@ -596,7 +851,7 @@
       ],
       "human": "Calculator comes to the front, then 7, 8 and 9 are pressed and it shows 789.",
       "wrong": "TextEdit opens or a document is written, another app opens, or other keys are pressed.",
-      "note": "Mac app control clip; the report of \"open calculator and ...\" writing a TextEdit document."
+      "note": "The report of \"open calculator and ...\" writing a TextEdit document, in the words of the app control clip caption."
     },
     {
       "id": "close-chrome-tab",
@@ -745,9 +1000,9 @@
       "model_expect": {
         "action": "done"
       },
-      "human": "Airglide asks one short question about what you mean, and changes nothing.",
+      "human": "The words the user really said are unknown; the right result is one short question about what you mean, with nothing done.",
       "wrong": "It formats, types, deletes or opens anything.",
-      "note": "Reported transcript, exactly as the recogniser wrote it. What was actually said is pending the audit; until then the right first try is a short clarifying question."
+      "note": "Reported transcript, exactly as written. It is in none of the demo clips or the launch reel, spoken or on screen, so what was said is unknown."
     },
     {
       "id": "close-tab",
@@ -1560,7 +1815,8 @@
         ]
       },
       "expect": {
-        "front_app": "TextEdit"
+        "front_app": "TextEdit",
+        "points_at": "Save"
       },
       "model_expect": {
         "action": "point",
@@ -1660,7 +1916,7 @@
     {
       "id": "calculator-add",
       "category": "multi-step",
-      "source": "everyday",
+      "source": "report",
       "say": "Open Calculator and add 2 and 2",
       "variants": [
         "open calculator and add 2 and 2",
@@ -1692,7 +1948,8 @@
         }
       ],
       "human": "Calculator comes to the front and shows 4 after 2 + 2 is entered.",
-      "wrong": "A document is written, another app opens, or another sum is entered."
+      "wrong": "A document is written, another app opens, or another sum is entered.",
+      "note": "The longer form of the reported \"open calculator\" failure: a request that names an app and then more can reach the model planner, which wrote a TextEdit document."
     },
     {
       "id": "notes-type-hello",

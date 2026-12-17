@@ -102,15 +102,7 @@ sealed class WindowsProductivityHost : LocalProductivityHost
         catch (Win32Exception e) { throw new UserIssue($"Could not open {Path.GetFileName(path)} in a host application.", e); }
     }
 
-    internal static void Reveal(string path)
-    {
-        var explorer = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
-        {
-            Arguments = $"/select,\"{path}\""
-        };
-        try { Process.Start(explorer)?.Dispose(); }
-        catch (Win32Exception e) { throw new UserIssue($"Could not show {Path.GetFileName(path)} in File Explorer.", e); }
-    }
+    internal static void Reveal(string path) => FileReveal.Select(path);
 
     /// The program registered to open files with this extension, if any.
     internal static string? Handler(string extension)

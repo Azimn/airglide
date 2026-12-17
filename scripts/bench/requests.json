@@ -275,7 +275,8 @@
         "Draft the chart to Alex@example.com.",
         "draft the chart to alex@example.com",
         "Draft the chart for alex@example.com",
-        "draft chart to alex@example.com"
+        "draft chart to alex@example.com",
+        "draft the chart to alex example.com"
       ],
       "setup": {
         "after": "chart-selected-table"
@@ -301,7 +302,8 @@
         "email the chart to alex@example.com",
         "Email the chart to alex@example.com.",
         "Please email the chart to alex@example.com",
-        "email the chart to alex at example dot com"
+        "email the chart to alex at example dot com",
+        "Email the chartto alex@example.com"
       ],
       "setup": {
         "after": "chart-selected-table"
@@ -567,7 +569,8 @@
       "variants": [
         "add fine ticks around the clock",
         "Add fine ticks around the clock.",
-        "Please add fine ticks around the clock"
+        "Please add fine ticks around the clock",
+        "Add fine takes around the clock"
       ],
       "setup": {
         "after": "set-clock-ten-ten"

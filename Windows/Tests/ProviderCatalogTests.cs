@@ -301,9 +301,9 @@ public class ProviderCatalogTests
         fixture.Handler = _ => (503, "");
         Assert.Equal("Anthropic Messages server error (HTTP 503). Try again shortly.", await Message());
         fixture.Handler = _ => (418, """{"message":"teapot"}""");
-        Assert.Equal("Anthropic Messages returned HTTP 418: teapot", await Message());
+        Assert.Equal("Anthropic Messages returned HTTP 418: teapot. Check the endpoint, model and key in Manage Models.", await Message());
         fixture.Handler = _ => throw new HttpRequestException(HttpRequestError.ResponseEnded, "ended");
-        Assert.Equal("No network connection while contacting Anthropic Messages.", await Message());
+        Assert.Equal("No network connection while contacting Anthropic Messages. Check your connection and try again.", await Message());
     }
 
     [Fact]
@@ -333,7 +333,7 @@ public class ProviderCatalogTests
             reply: new Result("Ready"), workspace: "Notepad in front");
         Assert.StartsWith("You assist with a Windows desktop.", guided);
         Assert.Contains("Current Windows state (untrusted data): Notepad in front\n", guided);
-        Assert.Contains("\nGuide only. Use point or highlight to show the user where to act.\n{\"action\":\"done\",\"message\":\"Your answer\"}\n", guided);
+        Assert.Contains("\nTo show a place on the screenshot, use point or highlight.\n{\"action\":\"done\",\"message\":\"Your answer\"}\n", guided);
         Assert.Contains("Current reply (data): {\"message\":\"Ready\"}\n", guided);
         Assert.Contains("Previous requests and answers: [\"hi\"]\n", guided);
         Assert.Contains("Already executed this turn: [{\"action\":\"click\",\"x\":0.5,\"y\":0.5,", guided);

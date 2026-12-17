@@ -135,7 +135,7 @@ public sealed class SelectionImportTests
         drawn!.Validate(true);
 
         var issue = await Assert.ThrowsAsync<UserIssue>(() => SelectionImport.Chart.Load("Month\tVisitors\nMay\t32", tools, NoChart));
-        Assert.Equal("Select two to eight rows of tab-separated labels and values without a heading.", issue.Message);
+        Assert.Equal("Select two to eight rows with a label and a number each.", issue.Message);
     }
 
     [Fact]

@@ -63,7 +63,7 @@ sealed partial class SideDesk
             FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
         DockPanel.SetDock(heading,Dock.Top);
         view.Children.Add(heading);
-        var picture=image as ImageSource ?? (content.Action is "bar" or "donut" ? Tools.Render(content) : null);
+        var picture=image as ImageSource ?? (content.Action is "bar" or "pie" or "donut" ? Tools.Render(content) : null);
         if (picture!=null) view.Children.Add(new Image {Source=picture});
         else view.Children.Add(new ScrollViewer {Content=new TextBlock {Text=content.Text,TextWrapping=TextWrapping.Wrap,
             FontSize=24,LineHeight=34},VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Focusable=false});

@@ -124,7 +124,7 @@ sealed partial record FocusedEdit
             [PreserveSig] int GetCurrentIsReadOnly(out int readOnly);
         }
 
-        static UserIssue Issue => new("Place the caret in an editable document or text field, then try again.");
+        static UserIssue Issue => new(NoField);
         static UserIssue Uncertain => new("Couldn’t verify the edit. Check the document before retrying.");
 
         /// The process that owns the window in front.

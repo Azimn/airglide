@@ -66,6 +66,27 @@ abstract record ConversationTool
         _ => null
     };
 
+    /// What the tool does, as a row of the review line: Airglide's own files and windows, a selection read,
+    /// or something private or outside that always asks.
+    public string Kind(Worker worker) => this switch
+    {
+        Selection => "selection",
+        ChartDraft => "draft",
+        History => "history",
+        Recap => "recap",
+        Productivity => "productivity",
+        Visual { Intent: VisualIntent.CaptureRegion or VisualIntent.RecordRegionVideo or VisualIntent.CountdownReference } => "capture",
+        Visual => "canvas",
+        Playback => "media",
+        Editing => worker.Editor.ReviewKind(worker.Title),
+        Comments => "readAloud",
+        _ => ""
+    };
+
+    /// True when a phrase names the chart import only after the fix for how speech recognition often hears it.
+    public static bool Fixed(string input) => Phrase(input) == SelectionImport.Chart.RawValue &&
+        !Regex.IsMatch(input, @"^\s*chart\s+selected\s+table[\s.,!?;:。！？]*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// Keeps the reply out of model context and synthesized speech.
     public bool LocalOnly => this is History or Recap;
 
@@ -163,6 +184,7 @@ abstract record ConversationTool
             default:
                 throw new UserIssue("That request isn’t available here.");
         }
+        worker.Tools.Show(LiveDrawing.After(this, worker), display);
         return new Step("done", message);
     }
 

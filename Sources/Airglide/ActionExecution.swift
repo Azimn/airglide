@@ -1015,6 +1015,8 @@ struct WindowShape: Equatable, Sendable {
     var windows: Int
     var title: String?
     var tabs: Int?
+    /// Whether the keyboard goes to a text field, or nil when Accessibility gives no focused element.
+    var typing: Bool? = nil
 }
 
 extension DesktopInput {
@@ -1128,8 +1130,13 @@ struct LiveDesktopDriver: DesktopDriver {
         }
         let app = AXUIElementCreateApplication(pid)
         guard let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        let typing = read(app, kAXFocusedUIElementAttribute).map { element -> Bool in
+            guard CFGetTypeID(element) == AXUIElementGetTypeID() else { return false }
+            let role = read(element as! AXUIElement, kAXRoleAttribute) as? String ?? ""
+            return [kAXTextFieldRole as String, kAXComboBoxRole as String].contains(role)
+        }
         guard let focused = read(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else {
-            return WindowShape(windows: windows.count, title: nil, tabs: nil)
+            return WindowShape(windows: windows.count, title: nil, tabs: nil, typing: typing)
         }
         let window = focused as! AXUIElement
         // The tab bar sits in the window's own controls, never inside a page, so pages are not searched.
@@ -1149,7 +1156,7 @@ struct LiveDesktopDriver: DesktopDriver {
                 queue.append(contentsOf: children.prefix(40))
             }
         }
-        return WindowShape(windows: windows.count, title: read(window, kAXTitleAttribute) as? String, tabs: tabs)
+        return WindowShape(windows: windows.count, title: read(window, kAXTitleAttribute) as? String, tabs: tabs, typing: typing)
     }
 
     func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8]) {

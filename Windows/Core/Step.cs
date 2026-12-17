@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace Airglide;
 
@@ -43,12 +44,14 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
     // A model that writes "text": null or "message": null means the field is absent, as the Mac reads it.
     public string Message { get; init; } = Message ?? "";
     public string Text { get; init; } = Text ?? "";
+    /// Who chose this step. Never part of what a model reads or writes.
+    [JsonIgnore] public ActionSource Source { get; init; }
 
     public static readonly Dictionary<string,ushort> Keys = new()
     {
         ["return"]=13,["tab"]=9,["escape"]=27,["left"]=37,["right"]=39,["up"]=38,["down"]=40,["delete"]=8
     };
-    public bool Input => Action is "type" or "click" or "scroll" or "key";
+    public bool Input => Action is "type" or "click" or "scroll" or "key" or "shortcut" or "open";
     public bool NeedsInput => Input;
 
     public string Label => Action switch
@@ -57,6 +60,8 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
         "scroll" => ScrollLabel(Pixels),
         "type" => $"Type “{Text}”",
         "key" => $"Press {Text}",
+        "shortcut" => Shortcut.Find(Text)?.Review(null) ?? $"Press {Text}",
+        "open" => $"Open {Text}",
         "done" => Message is { Length: > 0 } ? Message : "Done",
         _ => Message is { Length: > 0 } ? Message : "Here"
     };
@@ -103,8 +108,8 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
     {
         if (Control != null && (Control is <1 or >48 || Action is not ("click" or "point") || X!=null || Y!=null))
             throw Malformed;
-        bool valid = tools ? Action is "bar" or "donut" or "document" or "reveal" or "calculate" or "answer"
-            : Control != null || Shaped();
+        // Local tools and the actions that need no screenshot are valid on every provider.
+        bool valid = Tools.Actions.Contains(Action) || Shortcut.Plain(this) || !tools && (Action == "screen" || Control != null || Shaped());
         if (!valid || TooLong(Message)) throw Malformed;
         return this;
     }

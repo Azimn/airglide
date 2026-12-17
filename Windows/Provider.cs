@@ -17,6 +17,8 @@ static partial class ProviderChecks
         int hits;
         public int Hits => Volatile.Read(ref hits);
         public readonly List<string> Targets = new();
+        /// Each request's body, in order, recorded before it is answered.
+        public readonly List<string> Bodies = new();
         public string Origin => "http://127.0.0.1:"+((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
 
         public Loopback(Func<string,Dictionary<string,string>,(int Status,string Body,string? Location,int DelayMs)> answer)
@@ -59,15 +61,20 @@ static partial class ProviderChecks
                     }
                     // Read the whole request before answering, or closing would reset the connection.
                     int want = headers.TryGetValue("content-length",out var size) ? int.Parse(size) : 0;
-                    int have = length-(head+4);
-                    while (have < want)
+                    var received = new MemoryStream();
+                    received.Write(buffer,head+4,length-(head+4));
+                    while (received.Length < want)
                     {
                         int read = await stream.ReadAsync(buffer);
                         if (read == 0) break;
-                        have += read;
+                        received.Write(buffer,0,read);
                     }
                     Interlocked.Increment(ref hits);
-                    lock (Targets) Targets.Add(target);
+                    lock (Targets)
+                    {
+                        Targets.Add(target);
+                        Bodies.Add(Encoding.UTF8.GetString(received.ToArray()));
+                    }
                     var (status,body,location,delay) = answer(target,headers);
                     if (delay > 0) await Task.Delay(delay);
                     byte[] payload = Encoding.UTF8.GetBytes(body);

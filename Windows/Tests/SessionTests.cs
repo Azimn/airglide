@@ -74,9 +74,15 @@ sealed class FakeDesktop : ISessionDesktop
     public bool InFront(AppTarget target, Desktop display) => false;
     public Task<Result> Open(AppTarget target, Desktop display, CancellationToken token) =>
         Work("open " + target.Name)(new Worker(), token);
-    public Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token) =>
-        Task.FromResult<IReadOnlyList<ISessionControl>>(Controls
+    /// How many searches still come back empty, as a window does that could not be read in time.
+    public int EmptyScans;
+    public int Scans;
+    public Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token)
+    {
+        Scans++;
+        return Task.FromResult<IReadOnlyList<ISessionControl>>(EmptyScans-- > 0 ? new List<ISessionControl>() : Controls
             .Where(control => label == null || control.Name.Equals(label, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
     public Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
         Task.FromResult<ISessionControl?>(Controls.FirstOrDefault(control => prompt.Contains(control.Name)));
     public string Context(IReadOnlyList<ISessionControl> controls, CGRect display) =>
@@ -86,8 +92,10 @@ sealed class FakeDesktop : ISessionDesktop
     public Task<object> Observe(ISessionControl control, Workspace workspace, CancellationToken token) =>
         Task.FromResult<object>(((FakeControl)control).Presses);
     public ISessionSelection Selection(int pid, Desktop display) => Field;
+    /// Runs a local tool instead of recording it, when a test needs what the tool leaves behind.
+    public Func<Step, Worker, Result>? Tool;
     public Task<Result> Perform(Step command, Worker worker, Desktop display, CancellationToken token) =>
-        Work("direct " + worker.Title)(worker, token);
+        Tool != null ? Task.FromResult(Tool(command, worker)) : Work("direct " + worker.Title)(worker, token);
     public DesktopDisplay Placement(Desktop display) => new(display.Id, display.Bounds, display.Frame);
     public string Selected = "";
     public Task<string> SelectedText(Desktop display, CancellationToken token) => Task.FromResult(Selected);
@@ -371,7 +379,7 @@ public class SessionTests
         int opened = 0;
         session.OpenSettings = () => opened++;
         session.Submit("what is on screen", true);
-        Assert.Equal("Choose a model in Settings to continue.", session.Status);
+        Assert.Equal(Session.NeedsModel, session.Status);
         Assert.Equal(0, opened);
         Assert.Empty(session.Workers);
         session.Submit("what is on screen");
@@ -681,9 +689,10 @@ public class SessionTests
         desktop.Controls.Add(new FakeControl { Name = "New Tab" });
         desktop.Front = "msedge";
         desktop.Title = "Start - Microsoft Edge";
+        // The app named is the one in front, so the press it spelled out needs no review.
         session.Submit("Click New Tab in Microsoft Edge");
-        for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
-        Assert.NotNull(session.Pending);
+        await session.Current.Settled(desktop.Clock);
+        Assert.Equal(1, desktop.Controls[0].Presses);
         session.Stop();
         desktop.Title = "Start - Somewhere else";
         session.Submit("Click New Tab in Microsoft Edge");
@@ -705,9 +714,6 @@ public class SessionTests
         desktop.Front = "msedge";
         desktop.Title = "New Tab - Microsoft Edge";
         session.Submit("Click New tab in Microsoft Edge");
-        for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
-        Assert.NotNull(session.Pending);
-        session.Approve();
         await session.Current.Settled(desktop.Clock);
         Assert.Equal(1, button.Presses);
         Assert.Equal(0, tab.Presses + split.Presses + text.Presses);
@@ -971,8 +977,8 @@ public class SessionTests
             label.Contains("export", StringComparison.OrdinalIgnoreCase));
         Assert.True(reviews.Count <= 1, string.Join(" / ", reviews));
         Assert.IsType(kind, ConversationTool.From(worker.Title, worker, true));
-        Assert.NotEqual("Choose a model in Settings to continue.", session.Status);
-        Assert.NotEqual("Choose a model in Settings to continue.", worker.Error);
+        Assert.NotEqual(Session.NeedsModel, session.Status);
+        Assert.NotEqual(Session.NeedsModel, worker.Error);
         Assert.False(worker.Editing);
         Assert.DoesNotContain(desktop.Calls, call => call.Contains("export", StringComparison.OrdinalIgnoreCase) && call.Contains("movie"));
         session.StopVoice();

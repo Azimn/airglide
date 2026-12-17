@@ -4,6 +4,9 @@ namespace Airglide;
 /// Never fall back to sending keystrokes when the selection is unavailable.
 sealed partial record FocusedEdit(string Text)
 {
+    /// What the person reads when no field in front takes typed text.
+    public const string NoField = "Place the caret in an editable document or text field, then try again.";
+
     /// The text a "type …" request asks for, or nothing when the request is something else.
     public static FocusedEdit? Parse(string prompt)
     {

@@ -570,7 +570,7 @@ struct Desktop {
             default: return .unchecked
             }
         }
-        guard let before = shapeBefore else { return .unchecked }
+        guard let before = shapeBefore, effect.checkable(before) else { return .unchecked }
         let deadline = ContinuousClock.now + Self.keyboardWait
         while true {
             try await Task.sleep(for: .milliseconds(50))

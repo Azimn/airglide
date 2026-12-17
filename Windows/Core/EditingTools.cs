@@ -51,6 +51,17 @@ sealed class EditingTools
 
     public bool CanContinue(string input) => ParseIntent(input, ActiveDomain, Studio.State.Last) != null;
 
+    /// What a request does, as a row of the review line: work on Airglide's own canvas and files, open a file
+    /// of the person's, or list or run a shortcut.
+    public string ReviewKind(string input) => ParseIntent(input, ActiveDomain, Studio.State.Last) switch
+    {
+        Intent.MovieOpenPath or Intent.PhotoOpen => "openFile",
+        Intent.ShortcutRun => "runShortcut",
+        Intent.ShortcutList => "listShortcuts",
+        null => "",
+        _ => "canvas"
+    };
+
     static string One(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);
     static string Whole(double value) => ((int)value).ToString(CultureInfo.InvariantCulture);
 

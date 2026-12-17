@@ -1043,6 +1043,7 @@ func died(after request: String, since start: Date) -> Never {
 
 /// The requests that crashed builds made with the Command Line Tools on a Mac: opening an app that is already
 /// running, or opening apps again in the same session. Each is typed in the command field; the app must stay up.
+/// Last, with Calculator quit, a sum after its launch must show in Calculator and in Airglide.
 func runOpenAgain() {
     let start = Date()
     let steps: [(request: String, seconds: Double)] = [
@@ -1070,6 +1071,53 @@ func runOpenAgain() {
         guard up else { died(after: step.request, since: start) }
         previous = step.request
     }
+
+    // Two steps in one request, the first launching Calculator: the sum waits for that launch and must finish with it.
+    let sum = "open calculator and add 2 and 2"
+    guard alive() else { died(after: previous, since: start) }
+    quitCalculator()
+    guard typeRequest(sum) else { return fail("could not type the request \u{201C}\(sum)\u{201D}") }
+    print("sweep: sent \"\(sum)\"")
+    let answer = "2 plus 2 is 4"
+    let answered = { shownTexts(of: application, limit: 20).joined(separator: " ").contains(answer) }
+    let up = staysAlive(for: 12, until: { answered() && calculatorShows("4") }) && staysAlive(for: 1)
+    let texts = up ? shownTexts(of: application, limit: 20).joined(separator: " ") : "none"
+    let display = calculatorDisplay()
+    print("sweep: after \"\(sum)\": Airglide running \(alive()), front app \(frontApp()), Airglide shows \(texts), " +
+          "Calculator shows \(display)")
+    guard up else { died(after: sum, since: start) }
+    if !texts.contains(answer) || !calculatorShows("4") {
+        fail("after \u{201C}\(sum)\u{201D} Airglide showed \(texts.isEmpty ? "nothing readable" : texts) and Calculator showed \(display)")
+    }
+}
+
+/// Quits Calculator and waits up to five seconds for it to go, so the next request launches it afresh.
+func quitCalculator() {
+    func running() -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").filter { !$0.isTerminated }
+    }
+    running().forEach { $0.terminate() }
+    let end = Date().addingTimeInterval(5)
+    while Date() < end, !running().isEmpty {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+    }
+    running().forEach { $0.forceTerminate() }
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
+    print("sweep: Calculator quit: \(running().isEmpty)")
+}
+
+/// True when one of the texts Calculator shows is the value, leaving out spaces and the direction marks it adds.
+func calculatorShows(_ value: String) -> Bool {
+    guard let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first else {
+        return false
+    }
+    return axFind(AXUIElementCreateApplication(calculator.processIdentifier)) { node in
+        guard axString(node, kAXRoleAttribute) == kAXStaticTextRole, let text = axString(node, kAXValueAttribute) else { return false }
+        let bare = text.unicodeScalars.filter {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && $0.properties.generalCategory != .format
+        }
+        return String(String.UnicodeScalarView(bare)) == value
+    } != nil
 }
 
 // MARK: - Keys that land in an app opened again, in one session

@@ -1043,6 +1043,36 @@ final class ActionExecutionTests: XCTestCase {
     }
 
     @MainActor
+    func testTheAddressBarCountsAsFocusedOnlyWhenATextFieldTookTheKeyboard() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let address = try XCTUnwrap(KeyShortcut.named("cmd+l"))
+        let page = WindowShape(windows: 1, title: "Apple", tabs: nil, typing: false)
+        let field = WindowShape(windows: 1, title: "Apple", tabs: nil, typing: true)
+
+        driver.shapes = [page, page, field]
+        let focused = try await desktop.press(address, for: 4242)
+        XCTAssertEqual(focused, .confirmed)
+        XCTAssertEqual(try address.reply(in: "Safari", outcome: focused), "Pressed ⌘L in Safari")
+
+        // The keys went out, but no text field took the keyboard.
+        driver.shapes = [page]
+        driver.shapeReads = 0
+        let unseen = try await desktop.press(address, for: 4242)
+        XCTAssertEqual(unseen, .unseen)
+        XCTAssertThrowsError(try address.reply(in: "Safari", outcome: unseen)) { error in
+            XCTAssertEqual(error.localizedDescription, "Sent ⌘L to Safari, but the address bar didn’t take the keyboard.")
+        }
+
+        // Accessibility gives no focused element: the reply claims only what was done.
+        driver.shapes = [WindowShape(windows: 1, title: "Apple", tabs: nil)]
+        driver.shapeReads = 0
+        let unread = try await desktop.press(address, for: 4242)
+        XCTAssertEqual(unread, .unchecked)
+        XCTAssertEqual(try address.reply(in: "Safari", outcome: unread), "Sent ⌘L to Safari")
+    }
+
+    @MainActor
     func testAnAirglideWindowThatHasOrHadTheKeyboardLetsGoBeforeAnyKey() async throws {
         let driver = MockDesktopDriver()
         let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)

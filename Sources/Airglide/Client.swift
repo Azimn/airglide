@@ -91,19 +91,60 @@ struct Client {
         return try Client(settings)
     }
 
+    /// The next action. A reply with no usable action is asked for once more in the stricter form.
     func next(prompt: String, jpeg: Data, previous: [String], history: [Action], reply: Reply? = nil,
-              workspace: String = "") async throws -> Action {
-        let instruction = try Self.instruction(prompt: prompt, previous: previous, history: history,
-                                               control: settings.allowActions, reply: reply, workspace: workspace,
-                                               hasImage: !jpeg.isEmpty)
-        let request = try request(prompt: instruction, jpeg: jpeg)
-        return try decode(await send(request))
+              workspace: String = "", expectsAction: Bool = false) async throws -> Action {
+        do {
+            return try await nextOnce(prompt: prompt, jpeg: jpeg, previous: previous, history: history, reply: reply,
+                                      workspace: workspace, expectsAction: expectsAction, strict: false)
+        } catch is ModelReplyIssue {
+            try Task.checkCancellation()
+            return try await nextOnce(prompt: prompt, jpeg: jpeg, previous: previous, history: history, reply: reply,
+                                      workspace: workspace, expectsAction: expectsAction, strict: true)
+        }
     }
 
-    func plan(_ prompt: String, context: String) async throws -> MacCommand {
-        let instruction = MacCommand.instructions + "\nLast output: " + context + "\nUser: " + prompt
+    /// One request for the next action. With `strict` the instruction ends with the stricter reminder.
+    /// - Parameter expectsAction: the request asks Airglide to act, so a done reply that refuses or explains how is no answer.
+    func nextOnce(prompt: String, jpeg: Data, previous: [String], history: [Action], reply: Reply? = nil,
+                  workspace: String = "", expectsAction: Bool = false, strict: Bool) async throws -> Action {
+        var instruction = try Self.instruction(prompt: prompt, previous: previous, history: history,
+                                               control: settings.allowActions, reply: reply, workspace: workspace,
+                                               hasImage: !jpeg.isEmpty)
+        if strict {
+            let allowed = jpeg.isEmpty ? "done" : settings.allowActions
+                ? "point, highlight, click, scroll, type, key, done" : "point, highlight, done"
+            instruction += "\n" + ModelReply.stricter(allowed: allowed)
+        }
+        let request = try request(prompt: instruction, jpeg: jpeg)
+        return try decode(await send(request), expectsAction: expectsAction)
+    }
+
+    /// The Mac tools step. A reply with no usable step is asked for once more in the stricter form.
+    func plan(_ prompt: String, context: String, expectsAction: Bool = false) async throws -> MacCommand {
+        do {
+            return try await planOnce(prompt, context: context, expectsAction: expectsAction, strict: false)
+        } catch is ModelReplyIssue {
+            try Task.checkCancellation()
+            return try await planOnce(prompt, context: context, expectsAction: expectsAction, strict: true)
+        }
+    }
+
+    func planOnce(_ prompt: String, context: String, expectsAction: Bool = false, strict: Bool) async throws -> MacCommand {
+        var instruction = MacCommand.instructions + "\nLast output: " + context + "\nUser: " + prompt
+        if strict { instruction += "\n" + ModelReply.stricter(allowed: "the actions in the examples above") }
         let request = try request(prompt: instruction, jpeg: Data())
-        return try JSONDecoder().decode(MacCommand.self, from: payload(await send(request)))
+        return try Self.command(from: payload(await send(request)), expectsAction: expectsAction)
+    }
+
+    static func command(from bytes: Data, expectsAction: Bool = false) throws -> MacCommand {
+        guard let command = try? JSONDecoder().decode(MacCommand.self, from: bytes) else {
+            throw ModelReplyIssue(kind: .invalid)
+        }
+        if expectsAction, command.action == .answer, ModelReply.declinesToAct(command.text ?? "") {
+            throw ModelReplyIssue(kind: .words)
+        }
+        return command
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
@@ -212,8 +253,8 @@ struct Client {
                         provenance: .verifiedProbe
                     )
                 }
-                if let textBytes = try? payload(data),
-                   !String(decoding: textBytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let text = try? content(data) as? String,
+                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     return ProbeResult(
                         status: .reachableTextOnly,
                         provider: settings.provider,
@@ -412,15 +453,35 @@ struct Client {
         return node
     }
 
-    func decode(_ data: Data) throws -> Action {
+    func decode(_ data: Data, expectsAction: Bool = false) throws -> Action {
         let bytes = try payload(data)
-        guard let action = try? JSONDecoder().decode(Action.self, from: bytes) else {
-            throw UserIssue("Expected a complete JSON action. Check model or response path.")
+        guard let action = try? JSONDecoder().decode(Action.self, from: bytes),
+              let valid = try? action.validated() else {
+            throw ModelReplyIssue(kind: .invalid)
         }
-        return try action.validated()
+        if expectsAction, valid.action == .done, let message = valid.message, ModelReply.declinesToAct(message) {
+            throw ModelReplyIssue(kind: .words)
+        }
+        return valid
     }
 
+    /// The one JSON object of the reply, recovered from reasoning, a code fence or a sentence around it.
     private func payload(_ data: Data) throws -> Data {
+        let value = try content(data)
+        if let string = value as? String {
+            guard let object = ModelReply.object(in: string) else {
+                let empty = string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                throw ModelReplyIssue(kind: empty || ModelReply.looksLikeObject(string) ? .invalid : .words)
+            }
+            return Data(object.utf8)
+        }
+        if let object = value as? [String: Any] { return try JSONSerialization.data(withJSONObject: object) }
+        throw UserIssue("Expected a complete JSON action. Check model or response path.")
+    }
+
+    /// The reply text, or the object a custom response path points at. A reply the provider cut off or
+    /// declined says so instead of blaming the response path.
+    private func content(_ data: Data) throws -> Any {
         let root = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
         let invalid = UserIssue("Expected a complete JSON action. Check model or response path.")
         func at(_ path: String) throws -> Any {
@@ -436,29 +497,38 @@ struct Client {
         switch settings.provider {
         case .demo: throw invalid
         case .chat, .tools:
-            if let reason = try? at("choices.0.finish_reason") as? String, reason != "stop" { throw invalid }
-            if (try? at("choices.0.message.refusal") as? String) != nil { throw invalid }
+            switch try? at("choices.0.finish_reason") as? String {
+            case "length": throw ModelReplyIssue(kind: .cutOff)
+            case "content_filter": throw ModelReplyIssue(kind: .declined)
+            default: break
+            }
+            if (try? at("choices.0.message.refusal") as? String) != nil { throw ModelReplyIssue(kind: .declined) }
             value = try at("choices.0.message.content")
+            if value is NSNull { throw ModelReplyIssue(kind: .invalid) }
         case .anthropic:
-            if let reason = try? at("stop_reason") as? String, reason != "end_turn" { throw invalid }
+            switch try? at("stop_reason") as? String {
+            case nil, "end_turn", "stop_sequence": break
+            case "max_tokens", "model_context_window_exceeded": throw ModelReplyIssue(kind: .cutOff)
+            case "refusal": throw ModelReplyIssue(kind: .declined)
+            default: throw ModelReplyIssue(kind: .invalid)
+            }
             guard let parts = try at("content") as? [[String: Any]] else { throw invalid }
             value = parts.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
         case .gemini:
-            if let reason = try? at("candidates.0.finishReason") as? String, reason != "STOP" { throw invalid }
+            if (try? at("candidates.0")) == nil, (try? at("promptFeedback.blockReason")) != nil {
+                throw ModelReplyIssue(kind: .declined)
+            }
+            switch try? at("candidates.0.finishReason") as? String {
+            case nil, "STOP": break
+            case "MAX_TOKENS": throw ModelReplyIssue(kind: .cutOff)
+            case "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY":
+                throw ModelReplyIssue(kind: .declined)
+            default: throw ModelReplyIssue(kind: .invalid)
+            }
             guard let parts = try at("candidates.0.content.parts") as? [[String: Any]] else { throw invalid }
             value = parts.filter { $0["thought"] as? Bool != true }.compactMap { $0["text"] as? String }.joined()
         case .custom: value = try at(settings.responsePath)
         }
-        let bytes: Data
-        if let string = value as? String {
-            var text = string.trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.hasPrefix("~~~") || text.hasPrefix("```") {
-                text = text.components(separatedBy: .newlines).dropFirst().dropLast().joined(separator: "\n")
-            }
-            bytes = Data(text.utf8)
-        } else if let object = value as? [String: Any] {
-            bytes = try JSONSerialization.data(withJSONObject: object)
-        } else { throw invalid }
-        return bytes
+        return value
     }
 }

@@ -870,7 +870,8 @@ final class Session: ObservableObject {
                             command = direct
                         } else if config.provider == .tools {
                             let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
-                            command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
+                            command = try await client(for: worker, config: config).plan(
+                                request, context: worker.tools.context, expectsAction: DesktopRequest.asksToAct(prompt))
                         } else {
                             throw UserIssue("Try “write a note saying Hello on the other screen” or select Mac tools.")
                         }
@@ -1357,6 +1358,11 @@ final class Session: ObservableObject {
         case .deferCancellation: throw UserIssue("Stopped.")
         case .execute, .denyAccess: break
         }
+        // A request to act hears which switch or permission is missing, never a model's guess that it cannot act.
+        let asksToAct = DesktopRequest.asksToAct(worker.title)
+        if asksToAct, let blocker = capabilities.actingBlocker ?? (capabilities.canObserveScreen ? nil : Self.needsScreen) {
+            throw UserIssue(blocker)
+        }
         var request = ruleStore.modelRequest(prompt, activeApp: NSWorkspace.shared.frontmostApplication?.localizedName,
                                              taskID: worker.id.uuidString)
         guard config.usesScreen && CGPreflightScreenCaptureAccess() else {
@@ -1364,7 +1370,8 @@ final class Session: ObservableObject {
             let answer = try await client.next(prompt: request, jpeg: Data(), previous: worker.previous,
                                                history: [], reply: last)
             guard answer.action == .done else {
-                throw UserIssue("Enable screen context in Manage Models and Screen Recording in Permissions.")
+                throw UserIssue(capabilities.actingBlocker
+                                ?? "Enable screen context in Manage Models and Screen Recording in Permissions.")
             }
             return answer
         }
@@ -1374,6 +1381,8 @@ final class Session: ObservableObject {
         var history: [Action] = []
         var guardrail = PlanLoopGuard()
         let allowInput = effective.allowActions
+        let expectsAction = allowInput && asksToAct
+        var strict = false
         for _ in 0..<10 {
             try Task.checkCancellation()
             let revision = inputLane.revision
@@ -1384,8 +1393,17 @@ final class Session: ObservableObject {
             try Task.checkCancellation()
             guard revision == inputLane.revision else { continue }
             let context = state.summary + NativeControl.context(controls, display: display.bounds)
-            let proposed = try await client.next(prompt: request, jpeg: image.jpeg, previous: worker.previous,
-                                                 history: history, reply: last, workspace: context)
+            let proposed: Action
+            do {
+                proposed = try await client.nextOnce(prompt: request, jpeg: image.jpeg, previous: worker.previous,
+                                                     history: history, reply: last, workspace: context,
+                                                     expectsAction: expectsAction, strict: strict)
+            } catch is ModelReplyIssue where !strict {
+                // Nothing ran for this step. It is asked once more, stricter, as the next of the ten steps.
+                strict = true
+                continue
+            }
+            strict = false
             try Task.checkCancellation()
             guard revision == inputLane.revision else { continue }
             let control = try NativeControl.target(for: proposed, in: controls, display: display.bounds)
@@ -1454,6 +1472,9 @@ final class Session: ObservableObject {
         }
         throw UserIssue("Paused after ten actions. Send a new request to continue.")
     }
+
+    /// Acting from a picture needs screen context and Screen Recording.
+    static let needsScreen = "Turn on “Use screen context” in Manage Models and enable Screen Recording in Airglide → Permissions so Airglide can act."
 
     func dismissReply(_ worker: Worker) {
         annotations.dismiss(workerID: worker.id)
@@ -1544,7 +1565,8 @@ final class Session: ObservableObject {
                     command = native
                 } else {
                     let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
-                    command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
+                    command = try await client(for: worker, config: config).plan(
+                        request, context: worker.tools.context, expectsAction: DesktopRequest.asksToAct(prompt))
                 }
                 try Task.checkCancellation()
                 message = try await execute(command, worker: worker, display: display, confirmNative: false)

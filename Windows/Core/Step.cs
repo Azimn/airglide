@@ -108,8 +108,8 @@ record Step(string Action, string Message = "", double? X = null, double? Y = nu
     {
         if (Control != null && (Control is <1 or >48 || Action is not ("click" or "point") || X!=null || Y!=null))
             throw Malformed;
-        bool valid = tools ? Action is "bar" or "donut" or "document" or "reveal" or "calculate" or "answer"
-            : Control != null || Shaped();
+        // Local tools and the actions that need no screenshot are valid on every provider.
+        bool valid = Tools.Actions.Contains(Action) || Shortcut.Plain(this) || !tools && (Action == "screen" || Control != null || Shaped());
         if (!valid || TooLong(Message)) throw Malformed;
         return this;
     }

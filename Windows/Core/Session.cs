@@ -1520,10 +1520,12 @@ sealed class Session
         Publish();
     }
 
-    Task<Result> OpenApp(AppTarget target, Worker worker, Desktop display, CancellationToken token) =>
+    Task<Result> OpenApp(AppTarget target, Worker worker, Desktop display, CancellationToken token, Step? review = null) =>
         inputLane.Run(worker.Id, async () =>
         {
             if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
+            // An app a model chose is opened only once its review is allowed.
+            if (review != null) await Confirm(review, worker, token, required: true);
             Desktop.ReleaseBar(worker);
             if (Desktop.InFront(target, display)) return new Result($"{target.Name} is already in front");
             worker.Progress = $"Opening {target.Name}";
@@ -1663,6 +1665,35 @@ sealed class Session
         return new((area.MidX - bounds.MinX) / bounds.Width, (area.MidY - bounds.MinY) / bounds.Height);
     }
 
+    /// Runs an action a model chose that needs no screenshot, behind its review: a shortcut or key, typing into
+    /// the focused field, a click on a control by its visible name, or opening an app.
+    async Task<string> Act(Step step, Worker worker, Desktop display, CancellationToken token)
+    {
+        switch (step.Action)
+        {
+            case "shortcut" or "key":
+                return await Press(step, worker, display, true, token);
+            case "type":
+                return (await InsertText(new FocusedEdit(step.Text), worker, display, token, step.Source)).Message;
+            case "click":
+                return (await ClickControl(new NamedClick(step.Text, null), worker, display, true, token, step.Source)).Message;
+            case "open":
+                var target = AppTarget.ResolveOrFail("open " + step.Text, Apps?.Invoke())
+                    ?? throw new UserIssue($"Couldn’t find an installed app named “{step.Text}”.");
+                return (await OpenApp(target, worker, display, token, step with { Text = target.Name })).Message;
+            default:
+                throw new UserIssue("Invalid action from model. Try again.");
+        }
+    }
+
+    /// Runs what a model chose without a screenshot: a local tool, an action behind review, or a reply as it is.
+    async Task<Step> Carry(Step step, Worker worker, Desktop display, CancellationToken token)
+    {
+        if (Tools.Actions.Contains(step.Action)) return new("done", await Execute(step, worker, display, token));
+        if (Shortcut.Plain(step)) return new("done", await Act(step, worker, display, token));
+        return step;
+    }
+
     async Task<Step?> LocateControl(Worker worker, Desktop display, CancellationToken token)
     {
         var state = Desktop.Read(display);
@@ -1728,7 +1759,8 @@ sealed class Session
                 }
                 else throw new UserIssue("Choose a model in Settings to continue.");
                 token.ThrowIfCancellationRequested();
-                message = await Execute(command, worker, display, token);
+                message = Shortcut.Plain(command) ? await Act(command, worker, display, token)
+                    : await Execute(command, worker, display, token);
             }
             token.ThrowIfCancellationRequested();
             if (worker.FollowUps.Count == 0) return new Step("done", message);
@@ -1755,11 +1787,13 @@ sealed class Session
         string request = RuleStore.ModelRequest(prompt, Desktop.ActiveApp, worker.Id.ToString());
         if (!config.UsesScreen || !Desktop.CanCapture)
         {
+            // Without a screenshot the model can still answer, run a local tool or choose an action that needs none.
             var client = await Client(worker, config, token);
-            var answer = await client.Next(request, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token);
-            if (answer.Action != "done")
-                throw new UserIssue("Turn on screen context in Manage Models and Screen Capture in Permissions.");
-            return answer;
+            var answer = await client.Next(request, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token, act: true);
+            if (answer.Action == "done") return answer;
+            if (answer.Action == "screen" || !Tools.Actions.Contains(answer.Action) && !Shortcut.Plain(answer))
+                throw new UserIssue(config.UsesScreen ? NoCapture : NoScreen);
+            return await Carry(answer, worker, display, token);
         }
         var effective = config with { Control = config.AllowActions && Desktop.CanControl };
         var vision = await Client(worker, effective, token);
@@ -1781,6 +1815,17 @@ sealed class Session
             var proposed = await vision.Next(request, image.Jpeg, worker.Previous, steps, last, context, token);
             token.ThrowIfCancellationRequested();
             if (revision != inputLane.Revision) continue;
+            // A local tool ends the turn. A shortcut, an app or a control named by its label needs no position on the
+            // screenshot: it runs behind its own review, and the model sees the screen again afterwards.
+            if (Tools.Actions.Contains(proposed.Action)) return new Step("done", await Execute(proposed, worker, display, token));
+            if (proposed.Action is "shortcut" or "open" || proposed.Action == "click" && Shortcut.Plain(proposed))
+            {
+                if (worker.Plan.Mode == ExecutionMode.Guidance || worker.Plan.ReadOnlySourceLookup)
+                    return new Step("done", "Guide only · " + proposed.Label);
+                await Act(proposed, worker, display, token);
+                steps.Add(proposed);
+                continue;
+            }
             var control = Desktop.Target(proposed, controls, display.Bounds);
             var snapshot = new WorkspaceSnapshot(state.Front, state.FrontName, state.FrontBundle, pixels: image.Pixels);
             Step step;
@@ -1853,6 +1898,10 @@ sealed class Session
         }
         throw new UserIssue("Paused after ten actions. Send a new request to continue.");
     }
+
+    /// What the bar says when a request needs the screen and the profile doesn't use it.
+    public const string NoScreen = "This needs the screen. Turn on Use screen context in Manage Models (grid button or tray); each step then sends a screenshot to this model.";
+    public const string NoCapture = "This needs the screen. Turn on Screen Capture in Airglide → Permissions.";
 
     public void DismissReply(Worker worker)
     {

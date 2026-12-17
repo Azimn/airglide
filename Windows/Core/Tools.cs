@@ -7,7 +7,7 @@ namespace Airglide;
 /// the project opens the windows.
 partial class Tools
 {
-    public const string Instructions = """
+    public const string Instructions = $$"""
     You operate Windows apps. Choose ONE action based on the latest user request.
     Output only one JSON object matching one of the examples. Replace example content with user data.
     Bar chart: {"action":"bar","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]}
@@ -17,8 +17,13 @@ partial class Tools
     Use previous data for follow-ups. Include only supplied facts. Omit invented dates, signatures, placeholders and markdown.
     Show files or folder in File Explorer: {"action":"reveal"}
     Use Calculator: {"action":"calculate","text":"45*9"} (digits and + - * / only, no equals).
+    {{Shortcut.Contract}}
     Other: {"action":"answer","text":"Short reply"}
     """;
+
+    /// The chart actions, and every local tool action a model may return.
+    public static readonly string[] Charts = { "bar", "donut" };
+    public static readonly string[] Actions = Charts.Concat(new[] { "document", "reveal", "calculate", "answer" }).ToArray();
 
     /// What the bar says while a tool runs.
     public static string Progress(string action) => action switch

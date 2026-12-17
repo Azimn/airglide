@@ -173,4 +173,52 @@ public class DesktopActionsTests
         Assert.Equal(new[] { "hello world" }, screen.Field.Inserted);
     });
 
+    [Fact]
+    public void ATextOnlyProfileActsWithoutAScreenshotAndNamesTheSwitchForTheScreen() => MainActor.Run(async () =>
+    {
+        var profile = new Profile { Kind = Profile.Chat, Model = "gpt-4o" };
+        var (session, desktop, model) = EverydayRequests.Make(profile, "Google Chrome");
+        model.Replies.Enqueue("""{"action":"shortcut","text":"close tab"}""");
+        var reviews = await EverydayRequests.Drive(session, desktop, "close the tab with the video");
+        Assert.Equal(new[] { "Press Ctrl+W in Google Chrome to close this tab" }, reviews);
+        Assert.Equal(new[] { "keys ctrl+w" }, desktop.Driver.Sent);
+        Assert.Contains("You cannot see the screen.", model.Asked[0]);
+        Assert.DoesNotContain("image_url", model.Asked[0]);
+        model.Replies.Enqueue("""{"action":"screen"}""");
+        await EverydayRequests.Drive(session, desktop, "what is in this picture");
+        Assert.Equal(Session.NoScreen, session.Current.Error);
+        model.Replies.Enqueue("""{"action":"click","x":0.5,"y":0.5}""");
+        await EverydayRequests.Drive(session, desktop, "hit the blue square");
+        Assert.Equal(Session.NoScreen, session.Current.Error);
+        Assert.Single(desktop.Driver.Sent);
+    });
+
+    [Fact]
+    public void TheWindowsToolsPlannerClicksOpensAndTypesBehindReview() => MainActor.Run(async () =>
+    {
+        var (session, desktop, model) = EverydayRequests.Make(Profile.Local);
+        model.Replies.Enqueue("""{"action":"click","text":"Save"}""");
+        Assert.Equal(new[] { "Click “Save” in Notepad" }, await EverydayRequests.Drive(session, desktop, "press the save button please"));
+        model.Replies.Enqueue("""{"action":"open","text":"Calculator"}""");
+        Assert.Equal(new[] { "Open Calculator" }, await EverydayRequests.Drive(session, desktop, "I need the calculator"));
+        model.Replies.Enqueue("""{"action":"type","text":"Dear team"}""");
+        Assert.Equal(new[] { "Insert “Dear team” in Notepad" }, await EverydayRequests.Drive(session, desktop, "write Dear team here"));
+        Assert.Equal(new[] { "press Save", "text Dear team", "open Calculator" }, desktop.Changes);
+        Assert.Contains("close tab, new tab, new window", model.Asked[0]);
+    });
+
+    [Fact]
+    public void ChartsAndNotesWorkWithEveryProvider()
+    {
+        foreach (var profile in Providers)
+            MainActor.Run(async () =>
+            {
+                var (session, desktop, model) = EverydayRequests.Make(profile);
+                model.Replies.Enqueue("""{"action":"bar","title":"Sales","labels":["North","South"],"values":[3,5]}""");
+                await EverydayRequests.Drive(session, desktop, "make a bar chart of sales: north 3, south 5");
+                Assert.Equal(new[] { "tool bar" }, desktop.Effects);
+                Assert.True(model.Asked[0].Contains("chart actions: bar, donut") || model.Asked[0].Contains("Bar chart:"));
+            });
+    }
+
 }

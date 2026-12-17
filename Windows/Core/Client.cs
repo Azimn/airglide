@@ -42,10 +42,11 @@ sealed partial class Provider
             return new Provider(settings);
         }, token);
 
+    /// One step for a request. Without a screenshot, act offers the actions that need none; handoffs leave it off.
     public async Task<Step> Next(string prompt, byte[] jpeg, IReadOnlyList<string> previous, IReadOnlyList<Step> history,
-        object? reply = null, string workspace = "", CancellationToken token = default)
+        object? reply = null, string workspace = "", CancellationToken token = default, bool act = false)
     {
-        string instruction = Instruction(prompt, previous, history, Settings.Control, reply, workspace, jpeg.Length > 0);
+        string instruction = Instruction(prompt, previous, history, Settings.Control, reply, workspace, jpeg.Length > 0, act);
         using var request = Request(instruction, jpeg);
         return Decode(await Send(request, token));
     }
@@ -193,7 +194,7 @@ sealed partial class Provider
     }
 
     public static string Instruction(string prompt, IReadOnlyList<string> previous, IReadOnlyList<Step> history, bool control,
-        object? reply = null, string workspace = "", bool hasImage = true)
+        object? reply = null, string workspace = "", bool hasImage = true, bool act = false)
     {
         string context = JsonSerializer.Serialize(previous, Compact);
         string bubble = JsonSerializer.Serialize(reply, Compact);
@@ -216,16 +217,27 @@ sealed partial class Provider
             Coordinates are fractions 0...1 relative to the full screenshot, top-left origin, y increases down.
             {"action":"point","x":0.25,"y":0.5,"message":"Here is the button"}
             {"action":"highlight","x":0.1,"y":0.2,"width":0.2,"height":0.05,"message":"Look here"}
+            {{Shortcut.Contract}}
             {{actions}}
             """;
-        const string conversation = """
+        string conversation = act ? $$"""
+            You are a text assistant. Return exactly one JSON object, no markdown.
+            You cannot see the screen. If the request needs to see it, return {"action":"screen"}.
+            {{Shortcut.Contract}}
+            """ : """
             You are a text assistant. Return exactly one JSON object with action "done", no markdown.
             You cannot see or control the desktop. If the task requires it, suggest enabling screen context in Manage Models.
             """;
+        // The local tools, named from the same list the planner checks.
+        string tools = hasImage || act ? $$"""
+            Local tools: a chart {"action":"bar","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]} (chart actions: {{string.Join(", ", Tools.Charts)}}),
+            a note in Notepad {"action":"document","title":"Title","text":"Complete prose"}, saved files {"action":"reveal"}, Calculator {"action":"calculate","text":"45*9"}.
+
+            """ : "";
         return $$$"""
             {{{(hasImage ? desktop : conversation)}}}
             {"action":"done","message":"Your answer"}
-            You design your own reply bubble. Choose emphasis and accessible contrasting colors when helpful,
+            {{{tools}}}You design your own reply bubble. Choose emphasis and accessible contrasting colors when helpful,
             e.g. {"action":"done","message":"Ready","style":{"color":"#68F5C2","background":"#071E24","scale":1.6,"bold":true,"italic":false}}.
             Style fields are optional. Use #RRGGBB and scale 0.75 to 4. Keep long answers compact.
             To change the current bubble without repeating its text, use {"action":"done","restyle":true,"style":{"scale":3}}.

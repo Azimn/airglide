@@ -185,6 +185,20 @@ final class TitledWindowTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(window.contentView).acceptsFirstMouse(for: nil))
     }
 
+    /// Content taller than the display leaves never makes the window taller than the visible area.
+    @MainActor
+    func testTallerContentNeverMakesTheWindowTallerThanTheDisplay() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let window = TitledWindow.make(title: "Airglide Rules", on: screen) { _ in Color.clear.frame(width: 580, height: 5000) }
+        defer { window.close() }
+        window.place()
+        let visible = screen.visibleFrame
+        XCTAssertLessThanOrEqual(window.frame.height, visible.height + 0.5)
+        XCTAssertTrue(visible.insetBy(dx: -0.5, dy: -0.5).contains(window.frame), "\(window.frame) outside \(visible)")
+        window.fit(CGSize(width: 580, height: 9000))
+        XCTAssertLessThanOrEqual(window.frame.height, visible.height + 0.5)
+    }
+
     // MARK: - The first click
 
     @MainActor

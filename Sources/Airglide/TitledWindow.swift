@@ -413,7 +413,9 @@ final class TitledWindow: NSWindow {
     /// later it keeps the top edge; either way the whole window stays inside the display's visible area.
     func fit(_ size: CGSize) {
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1 else { return }
-        let content = CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+        // Never taller than the display leaves: content that does not scroll by itself is cut at the bottom instead.
+        let tallest = room.height.map { max(1, $0.rounded(.down)) } ?? .greatestFiniteMagnitude
+        let content = CGSize(width: size.width.rounded(.up), height: min(size.height.rounded(.up), tallest))
         let outer = frameRect(forContentRect: CGRect(origin: .zero, size: content)).size
         let area = visibleArea
         let target = placed ? WindowPlacement.refit(frame, to: outer, in: area) : WindowPlacement.centered(outer, in: area)

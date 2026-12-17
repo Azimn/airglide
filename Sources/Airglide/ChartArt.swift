@@ -8,6 +8,10 @@ struct ChartData: Codable {
     let values: [Double]
 
     init(_ command: MacCommand, previous: ChartData?) throws {
+        // A change such as "make it a pie chart" brings no data, so it needs a chart to change.
+        guard previous != nil || command.labels != nil || command.values != nil else {
+            throw UserIssue("Select a table and say “chart selected table” first.")
+        }
         action = command.action
         title = String((command.title ?? previous?.title ?? "Overview").prefix(70))
         labels = command.labels ?? previous?.labels ?? []

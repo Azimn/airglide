@@ -134,6 +134,22 @@ final class MacTools {
         return draft
     }
 
+    /// Checks a command against what this task has made, before anything is reviewed or opened. A chart change
+    /// needs a chart to change and its data must draw, and "show my files" needs a saved file.
+    func check(_ command: MacCommand) throws {
+        switch command.action {
+        case .bar, .donut, .pie:
+            _ = try ChartData(command, previous: lastChart)
+        case .reveal:
+            guard lastSavedFile != nil else { throw UserIssue(Self.nothingSaved) }
+        default:
+            break
+        }
+    }
+
+    /// What "show my files" says before this task has saved anything.
+    private static let nothingSaved = "Create a chart, document, diagram or clock first."
+
     func showLast(on side: SideDesk, fallback: Reply?) throws -> String {
         if let lastOutput {
             try side.show(lastOutput, image: lastImage)
@@ -185,7 +201,7 @@ final class MacTools {
             return "Opened \(title) in TextEdit"
         case .reveal:
             guard side == nil else { throw UserIssue("Finder requires foreground mode.") }
-            guard let saved = lastSavedFile else { throw UserIssue("Create a chart, document, diagram or clock first.") }
+            guard let saved = lastSavedFile else { throw UserIssue(Self.nothingSaved) }
             let app = try await open(saved.deletingLastPathComponent(), in: "com.apple.finder")
             markWindow(app, on: display, point: point)
             return "Here are your files"

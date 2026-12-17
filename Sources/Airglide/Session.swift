@@ -900,7 +900,9 @@ final class Session: ObservableObject {
                     step = Action(action: .done, message: try Calculator.evaluate(expression))
                 } else if local {
                     step = try await runTool(worker, config: config, display: display)
-                } else if let direct, nativeActions {
+                } else if let direct {
+                    // A built-in command only saves or opens local files, so it runs here under every model,
+                    // after the same review as other actions.
                     let message = try await execute(direct, worker: worker, display: display, confirmNative: true)
                     step = Action(action: .done, message: message)
                 } else {
@@ -1500,6 +1502,7 @@ final class Session: ObservableObject {
     }
 
     private func execute(_ command: MacCommand, worker: Worker, display: Desktop, confirmNative: Bool) async throws -> String {
+        try worker.tools.check(command)
         worker.progress = command.action.progress
         let point: (Action) -> Void = { [weak worker] action in
             guard !Task.isCancelled else { return }

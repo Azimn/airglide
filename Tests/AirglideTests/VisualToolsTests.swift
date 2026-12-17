@@ -513,6 +513,27 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertEqual(other.diagram.title, "Live Discussion")
     }
 
+    func testALiveDiagramStartsWithOrWithoutAnArticle() async throws {
+        for request in ["Start a live diagram.", "start the live diagram", "Open a live diagram", "Start  live  diagram"] {
+            guard case .startLiveDiagram(let title)? = VisualIntent.parse(request) else {
+                XCTFail("Expected \(request) to start a live diagram")
+                continue
+            }
+            XCTAssertNil(title, request)
+        }
+        guard case .startLiveDiagram(let title)? = VisualIntent.parse("Start a live diagram, Roadmap") else {
+            return XCTFail("Expected a titled live diagram")
+        }
+        XCTAssertEqual(title, "Roadmap")
+        // A diagram that is not live is something else to make, for the model.
+        XCTAssertNil(VisualIntent.parse("Start a diagram of the release flow"))
+
+        let tools = makeTools()
+        _ = try await tools.perform("Start a live diagram.", display: try testDesktop())
+        XCTAssertTrue(tools.diagram.isDrawing)
+        XCTAssertEqual(tools.diagram.title, "Live Discussion")
+    }
+
     func testWhisperDiagramRequestsAddTopicsAndExportAPicture() async throws {
         let display = try testDesktop()
         let tools = makeTools()

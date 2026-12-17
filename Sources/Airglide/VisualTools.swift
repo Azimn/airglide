@@ -428,11 +428,10 @@ enum VisualIntent: Equatable, Sendable {
             return .captureRegion(rect: rect, recipient: recipient, body: body)
         }
 
-        // SD-32: Live diagramming
+        // SD-32: Live diagramming. People say "start a live diagram" as often as "start live diagram".
         if lower.contains("draw what we talk about") ||
-           lower.hasPrefix("start live diagram") ||
-           lower.hasPrefix("start diagram in excalidraw") ||
-           lower.hasPrefix("open live diagram") {
+           lower.range(of: #"^(?:start|open)\s+(?:(?:a|the)\s+)?live\s+diagram"#, options: .regularExpression) != nil ||
+           lower.hasPrefix("start diagram in excalidraw") {
             let title = extractLiveDiagramTitle(trimmed)
             return .startLiveDiagram(title: title)
         }
@@ -630,7 +629,7 @@ enum VisualIntent: Equatable, Sendable {
     // "draw what we talk about in a graphical way, live" keeps the default title.
     private static func extractLiveDiagramTitle(_ text: String) -> String? {
         if text.contains(":") { return extractAfterColon(text) }
-        guard let lead = text.range(of: #"(?i)^(?:start live diagram|start diagram in excalidraw|open live diagram)\s*,"#,
+        guard let lead = text.range(of: #"(?i)^(?:(?:start|open)\s+(?:(?:a|the)\s+)?live\s+diagram|start diagram in excalidraw)\s*,"#,
                                     options: .regularExpression) else { return nil }
         let tail = String(text[lead.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         return tail.isEmpty ? nil : tail

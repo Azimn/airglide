@@ -508,22 +508,22 @@ static partial class ProviderChecks
             }
             session.LaunchSettings = vision;
             session.Approvals.Clear();
-            // A shortcut, then typing by the vision loop: allowing the first covers the rest of the request.
-            FocusChecks.Reset(notepad, "line", 4, 4);
-            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"type","text":"from the model, typed by the vision loop"}""",
-                         """{"action":"done","message":"Done"}""" }) replies.Enqueue(step);
-            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Spoken, "In Notepad, press Enter and type from the model.", FocusChecks.Allow.Click,
-                () => FocusChecks.Text(notepad) == "line⏎from the model, typed by the vision loop", () => FocusChecks.Text(notepad) + " · " + server.Hits + " model calls"));
-            // Allowed for the app until quit from the keyboard, then a later request asks no more.
-            replies.Clear();
-            FocusChecks.Reset(notepad, "more", 4, 4);
-            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"done","message":"Done"}""" }) replies.Enqueue(step);
-            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Spoken, "In Notepad, add a line break.", FocusChecks.Allow.AltU,
-                () => FocusChecks.Text(notepad) == "more⏎"));
-            replies.Clear();
-            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"done","message":"Done"}""" }) replies.Enqueue(step);
-            stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Typed, "In Notepad, add one more line break.", FocusChecks.Allow.None,
-                () => FocusChecks.Text(notepad) == "more⏎⏎"));
+            // Typing by the vision loop, long enough to show on the screen it watches, as an input with no visible
+            // effect is reported as attempted once. Allowed once with a click, then for the app until quit from the keyboard,
+            // after which a request typed in the bar asks no more.
+            string Line(string which) => "Typed by the vision loop after " + which + ", into the window that was in front.";
+            async Task Typing(FocusChecks.Ask ask, string words, FocusChecks.Allow allow, string which)
+            {
+                replies.Clear();
+                replies.Enqueue("{\"action\":\"type\",\"text\":\"" + Line(which) + "\"}");
+                replies.Enqueue("""{"action":"done","message":"Done"}""");
+                FocusChecks.Reset(notepad, "", 0, 0);
+                stage.Add(await FocusChecks.Request(stage, ask, words, allow, () => FocusChecks.Text(notepad) == Line(which),
+                    () => FocusChecks.Text(notepad) + " · " + server.Hits + " model calls"));
+            }
+            await Typing(FocusChecks.Ask.Spoken, "In Notepad, write a line from the model.", FocusChecks.Allow.Click, "Allow once");
+            await Typing(FocusChecks.Ask.Spoken, "In Notepad, write another line from the model.", FocusChecks.Allow.AltU, "Alt+U");
+            await Typing(FocusChecks.Ask.Typed, "In Notepad, write one more line from the model.", FocusChecks.Allow.None, "allowing the app");
             // A model without the screen chooses typing, asked in the bar and allowed with a click.
             session.LaunchSettings = vision with { ScreenContext = false, Model = "fixture-text" };
             replies.Clear();

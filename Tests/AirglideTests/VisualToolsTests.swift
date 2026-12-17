@@ -530,6 +530,45 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertGreaterThan(try Data(contentsOf: picture).count, 1000)
     }
 
+    func testDiagramRepliesSayWhatChangedInPlainWords() async throws {
+        let display = try testDesktop()
+        let tools = makeTools()
+
+        var reply = try await tools.perform("Start live diagram", display: display)
+        XCTAssertEqual(reply, "Started the live diagram Live Discussion. Add topics with “add to diagram”.")
+        // A parent that was not there yet is named as added too.
+        reply = try await tools.perform("Add to the diagram, speech under voice control.", display: display)
+        XCTAssertEqual(reply, "Added voice control, with speech under it.")
+        reply = try await tools.perform("Add to the diagram, actions under voice control.", display: display)
+        XCTAssertEqual(reply, "Added actions under voice control.")
+        reply = try await tools.perform("Diagram topics, Latency.", display: display)
+        XCTAssertEqual(reply, "Added Latency.")
+        reply = try await tools.perform("Add to the diagram, Latency under speech.", display: display)
+        XCTAssertEqual(reply, "Put Latency under speech.")
+        reply = try await tools.perform("Add to the diagram, latency.", display: display)
+        XCTAssertEqual(reply, "Already in the diagram: latency.")
+        reply = try await tools.perform("Add summary to the diagram, Ship it.", display: display)
+        XCTAssertEqual(reply, "Added the summary Ship it.")
+        reply = try await tools.perform("Revise diagram node actions to clicks", display: display)
+        XCTAssertEqual(reply, "Renamed actions to clicks.")
+        reply = try await tools.perform("Export the diagram as a PNG.", display: display)
+        XCTAssertEqual(reply, "Saved the diagram with 5 topics as \(try XCTUnwrap(tools.lastArtifactURL).lastPathComponent).")
+
+        // One topic reads as one topic, and no reply shows a revision or an edge count.
+        let single = makeTools()
+        _ = try await single.perform("Start live diagram", display: display)
+        reply = try await single.perform("Diagram topics, Latency.", display: display)
+        XCTAssertFalse(reply.contains("rev"), reply)
+        reply = try await single.perform("Export the diagram as a PNG.", display: display)
+        XCTAssertEqual(reply, "Saved the diagram with 1 topic as \(try XCTUnwrap(single.lastArtifactURL).lastPathComponent).")
+        reply = try await single.perform("Stop live diagram", display: display)
+        XCTAssertEqual(reply, "Stopped the live diagram with 1 topic.")
+
+        XCTAssertEqual(CountPhrase.of(0, "topic"), "0 topics")
+        XCTAssertEqual(CountPhrase.of(1, "connection"), "1 connection")
+        XCTAssertEqual(CountPhrase.of(2, "person", plural: "people"), "2 people")
+    }
+
     func testShowMyFilesOpensTheFolderOfTheNewestDiagramOrClock() async throws {
         let display = try testDesktop()
         let worker = Worker()

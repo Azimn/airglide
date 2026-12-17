@@ -52,9 +52,21 @@ struct DictationMemory {
         if wasOff { defaults.removeObject(forKey: Self.key) }
     }
 
-    /// True while the mic is recognizing speech on this Mac, which shows Dictation is on. The check then
-    /// leaves the recognizer alone rather than run a second request beside the mic's.
-    static let micRecognizing = OSAllocatedUnfairLock(initialState: false)
+    /// What the mic shows about Dictation from the start of listening until it stops. While it listens,
+    /// the check leaves the recognizer alone rather than run a second request beside the mic's.
+    static let mic = OSAllocatedUnfairLock<MicDictation>(initialState: .idle)
+}
+
+/// What a listening session shows about Dictation, whichever recognizer it uses.
+enum MicDictation: Equatable, Sendable {
+    /// The mic is not listening.
+    case idle
+    /// Listening, with nothing recognized on this Mac yet, or speech going to Apple's servers.
+    case listening
+    /// Speech was recognized on this Mac, so Dictation is on.
+    case heardOnDevice
+    /// The on-device recognizer refused this session because Dictation is off.
+    case refused
 }
 
 /// Asks Apple's on-device recognizer to recognize half a second of silence made here. With Siri and
@@ -138,12 +150,20 @@ private final class ProbeAnswer: @unchecked Sendable {
 
 extension SetupCheck {
     /// What the recognizer says about Dictation now. When it can't tell, what the mic found last time.
+    /// While the mic listens, the probe never runs: the live session answers instead.
     static func dictationStatus(probe: () async -> DictationStatus = { await DictationProbe.check() },
                                 memory: DictationMemory = DictationMemory(),
-                                micRecognizing: Bool = DictationMemory.micRecognizing.withLock { $0 }) async -> DictationStatus {
-        if micRecognizing {
+                                mic: MicDictation = DictationMemory.mic.withLock { $0 }) async -> DictationStatus {
+        switch mic {
+        case .heardOnDevice:
             memory.recordWorked()
             return .on
+        case .refused:
+            return .off
+        case .listening:
+            return memory.wasOff ? .offLastTime : .unknown
+        case .idle:
+            break
         }
         switch await probe() {
         case .off:

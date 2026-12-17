@@ -1,4 +1,7 @@
+import AVFoundation
 import Foundation
+import Speech
+import os
 
 extension Notification.Name {
     /// Opens the setup view after a spoken or typed setup check found something to fix.
@@ -11,7 +14,8 @@ extension Settings {
 }
 
 extension SetupFacts {
-    /// Reads what macOS reports now and whether a key is saved. Nothing is sent over the network.
+    /// Reads what macOS reports now, whether a key is saved and whether Dictation is on.
+    /// Nothing is sent over the network.
     @MainActor
     static func current(settings: Settings, defaults: UserDefaults = .standard) async -> SetupFacts {
         let permissions = LivePermissionClient().snapshot(
@@ -20,12 +24,139 @@ extension SetupFacts {
         )
         // Keychain lookups can block, so they stay off the interface thread.
         let stored = await Task.detached { SetupCheck.keyStored(for: settings) }.value
+        let appleSpeech = CommandLine.value("--whisper") == nil
+        var dictation = DictationStatus.unknown
+        if appleSpeech {
+            dictation = await SetupCheck.dictationStatus(memory: DictationMemory(defaults: defaults))
+        }
         return SetupFacts(permissions: permissions, settings: settings, keyStored: stored,
-                          appleSpeech: CommandLine.value("--whisper") == nil)
+                          appleSpeech: appleSpeech, dictation: dictation,
+                          serverRecognition: VoiceSettings.load(from: defaults).serverRecognition)
+    }
+}
+
+/// Remembers that Apple's on-device recognizer refused the mic because Dictation is off, so the setup
+/// check can say so before the next try. Recognition on this Mac, or a check that finds Dictation on,
+/// forgets it.
+struct DictationMemory {
+    static let key = "dictationOffLastTime"
+    var defaults: UserDefaults = .standard
+
+    var wasOff: Bool { defaults.bool(forKey: Self.key) }
+
+    func recordOff() {
+        defaults.set(true, forKey: Self.key)
+    }
+
+    func recordWorked() {
+        if wasOff { defaults.removeObject(forKey: Self.key) }
+    }
+
+    /// True while the mic is recognizing speech on this Mac, which shows Dictation is on. The check then
+    /// leaves the recognizer alone rather than run a second request beside the mic's.
+    static let micRecognizing = OSAllocatedUnfairLock(initialState: false)
+}
+
+/// Asks Apple's on-device recognizer to recognize half a second of silence made here. With Siri and
+/// Dictation off it refuses with the same error the mic gets, which none of its availability flags show.
+/// The request requires on-device recognition, so no audio leaves the Mac. It runs only when Airglide
+/// already has the Microphone and Speech Recognition permissions the mic needs, and it gives up after
+/// the timeout.
+enum DictationProbe {
+    static func check(timeout: Duration = .seconds(3)) async -> DictationStatus {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              SFSpeechRecognizer.authorizationStatus() == .authorized else { return .unknown }
+        return await Task.detached(priority: .utility) {
+            await DictationProbe.recognizeSilence(timeout: timeout)
+        }.value
+    }
+
+    /// Only the recognizer's own answers count: its Dictation error, or no speech heard in the silence.
+    static func status(for error: Error) -> DictationStatus {
+        if SpeechErrorPolicy.isDictationOff(error) { return .off }
+        if SpeechErrorPolicy.classify(error) == .idleNoSpeech { return .on }
+        return .unknown
+    }
+
+    private static func recognizeSilence(timeout: Duration) async -> DictationStatus {
+        let supported = SFSpeechRecognizer.supportedLocales()
+        guard let locale = SpeechLocale.resolve(nil, supported: supported, onDeviceSupported: { candidate in
+                  guard let recognizer = SFSpeechRecognizer(locale: candidate) else { return false }
+                  return recognizer.isAvailable && recognizer.supportsOnDeviceRecognition
+              }),
+              let recognizer = SFSpeechRecognizer(locale: locale),
+              let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+              let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8000),
+              let samples = silence.floatChannelData?[0] else { return .unknown }
+        silence.frameLength = silence.frameCapacity
+        samples.update(repeating: 0, count: Int(silence.frameLength))
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = false
+        request.append(silence)
+        request.endAudio()
+        // The answer arrives on a queue of its own, so the check never waits for the main thread.
+        recognizer.queue = OperationQueue()
+        let parts = timeout.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        return await withCheckedContinuation { continuation in
+            let answer = ProbeAnswer(continuation)
+            let task = recognizer.recognitionTask(with: request) { result, error in
+                if let error {
+                    answer.give(DictationProbe.status(for: error))
+                } else if result?.isFinal == true {
+                    answer.give(.on)
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) {
+                withExtendedLifetime((recognizer, request)) {
+                    task.cancel()
+                    answer.give(.unknown)
+                }
+            }
+        }
+    }
+}
+
+/// Hands the probe's first answer to the waiting check and drops any later one.
+private final class ProbeAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<DictationStatus, Never>?
+
+    init(_ continuation: CheckedContinuation<DictationStatus, Never>) {
+        self.continuation = continuation
+    }
+
+    func give(_ status: DictationStatus) {
+        lock.lock()
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(returning: status)
     }
 }
 
 extension SetupCheck {
+    /// What the recognizer says about Dictation now. When it can't tell, what the mic found last time.
+    static func dictationStatus(probe: () async -> DictationStatus = { await DictationProbe.check() },
+                                memory: DictationMemory = DictationMemory(),
+                                micRecognizing: Bool = DictationMemory.micRecognizing.withLock { $0 }) async -> DictationStatus {
+        if micRecognizing {
+            memory.recordWorked()
+            return .on
+        }
+        switch await probe() {
+        case .off:
+            memory.recordOff()
+            return .off
+        case .on:
+            memory.recordWorked()
+            return .on
+        case .unknown, .offLastTime:
+            return memory.wasOff ? .offLastTime : .unknown
+        }
+    }
+
     /// Whether a key is saved for the model, found without reading the key.
     static func keyStored(for settings: Settings) -> Bool {
         guard needsKey(settings), let account = try? settings.account() else { return false }
@@ -84,35 +215,50 @@ enum SetupTestState: Equatable {
     case couldNotStart
 }
 
-/// The setup view's check: the chosen model, whether its key is saved, and a test request
-/// that runs only when the person clicks Test Connection.
+/// The setup view's check: the chosen model, whether its key is saved, whether Dictation is on,
+/// and a test request that runs only when the person clicks Test Connection.
 @MainActor
 final class SetupCheckModel: ObservableObject {
     typealias KeyLookup = (Settings) -> Bool
     typealias TestAction = (Settings) async throws -> ProbeResult?
+    typealias DictationCheck = () async -> DictationStatus
+    typealias ServerSetting = () -> Bool
 
     @Published private(set) var settings: Settings
     @Published private(set) var keyStored: Bool
     @Published private(set) var test: SetupTestState = .idle
+    @Published private(set) var dictation: DictationStatus = .unknown
+    @Published private(set) var serverRecognition: Bool
 
     private let current: @MainActor () -> Settings
     private let keyLookup: KeyLookup
     private let testAction: TestAction
+    private let dictationCheck: DictationCheck
+    private let serverSetting: ServerSetting
     private let appleSpeech: Bool
     private var testTask: Task<Void, Never>?
+    private var dictationTask: Task<Void, Never>?
+    /// Whether the mic's permissions were granted when the view last read the facts.
+    private var voiceGranted: Bool?
     private var generation = 0
 
     init(settings: @escaping @MainActor () -> Settings,
          keyLookup: @escaping KeyLookup = SetupCheck.keyStored(for:),
          testAction: @escaping TestAction = SetupCheck.test,
-         appleSpeech: Bool = CommandLine.value("--whisper") == nil) {
+         appleSpeech: Bool = CommandLine.value("--whisper") == nil,
+         dictationCheck: @escaping DictationCheck = { await SetupCheck.dictationStatus() },
+         serverSetting: @escaping ServerSetting = { VoiceSettings.load().serverRecognition }) {
         current = settings
         self.keyLookup = keyLookup
         self.testAction = testAction
+        self.dictationCheck = dictationCheck
+        self.serverSetting = serverSetting
         self.appleSpeech = appleSpeech
         let chosen = settings()
         self.settings = chosen
         keyStored = keyLookup(chosen)
+        serverRecognition = serverSetting()
+        checkDictation()
     }
 
     var probe: ProbeResult? {
@@ -121,8 +267,18 @@ final class SetupCheckModel: ObservableObject {
     }
 
     func facts(permissions: PermissionSnapshot) -> SetupFacts {
-        SetupFacts(permissions: permissions, settings: settings, keyStored: keyStored,
-                   appleSpeech: appleSpeech, probe: probe)
+        noteVoicePermissions(permissions.canUseVoice)
+        return SetupFacts(permissions: permissions, settings: settings, keyStored: keyStored,
+                          appleSpeech: appleSpeech, probe: probe, dictation: dictation, serverRecognition: serverRecognition)
+    }
+
+    /// Asks about Dictation again once the Microphone and Speech Recognition permissions are granted,
+    /// as after Set up all, since the check needs them. The facts are read while the view draws, so
+    /// the check starts after that.
+    private func noteVoicePermissions(_ granted: Bool) {
+        defer { voiceGranted = granted }
+        guard let before = voiceGranted, !before, granted else { return }
+        Task { [weak self] in self?.checkDictation() }
     }
 
     /// The line beside Test Connection.
@@ -136,7 +292,8 @@ final class SetupCheckModel: ObservableObject {
         }
     }
 
-    /// Reads the chosen model and its key again. A test of another model no longer counts.
+    /// Reads the chosen model and its key again, and asks about Dictation again, as when the person
+    /// comes back from System Settings. A test of another model no longer counts.
     func refresh() {
         let chosen = current()
         if chosen != settings {
@@ -145,6 +302,20 @@ final class SetupCheckModel: ObservableObject {
             settings = chosen
         }
         keyStored = keyLookup(chosen)
+        serverRecognition = serverSetting()
+        checkDictation()
+    }
+
+    /// The check runs off the main thread and ends by its own timeout. A newer check replaces it.
+    private func checkDictation() {
+        guard appleSpeech else { return }
+        dictationTask?.cancel()
+        let check = dictationCheck
+        dictationTask = Task { [weak self] in
+            let status = await check()
+            guard !Task.isCancelled, let self else { return }
+            self.dictation = status
+        }
     }
 
     func startTest() {

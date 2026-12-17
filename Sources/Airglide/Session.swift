@@ -108,6 +108,7 @@ final class Session: ObservableObject {
         narration.onError = { [weak self] in self?.status = "Voice · " + $0 }
         narration.onLevel = { [weak self] in self?.meter.level = $0 }
         narration.onListeningGateChange = { [weak self] in self?.gateMicrophone($0) }
+        self.speech.setServerRecognition(narration.settings.serverRecognition)
     }
 
     func saveRule(_ rule: Rule) {
@@ -1675,6 +1676,7 @@ final class Session: ObservableObject {
     func setOutput(_ settings: VoiceSettings) throws {
         narration.stop()
         try narration.setSettings(settings)
+        speech.setServerRecognition(settings.serverRecognition)
     }
 
     private func silenceReply() { narration.stop() }

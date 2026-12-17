@@ -1445,6 +1445,11 @@ final class Session: ObservableObject {
         let launchKey = launchModel?.key(for: config)
         var client = try await launchKey == nil ? Client.load(config) : Client(config, key: launchKey)
         client.effort = launchModel?.effort(for: config)
+        // A slow answer shows what it waits for in the worker's progress line, counting the seconds.
+        let wait = ModelWaitLine(worker: worker, model: config.model, provider: config.provider) { [weak self] in
+            self?.listening ?? false
+        }
+        client.onWait = { waiting in wait.show(waiting) }
         client.onUsage = { [weak self, weak worker] metadata in
             guard let self, let worker, worker.isCurrent(generation: generation) else { throw CancellationError() }
             try await self.handleUsage(metadata, worker: worker)
@@ -1858,6 +1863,74 @@ final class Session: ObservableObject {
                 status = "Preview complete"
             } catch {}
         }
+    }
+}
+
+/// The progress line while a model call is out, so a slow answer shows what Airglide waits for and how to end it.
+enum ModelWait {
+    /// A call that answers sooner shows no line, so a quick answer never flashes one.
+    static let shownAfter: Duration = .seconds(1)
+    /// From here on the line also says how to stop.
+    static let stopHintAfter: Duration = .seconds(8)
+
+    /// "Waiting for gpt-6-luna · 4s": the model by its ID, or the provider by its name when no model is set.
+    /// A long wait adds the Stop control, and saying stop while Airglide listens.
+    static func line(model: String, provider: Provider, elapsed: Duration, listening: Bool = false) -> String? {
+        guard elapsed >= shownAfter else { return nil }
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = "Waiting for \(id.isEmpty ? provider.rawValue : id) · \(elapsed.components.seconds)s"
+        guard elapsed >= stopHintAfter else { return line }
+        return line + (listening ? " · Press Stop or say “stop” to end it" : " · Press Stop to end it")
+    }
+}
+
+/// Shows a model call's wait in a worker's progress line, updated each second while the call is out.
+/// When the answer comes back the line before it returns, unless something else has replaced the wait line since,
+/// such as a usage pause. Nothing keeps running once the call is over.
+@MainActor
+final class ModelWaitLine {
+    private weak var worker: Worker?
+    private let model: String
+    private let provider: Provider
+    private let listening: @MainActor () -> Bool
+    private var ticker: Task<Void, Never>?
+    private var before = ""
+    private var shown: String?
+
+    init(worker: Worker, model: String, provider: Provider, listening: @escaping @MainActor () -> Bool = { false }) {
+        self.worker = worker
+        self.model = model
+        self.provider = provider
+        self.listening = listening
+    }
+
+    func show(_ waiting: Bool) {
+        ticker?.cancel()
+        ticker = nil
+        if let shown, let worker, worker.progress == shown { worker.progress = before }
+        shown = nil
+        guard waiting, let worker else { return }
+        before = worker.progress
+        let started = ContinuousClock.now
+        ticker = Task { [weak self] in
+            var second = 1
+            while !Task.isCancelled {
+                try? await Task.sleep(until: started + .seconds(second), clock: .continuous)
+                guard !Task.isCancelled, let self, self.tick(elapsed: ContinuousClock.now - started) else { return }
+                second += 1
+            }
+        }
+    }
+
+    /// Writes the line, or returns false once something else has taken the progress line.
+    private func tick(elapsed: Duration) -> Bool {
+        guard let worker, worker.progress == before || worker.progress == shown else { return false }
+        guard let line = ModelWait.line(model: model, provider: provider, elapsed: elapsed, listening: listening()) else {
+            return true
+        }
+        worker.progress = line
+        shown = line
+        return true
     }
 }
 

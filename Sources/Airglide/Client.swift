@@ -154,6 +154,8 @@ struct Client {
     var onUsage: (@MainActor @Sendable (ProviderLimitMetadata) async throws -> Void)?
     /// The reasoning effort chosen with `--effort` for this run. Requests carry it only when it is set.
     var effort: String?
+    /// Told when a request leaves (true) and when its answer or failure comes back (false), so the wait can be shown.
+    var onWait: (@MainActor @Sendable (Bool) -> Void)?
     private let key: String
     private let session: URLSession
     private static let network = URLSession(configuration: .ephemeral, delegate: RedirectPolicy(), delegateQueue: nil)
@@ -264,12 +266,15 @@ struct Client {
         try Task.checkCancellation()
         let call = Timings.modelCall(request, provider: settings.provider, model: settings.model)
         if session === Self.network { Self.warmUps.used(request.url) }
+        await onWait?(true)
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await ChatCompletionFields.exchange(request, provider: settings.provider, session: session,
                                                                         delegate: call?.metrics)
+            await onWait?(false)
         } catch {
+            await onWait?(false)
             try Task.checkCancellation()
             let outcome = ProviderLimitParser.classify(error: error, provider: settings.provider)
             throw ProviderLimitParser.userIssue(from: outcome) ?? error

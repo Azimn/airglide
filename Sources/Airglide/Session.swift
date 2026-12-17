@@ -1431,12 +1431,15 @@ final class Session: ObservableObject {
         }
         // A request to act hears which switch or permission is missing, never a model's guess that it cannot act.
         let asksToAct = DesktopRequest.asksToAct(worker.title)
-        if asksToAct, let blocker = capabilities.actingBlocker ?? (capabilities.canObserveScreen ? nil : Self.needsScreen) {
+        if asksToAct, let blocker = capabilities.actingBlocker {
             throw UserIssue(blocker)
         }
         var request = ruleStore.modelRequest(prompt, activeApp: NSWorkspace.shared.frontmostApplication?.localizedName,
                                              taskID: worker.id.uuidString)
-        guard config.usesScreen && CGPreflightScreenCaptureAccess() else {
+        // Without a picture the model can still act through Accessibility: the front app, its windows and its
+        // listed controls, keys and typing. With neither it only answers.
+        let seeing = config.usesScreen && CGPreflightScreenCaptureAccess()
+        guard seeing || capabilities.canExecuteDesktopActions else {
             let client = try await client(for: worker, config: config)
             let answer = try await client.next(prompt: request, jpeg: Data(), previous: worker.previous,
                                                history: [], reply: last)
@@ -1459,7 +1462,8 @@ final class Session: ObservableObject {
             let revision = inputLane.revision
             let state = Workspace(display)
             async let scan = allowInput ? NativeControl.scan(pid: state.front, display: display.bounds) : []
-            let image = try await display.screenshot()
+            let image: (jpeg: Data, pixels: [UInt8])
+            if seeing { image = try await display.screenshot() } else { image = (Data(), []) }
             let controls = await scan
             try Task.checkCancellation()
             guard revision == inputLane.revision else { continue }
@@ -1468,13 +1472,15 @@ final class Session: ObservableObject {
             do {
                 proposed = try await client.nextOnce(prompt: request, jpeg: image.jpeg, previous: worker.previous,
                                                      history: history, reply: last, workspace: context,
-                                                     expectsAction: expectsAction, strict: strict)
+                                                     expectsAction: expectsAction, withoutSight: !seeing, strict: strict)
             } catch is ModelReplyIssue where !strict {
                 // Nothing ran for this step. It is asked once more, stricter, as the next of the ten steps.
                 strict = true
                 continue
             }
             strict = false
+            // Without a picture a place on the screen would be a guess.
+            if !seeing { _ = try capabilities.blindStep(proposed) }
             try Task.checkCancellation()
             guard revision == inputLane.revision else { continue }
             let control = try NativeControl.target(for: proposed, in: controls, display: display.bounds)
@@ -1527,11 +1533,11 @@ final class Session: ObservableObject {
                     try control.press(pid: state.front)
                 } else {
                     defer { inputLane.didChangeDesktop(by: worker.id) }
-                    let result = try await display.executeAndObserve(step, for: state.front,
-                                                                     baseline: image.pixels, takeover: takeover)
+                    let result = try await display.executeAndObserve(step, for: state.front, baseline: image.pixels,
+                                                                     policy: seeing ? .default : .fast, takeover: takeover)
                     if result.observation.outcome == .humanTakeover { throw UserIssue("You have control.") }
                     // Copy or save can leave the screen as it was, so only other input counts a still screen as stalled.
-                    if result.observation.outcome == .stalled, KeyShortcut.named(step.text ?? "")?.command != true {
+                    if seeing, result.observation.outcome == .stalled, KeyShortcut.named(step.text ?? "")?.command != true {
                         throw UserIssue("Input attempted once. Check the window before retrying.")
                     }
                 }
@@ -1544,9 +1550,6 @@ final class Session: ObservableObject {
         }
         throw UserIssue("Paused after ten actions. Send a new request to continue.")
     }
-
-    /// Acting from a picture needs screen context and Screen Recording.
-    static let needsScreen = "Turn on “Use screen context” in Manage Models and enable Screen Recording in Airglide → Permissions so Airglide can act."
 
     func dismissReply(_ worker: Worker) {
         annotations.dismiss(workerID: worker.id)

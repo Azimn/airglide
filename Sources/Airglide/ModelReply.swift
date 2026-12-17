@@ -206,6 +206,12 @@ extension PlannerCapabilities {
         }
     }
 
+    /// A step chosen without a picture. A place on the screen would be a guess, so such a step is refused plainly.
+    func blindStep(_ step: Action) throws -> Action {
+        guard step.x == nil, step.y == nil else { throw UserIssue(sightBlocker ?? "That needs a place on the screen.") }
+        return step
+    }
+
     /// What stops Airglide from seeing the screen, for a step that needs a place on it, in one plain sentence.
     var sightBlocker: String? {
         switch (usesScreen, screenPermissionGranted) {

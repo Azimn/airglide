@@ -256,10 +256,11 @@ static class SelectionImportChecks
     }
 
     /// Reads the trees of some windows the way a screen reader does, through the native client with
-    /// event handlers of its own, from two threads until it is told to stop. Gives the number of reads.
-    internal static int Poll(nint[] windows, Func<bool> running, out int events)
+    /// event handlers of its own, from three threads until it is told to stop. Gives the number of reads,
+    /// of rounds over the windows and of calls the apps refused, and the events heard.
+    internal static string Poll(nint[] windows, Func<bool> running)
     {
-        int calls = 0, heard = 0;
+        int calls = 0, rounds = 0, refused = 0, heard = 0;
         var host = new Thread(() =>
         {
             var ui = (NativeAutomation.IUIAutomation)new NativeAutomation.CUIAutomation();
@@ -272,11 +273,15 @@ static class SelectionImportChecks
                         ui.AddAutomationEventHandler(NativeAutomation.TextSelectionChangedEvent, root, NativeAutomation.Subtree, 0, listener);
             }
             catch (Exception e) when (e is COMException or InvalidCastException or ArgumentException) { }
-            var pollers = Enumerable.Range(0, 2).Select(_ => new Thread(() =>
+            var pollers = Enumerable.Range(0, 3).Select(_ => new Thread(() =>
             {
                 var all = ui.CreateTrueCondition();
                 while (running())
-                    foreach (nint window in windows) Interlocked.Add(ref calls, PollOnce(ui, all, window));
+                    foreach (nint window in windows)
+                    {
+                        Interlocked.Add(ref calls, PollOnce(ui, all, window, ref refused));
+                        Interlocked.Increment(ref rounds);
+                    }
             }) { IsBackground = true }).ToList();
             foreach (var poller in pollers) { poller.SetApartmentState(ApartmentState.MTA); poller.Start(); }
             foreach (var poller in pollers) poller.Join();
@@ -286,11 +291,10 @@ static class SelectionImportChecks
         host.SetApartmentState(ApartmentState.MTA);
         host.Start();
         host.Join();
-        events = heard;
-        return calls;
+        return $"{calls} reads in {rounds} rounds, {refused} refused, {heard} events";
     }
 
-    static int PollOnce(NativeAutomation.IUIAutomation ui, NativeAutomation.IUIAutomationCondition all, nint window)
+    static int PollOnce(NativeAutomation.IUIAutomation ui, NativeAutomation.IUIAutomationCondition all, nint window, ref int refused)
     {
         int calls = 0;
         try
@@ -319,7 +323,7 @@ static class SelectionImportChecks
                 }
             }
         }
-        catch (Exception e) when (e is COMException or InvalidCastException or ArgumentException) { }
+        catch (Exception e) when (e is COMException or InvalidCastException or ArgumentException) { Interlocked.Increment(ref refused); }
         return calls;
     }
 
@@ -368,21 +372,30 @@ static class SelectionImportChecks
         string stop = args[at + 2];
         nint[] windows = args.Skip(at + 3).Select(item => (nint)long.Parse(item, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         var clock = Stopwatch.StartNew();
-        int calls = Poll(windows, () => !File.Exists(stop) && clock.Elapsed < TimeSpan.FromSeconds(60), out int events);
-        File.WriteAllText(result, calls + " " + events);
+        File.WriteAllText(result, Poll(windows, () => !File.Exists(stop) && clock.Elapsed < TimeSpan.FromSeconds(60)));
         return 0;
     }
 
     /// Reads selections from a table in Airglide and from Notepad hundreds of times while another
     /// UI Automation client polls the same windows from threads here and from two other processes.
+    /// A list above the table changes all the time, so elements come and go under every reader.
     [Check]
     static async Task SelectionReadsHoldUpWhileAnotherClientPolls()
     {
         var grid = new DataGrid { AutoGenerateColumns = true, IsReadOnly = true, CanUserAddRows = false,
             ItemsSource = new[] { new { Name = "Andrew Chen", Email = "andrew.chen@example.test" },
                 new { Name = "Leah Brooks", Email = "leah.brooks@example.test" } } };
-        var window = new Window { Content = grid, Width = 460, Height = 220, Topmost = true, ShowActivated = false,
-            WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        var items = new System.Collections.ObjectModel.ObservableCollection<string>(Enumerable.Range(0, 8).Select(i => "Item " + i));
+        var list = new ListBox { ItemsSource = items, Height = 90 };
+        var window = new Window { Content = new StackPanel { Children = { list, grid } }, Width = 460, Height = 320, Topmost = true,
+            ShowActivated = false, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        int changes = 0;
+        var churn = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
+        churn.Tick += (_, _) =>
+        {
+            items.RemoveAt(0);
+            items.Add("Item " + (8 + ++changes));
+        };
         string folder = Path.Combine(Path.GetTempPath(), "airglide-polled-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         string file = Path.Combine(folder, "contacts.txt"), stop = Path.Combine(folder, "stop");
@@ -396,6 +409,7 @@ static class SelectionImportChecks
             window.Show();
             await Task.Delay(300);
             grid.SelectAll();
+            churn.Start();
             var targets = new List<nint> { new System.Windows.Interop.WindowInteropHelper(window).Handle };
             var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "notepad.exe"));
             start.ArgumentList.Add(file);
@@ -418,8 +432,7 @@ static class SelectionImportChecks
                     poll.ArgumentList.Add(argument);
                 pollers.Add((Process.Start(poll)!, result));
             }
-            int events = 0;
-            var inside = Task.Run(() => Poll(windows, () => Volatile.Read(ref running), out events));
+            var inside = Task.Run(() => Poll(windows, () => Volatile.Read(ref running)));
             var managed = Task.Run(() => PollManaged(windows, () => Volatile.Read(ref running)));
             await Task.Delay(500);
 
@@ -449,7 +462,9 @@ static class SelectionImportChecks
             timer.Stop();
             Volatile.Write(ref running, false);
             File.WriteAllText(stop, "");
-            int insideCalls = await inside.WaitAsync(TimeSpan.FromSeconds(30)), managedCalls = await managed.WaitAsync(TimeSpan.FromSeconds(30));
+            string insidePolls = await inside.WaitAsync(TimeSpan.FromSeconds(30));
+            int managedCalls = await managed.WaitAsync(TimeSpan.FromSeconds(30));
+            churn.Stop();
             var outside = new List<string>();
             foreach (var (process, result) in pollers)
             {
@@ -457,20 +472,22 @@ static class SelectionImportChecks
                 outside.Add(process.ExitCode == 0 && File.Exists(result) ? File.ReadAllText(result) : "exit " + process.ExitCode);
             }
             string summary = $"{reads} reads of {windows.Length} windows in {seconds:0.0} s, slowest {slowest} ms, " +
-                $"longest pause of the interface thread {gap} ms; polls here {insideCalls} native ({events} events) and {managedCalls} managed, " +
-                $"other processes (reads events) {string.Join(", ", outside)}";
+                $"longest pause of the interface thread {gap} ms, {changes} changes to the list; polls here: native {insidePolls}, " +
+                $"managed {managedCalls} reads; other processes: {string.Join("; ", outside)}";
             string artifacts = Path.Combine(Environment.CurrentDirectory, "artifacts");
             Directory.CreateDirectory(artifacts);
             File.AppendAllText(Path.Combine(artifacts, "selection-under-load.txt"), summary + "\n");
             Checks.Check(wrong == 0 && reads >= 300, "Every selection read is right while other clients poll the same windows: " + summary +
                 (wrong == 0 ? "" : $"; {wrong} wrong, first: {first}"));
             Checks.Check(slowest < 3000, $"No selection read waits for the time limit while other clients poll ({slowest} ms)");
-            Checks.Check(insideCalls > 0 && managedCalls > 0 && outside.All(item => item.Split(' ') is [var calls, _] && int.TryParse(calls, out int n) && n > 0),
-                "Two other processes and two threads here polled the same windows the whole time and exited cleanly");
+            static bool Polled(string polls) => int.TryParse(polls.Split(' ')[0], out int reads) && reads > 0;
+            Checks.Check(Polled(insidePolls) && managedCalls > 0 && outside.All(Polled),
+                "Two other processes and four threads here polled the same windows the whole time and exited cleanly");
         }
         finally
         {
             timer.Stop();
+            churn.Stop();
             Volatile.Write(ref running, false);
             try { File.WriteAllText(stop, ""); } catch (IOException) { }
             foreach (var (process, _) in pollers)

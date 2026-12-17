@@ -145,8 +145,11 @@ struct VoiceEndpoint {
         // Small talk that waited, such as "thanks" or "yes", starts no request: a command said after it runs
         // on its own, unless the whole is a command too. Words that wait for their rest, such as "open Safari
         // and", always join what follows.
+        // A negation or hold-off such as "no, not" or "wait" never falls away: "the next tab" after it is no request
+        // of its own.
         if verdict.completeness != .filler, let after = afterHeld,
            TaskCompleteness.words(held).allSatisfy({ TaskCompleteness.notRequests.contains($0) }),
+           !TaskCompleteness.words(held).contains(where: { TaskCompleteness.holdOff.contains($0) }),
            verdict.completeness != .complete || !isCommand(verdict.request) {
             let alone = TaskCompleteness.verdict(after, isCommand: isCommand)
             if alone.completeness == .complete && isCommand(alone.request) {
@@ -270,7 +273,7 @@ enum TaskCompleteness: Equatable {
         "and", "or", "but", "so", "then", "because", "if", "when", "while", "to",
         "the", "a", "an", "my", "your", "our", "their", "this", "these", "those",
         "with", "for", "of", "in", "on", "at", "from", "into", "about", "like",
-        "um", "uh", "please", "also", "plus"
+        "um", "uh", "please", "also", "plus", "minus", "times", "x", "over", "by", "multiplied", "divided"
     ]
 
     /// An article or possessive leaves even a recognized command without its object.
@@ -278,9 +281,14 @@ enum TaskCompleteness: Equatable {
     /// A connective or hesitation leaves even a recognized command without its rest: "type hello and" or
     /// "click Save then" is still being said, though a parser would take it whole.
     static let danglingConnectives: Set<String> = [
-        "and", "or", "but", "so", "then", "because", "if", "when", "while", "also", "plus",
+        "and", "or", "but", "so", "then", "because", "if", "when", "while", "also",
         "to", "with", "for", "of", "from", "into", "about", "like", "um", "uh"
     ]
+    /// Arithmetic operator words. After a number they leave half a sum, even one a parser would take: "press 12
+    /// times", "what is 84 multiplied by". After a key name, as in "press command plus", they name the key.
+    static let operators: Set<String> = ["plus", "minus", "times", "x", "over", "by", "multiplied", "divided"]
+    /// Operator signs. Words that end on one are half a sum: "press 7 +".
+    private static let operatorSigns = CharacterSet(charactersIn: "+-−×÷*/")
 
     /// A request does not end on one of these lead-ins.
     static let leadIns: [[String]] = [
@@ -301,14 +309,24 @@ enum TaskCompleteness: Equatable {
         "good", "great", "cool", "nice", "perfect", "awesome", "sorry", "oops", "wow", "huh", "what", "wait", "hold",
         "done", "got", "see", "know", "mean", "mind", "never", "nevermind", "course", "problem", "second", "moment",
         "morning", "night", "sounds", "looks", "job", "bad", "worries", "thanks", "thank", "you", "cheers", "hello",
-        "bye", "goodbye",
+        "bye", "goodbye", "do", "don't", "dont", "doesn't", "didn't", "can't", "cannot", "won't", "isn't", "shouldn't",
+        "instead", "rather",
         "and", "or", "but", "then", "because", "if", "the", "a", "an", "this", "that", "these", "those", "that's",
         "it", "it's", "its", "i", "i'm", "me", "my", "we", "us", "our", "your", "they", "them", "their", "he", "him",
         "his", "she", "her", "to", "of", "in", "on", "at", "for", "with", "from", "by", "about", "as", "just", "also",
         "plus", "please", "now", "actually", "maybe", "really", "very", "too", "not", "yet", "still", "here",
         "there", "all", "one",
-        "嗯", "啊", "哦", "呃", "好", "好的", "对", "是", "是的", "不", "不是", "谢谢", "你好", "再见", "拜拜"
+        "嗯", "啊", "哦", "呃", "好", "好的", "对", "是", "是的", "不", "不是", "谢谢", "你好", "再见", "拜拜",
+        "别", "不要", "停", "等等", "等一下"
     ])
+
+    /// Negation and hold-off words. Words held with one of these never fall away in front of what follows, so
+    /// "no, not … the next tab" and "wait … close this tab" stay one request and are never a command of their own.
+    static let holdOff: Set<String> = [
+        "no", "not", "never", "nope", "nah", "don't", "dont", "doesn't", "didn't", "can't", "cannot", "won't",
+        "isn't", "shouldn't", "stop", "wait", "hold", "cancel", "actually", "instead", "rather", "maybe",
+        "不", "不是", "别", "不要", "停", "等等", "等一下"
+    ]
 
     /// Two words that begin with one of these name no task yet: "the window", "and Safari", "in Notes".
     static let fragmentStarts: Set<String> = [
@@ -322,7 +340,7 @@ enum TaskCompleteness: Equatable {
     static let needsObject: Set<String> = [
         "open", "show", "switch", "click", "type", "go", "send", "write", "tell", "give", "take", "bring", "put",
         "move", "set", "turn", "make", "call", "email", "text", "message", "search", "launch", "start", "select",
-        "press", "hit", "tap", "push", "add", "draw", "create", "change", "use", "look", "read",
+        "press", "hit", "tap", "push", "add", "draw", "create", "change", "use", "look", "read", "scroll", "zoom",
         "打开", "开启", "启动", "切换到", "切到", "显示", "调出", "回到"
     ]
 
@@ -348,16 +366,19 @@ enum TaskCompleteness: Equatable {
         let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = Self.words(spoken)
         guard let last = words.last, !words.allSatisfy({ fillers.contains($0) }) else { return (.filler, spoken) }
+        // "press 7 +": a sign at the end, which the words leave out, is half a sum.
+        let ending = spoken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;: "))
+        if let sign = ending.unicodeScalars.last, operatorSigns.contains(sign) { return (.incomplete, spoken) }
         // What Whisper writes for silence is no speech. Its one- and two-word phrases wait like other small talk.
         if words.count > 2 && WhisperArtefact.stockPhrases.contains(words.joined(separator: " ")) { return (.filler, spoken) }
-        if isCommand(spoken) && !leavesCommandOpen(last) { return (.complete, spoken) }
+        if isCommand(spoken) && !leavesCommandOpen(last) && !endsOnSum(words) { return (.complete, spoken) }
         // The words before closers at the end, when there are any besides fillers.
         var core = words
         while let closer = closers.first(where: { core.count >= $0.count && Array(core.suffix($0.count)) == $0 }) {
             core.removeLast(closer.count)
         }
         let polite = core.count < words.count && !core.allSatisfy({ fillers.contains($0) })
-        if polite, let end = core.last, !leavesCommandOpen(end) {
+        if polite, let end = core.last, !leavesCommandOpen(end), !endsOnSum(core) {
             let command = dropping(words.count - core.count, from: spoken)
             if isCommand(command) { return (.complete, command) }
         }
@@ -393,6 +414,12 @@ enum TaskCompleteness: Equatable {
 
     private static func leavesCommandOpen(_ word: String) -> Bool {
         danglingArticles.contains(word) || danglingConnectives.contains(word)
+    }
+
+    /// True when the words end on an operator after a number, as in "12 times" or "84 multiplied by".
+    private static func endsOnSum(_ words: [String]) -> Bool {
+        guard let last = words.last, operators.contains(last) else { return false }
+        return words.dropLast().suffix(2).contains(where: SpokenNumbers.isNumberWord)
     }
 
     /// True when the words end neither on an open word nor on a lead-in.

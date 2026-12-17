@@ -267,7 +267,7 @@ enum MailDraftBuilder {
                                  inlineImage: Bool,
                                  quotedAttachmentHashes: Set<String>,
                                  draftDirectory: URL) throws -> DraftTransfer {
-        let recipient = sanitizeHeader(rawRecipient)
+        let recipient = EmailAddress.lowercasingDomain(sanitizeHeader(rawRecipient))
         guard !recipient.isEmpty else {
             throw UserIssue("Specify a recipient before creating a Mail draft.")
         }

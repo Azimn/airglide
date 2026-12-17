@@ -30,7 +30,8 @@ enum ConversationTool {
         if let selection = SelectionImport(phrase: trimmed) {
             self = .selection(selection)
         } else if let prefix = trimmed.range(of: #"(?i)^draft (?:the )?chart (?:for|to) +"#, options: .regularExpression) {
-            self = .chartDraft(String(trimmed[prefix.upperBound...]))
+            let words = String(trimmed[prefix.upperBound...])
+            self = .chartDraft(EmailAddress.parse(words, spoken: spoken) ?? words)
         } else if let command = TranslationCommand.parse(input) {
             self = .translation(command)
         } else if spoken && current.translation.active {

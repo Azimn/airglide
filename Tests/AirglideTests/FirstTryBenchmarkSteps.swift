@@ -21,6 +21,14 @@ extension BenchRecorder {
         }
     }
 
+    /// What follows a step in the same request: the words a find types into the search field it opened.
+    static func followingEffects(of step: PlannedStep, after effect: BenchEffect) -> [BenchEffect] {
+        guard case .shortcut(let request, _) = step, let words = request.typing, effect.refusal == nil else { return [] }
+        var typed = BenchEffect("type “\(words)”")
+        typed.input = .init(kind: "type", value: words, app: effect.input?.app)
+        return [typed]
+    }
+
     /// A shortcut request planned against the app it reaches: the app it names, brought forward first, or else
     /// the front app the request sets up. The front-app rules are the app's own: a question first where the app may
     /// not do what was said, and a plain refusal where it cannot.

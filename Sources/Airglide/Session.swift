@@ -1391,6 +1391,8 @@ final class Session: ObservableObject {
             guard Self.hasFocus(pid: state.front) else { throw UserIssue(ShortcutRequest.needsFocus) }
         }
         let (shortcut, uncertain) = try request.plan(frontBundle: state.frontBundle, frontName: state.frontName)
+        // Find's search field takes the words of "find invoice on this page" once it has focus, and not a field before it.
+        let focusedBefore = request.typing == nil ? nil : Self.focusedElement(pid: state.front)
         let question = uncertain ?? (asking ? "\(shortcut.label) in \(state.frontName)?" : nil)
         let step = Action(action: .key, text: shortcut.text)
         worker.progress = shortcut.label
@@ -1409,8 +1411,38 @@ final class Session: ObservableObject {
             }
             defer { inputLane.didChangeDesktop(by: worker.id) }
             try await display.perform(shortcut.input, for: state.front, takeover: takeover)
+            if let words = request.typing {
+                guard try await Self.focusesNewTextField(pid: state.front, before: focusedBefore) else {
+                    throw UserIssue("Find opened, but its search field didn’t take the words. Type them there.")
+                }
+                try await display.perform(.type(text: words), for: state.front, takeover: takeover)
+                return Action(action: .done, message: "Finding “\(words)” in \(state.frontName)")
+            }
             return Action(action: .done, message: "Pressed \(shortcut.combination ? shortcut.symbols : shortcut.name) in \(state.frontName)")
         }
+    }
+
+    /// The element with keyboard focus in the app, if any.
+    private static func focusedElement(pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        return (focused as! AXUIElement)
+    }
+
+    /// Waits up to a second for a text field other than the one focused before to take focus, as Find's search field does.
+    private static func focusesNewTextField(pid: pid_t, before: AXUIElement?) async throws -> Bool {
+        for _ in 0..<20 {
+            if let field = focusedElement(pid: pid), before.map({ !CFEqual($0, field) }) ?? true {
+                var role: CFTypeRef?
+                AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role)
+                if [kAXTextFieldRole, kAXComboBoxRole].contains(role as? String ?? "") { return true }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return false
     }
 
     /// Brings the app a request names to the front the way "open" does, with no review. An unclear or missing name gets

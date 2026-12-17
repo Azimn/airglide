@@ -139,6 +139,8 @@ struct ShortcutRequest: Equatable {
     let intent: Intent
     /// The app a “quit Safari” or “close the Chrome tab” names. It comes to the front first.
     let app: String?
+    /// Words typed once the shortcut has run, as Find's search for “find invoice on this page”.
+    private(set) var typing: String?
 
     private static func keys(_ text: String) -> Intent {
         guard let shortcut = KeyShortcut.named(text) else { preconditionFailure("Unknown shortcut \(text)") }
@@ -252,6 +254,12 @@ struct ShortcutRequest: Equatable {
             app = nil
             return
         }
+        if let words = Self.findWords(prompt) {
+            intent = Self.keys("cmd+f")
+            app = nil
+            typing = words
+            return
+        }
         // "press command w", "hit command shift z": only shortcuts on the list.
         if let match = Self.groups(text, #"^(?:press|hit|push) (?:the )?((?:command|cmd|shift)(?: (?:command|cmd|shift))*) (\w+)(?: key)?$"#) {
             let modifiers = match[0].split(separator: " ").joined(separator: "+")
@@ -275,6 +283,26 @@ struct ShortcutRequest: Equatable {
             self.intent = intent
             app = name
             return
+        }
+        return nil
+    }
+
+    /// The words “find invoice on this page” or “search this page for invoice” looks for, as said. Words such as
+    /// “it” or two searches joined by “and” are no search.
+    private static func findWords(_ prompt: String) -> String? {
+        let request = CommandPhrase.droppingClosers(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
+        let lead = #"(?i)^(?:(?:please|can you|could you) +)?"#
+        let patterns = [
+            lead + #"(?:find|search for|look for|search) +(?:the words? +)?(.+?) +(?:on|in) +(?:this|the) +(?:web +)?page[.!?]*$"#,
+            lead + #"(?:search|find on) +(?:this|the) +page +for +(?:the words? +)?(.+?)[.!?]*$"#
+        ]
+        for pattern in patterns {
+            guard let match = groups(request, pattern)?.first else { continue }
+            let words = match.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'‘’ "))
+            let lower = words.lowercased()
+            guard !words.isEmpty, words.count <= 60, !lower.contains(" and "),
+                  !["it", "this", "that", "them", "something", "text", "words", "find", "on", "in"].contains(lower) else { return nil }
+            return words
         }
         return nil
     }
@@ -313,6 +341,13 @@ struct ShortcutRequest: Equatable {
     func plan(frontBundle: String?, frontName: String) throws -> (shortcut: KeyShortcut, question: String?) {
         let browser = Self.isBrowser(frontBundle)
         func named(_ text: String) -> KeyShortcut { KeyShortcut.named(text)! }
+        if let typing {
+            // In Finder ⌘F searches files, not a page.
+            guard frontBundle?.lowercased() != "com.apple.finder" else {
+                throw UserIssue("Finder has no page to search. Bring a browser or document to the front, then try again.")
+            }
+            return (named("cmd+f"), "Find “\(typing)” in \(frontName)?")
+        }
         switch intent {
         case .keys(let shortcut): return (shortcut, nil)
         case .quit: return (named("cmd+q"), nil)

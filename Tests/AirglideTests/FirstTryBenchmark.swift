@@ -73,6 +73,7 @@ final class BenchRecorder {
             return nil
         }
         effects.append(effect)
+        effects += Self.followingEffects(of: step, after: effect)
         if let opened = effect.openedApp {
             // What follows reaches the app that came forward.
             state?.markOpened()

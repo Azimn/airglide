@@ -1759,7 +1759,8 @@
             "value": "invoice",
             "app": "Safari"
           }
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": {
         "action": "shortcut",

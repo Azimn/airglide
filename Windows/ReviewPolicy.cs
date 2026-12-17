@@ -40,8 +40,50 @@ sealed class ReviewPanel : Border
         KeyboardNavigation.SetTabNavigation(this, KeyboardNavigationMode.Cycle);
         Gate.Changed += Changed;
         PreviewKeyDown += (_, e) => HandleKey(e);
+        PreviewKeyUp += (_, e) => keys.Released(Code(Pressed(e)));
+        IsKeyboardFocusWithinChanged += (_, _) => Watch();
+        Loaded += (_, _) =>
+        {
+            if (Window.GetWindow(this) is not { } window || window == hooked) return;
+            hooked = window;
+            window.Activated += (_, _) => Watch();
+            window.Deactivated += (_, _) => Watch();
+        };
         watch.Tick += (_, _) => CheckTarget();
     }
+
+    // Keys typed for the app that had the keyboard a moment ago allow nothing; see ReviewKeyGuard.
+    readonly ReviewKeyGuard keys = new();
+    readonly HashSet<Button> allowing = new();
+    Window? hooked;
+
+    /// True while the review has the keyboard, and once it has had it for the whole grace time. The checks read them.
+    internal bool HasKeyboard => keys.HasKeyboard;
+    internal bool KeyboardSettled => keys.Settled;
+
+    // The review has the keyboard while one of its choices has the focus in the window Windows has in front. The grace
+    // time starts when it gets it and again each time it gets it back.
+    void Watch()
+    {
+        var window = Window.GetWindow(this);
+        nint handle = window == null ? 0 : new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        if (Gate.ActiveRequest != null && IsKeyboardFocusWithin && handle != 0 && GetForegroundWindow() == handle) keys.Arrived(KeysDown());
+        else keys.Left();
+    }
+
+    // The keys down right now, each Alt, Ctrl or Shift counted as one key. Mouse buttons are left out.
+    static IEnumerable<int> KeysDown() =>
+        Enumerable.Range(0x08, 0xF8).Where(code => code is not (>= 0xA0 and <= 0xA5) && (GetAsyncKeyState(code) & 0x8000) != 0).ToList();
+
+    static Key Pressed(KeyEventArgs e) => e.Key == Key.System ? e.SystemKey : e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key;
+
+    static int Code(Key key) => key switch
+    {
+        Key.LeftAlt or Key.RightAlt => 0x12,
+        Key.LeftCtrl or Key.RightCtrl => 0x11,
+        Key.LeftShift or Key.RightShift => 0x10,
+        _ => KeyInterop.VirtualKeyFromKey(key)
+    };
 
     /// The app and control a request is about, such as Mail · “Send”.
     public static string? TargetText(ReviewRequest request)
@@ -197,20 +239,33 @@ sealed class ReviewPanel : Border
         Gate.ActiveRequest is { } request && Gate.Resolve(request.Id, new ReviewResolutionInput.SpokenUtterance(utterance));
 
     /// Alt+A allows once, Alt+U allows the app until Airglide quits, Alt+D declines and Esc cancels while a review is open.
+    /// Enter or Space press the focused choice. Keys that would allow wait for the grace time and are dropped before it;
+    /// declining and cancelling never wait.
     public bool HandleKey(KeyEventArgs e)
     {
-        bool handled = HandleKey(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers);
+        var key = Pressed(e);
+        // A key reaching the review means it has the keyboard, even before Windows has said so.
+        if (Gate.ActiveRequest != null && !keys.HasKeyboard) keys.Arrived(KeysDown());
+        if (!e.IsRepeat) keys.Pressed(Code(key));
+        bool handled = HandleKey(key, Keyboard.Modifiers, e.IsRepeat);
+        if (!handled && key is Key.Enter or Key.Space && Gate.ActiveRequest != null && Keyboard.FocusedElement is Button focused &&
+            allowing.Contains(focused) && !keys.MayAllow(ReviewInputKind.Key, e.IsRepeat, Code(key)))
+            handled = true;
         if (handled) e.Handled = true;
         return handled;
     }
 
-    internal bool HandleKey(Key key, ModifierKeys modifiers)
+    internal bool HandleKey(Key key, ModifierKeys modifiers, bool repeat = false)
     {
         if (Gate.ActiveRequest == null) return false;
         if (key == Key.Escape && modifiers == ModifierKeys.None) return DenyReview();
-        if (key == Key.A && modifiers == ModifierKeys.Alt) return Approve(ApprovalSource.KeyboardShortcut);
-        if (key == Key.U && modifiers == ModifierKeys.Alt) return ApproveForApp(ApprovalSource.KeyboardShortcut);
         if (key == Key.D && modifiers == ModifierKeys.Alt) return Decline();
+        if (key is Key.A or Key.U && modifiers == ModifierKeys.Alt)
+        {
+            // Dropped, and the review stays as it is.
+            if (!keys.MayAllow(ReviewInputKind.Key, repeat, 0x12, Code(key))) return true;
+            return key == Key.A ? Approve(ApprovalSource.KeyboardShortcut) : ApproveForApp(ApprovalSource.KeyboardShortcut);
+        }
         return false;
     }
 
@@ -228,12 +283,16 @@ sealed class ReviewPanel : Border
             shown = null;
             Child = null;
             Visibility = Visibility.Collapsed;
+            keys.Left();
             return;
         }
         note.Text = Gate.StatusNote ?? "";
         note.Visibility = Gate.StatusNote == null ? Visibility.Collapsed : Visibility.Visible;
         if (shown == request.Id) return;
         shown = request.Id;
+        // A new review waits its own grace time, whatever the one before had.
+        keys.Left();
+        allowing.Clear();
 
         TextBlock Line(string text, double size, string color, FontWeight weight) => new()
             { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = size, Foreground = Ink(color),
@@ -267,6 +326,7 @@ sealed class ReviewPanel : Border
                 _ => Choice(option.Title, null, () => { })
             };
             buttons.Add(button);
+            if (option is ReviewOption.ApproveOnce or ReviewOption.AllowForApp or ReviewOption.UseNarrowerScope) allowing.Add(button);
         }
         // The choices wrap onto a second line on a narrow bar rather than being cut off.
         var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new(0, 8, 0, 0) };
@@ -280,7 +340,7 @@ sealed class ReviewPanel : Border
         // A stray Enter must never allow anything, so the safe choice gets the focus.
         safe = decline;
         if (decline != null && Window.GetWindow(this)?.IsActive == true)
-            Dispatcher.BeginInvoke(() => { if (shown == request.Id) decline.Focus(); }, DispatcherPriority.Input);
+            Dispatcher.BeginInvoke(() => { if (shown == request.Id) decline.Focus(); Watch(); }, DispatcherPriority.Input);
     }
     Button? safe;
 
@@ -288,6 +348,7 @@ sealed class ReviewPanel : Border
     internal void FocusSafeChoice()
     {
         if (Gate.ActiveRequest != null && shown == Gate.ActiveRequest.Id && !IsKeyboardFocusWithin) safe?.Focus();
+        Watch();
     }
 
     Button Choice(string text, char? access, Action action)
@@ -333,6 +394,7 @@ sealed class ReviewPanel : Border
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(nint window, StringBuilder text, int count);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder text, int count);
     [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32", EntryPoint = "GetWindowLongPtrW")] static extern nint GetWindowLongPtr(nint window, int index);
@@ -502,6 +564,13 @@ static class ReviewChecks
             bool bare = allowNow.Content is AccessText || (source != null && AccessKeyManager.IsKeyRegistered(source, "A"));
             Checks.Check(!bare && Choice(panel, "Decline").Content is AccessText && AutomationProperties.GetAccessKey(allowNow) == "Alt+A",
                 "Allow once has no access key a bare A could fire, and still names Alt+A for UI Automation");
+            // The review takes the keyboard. Alt+A allows only once it has had it for the grace time; before, it is dropped.
+            LiveDesktopDriver.Foreground(new System.Windows.Interop.WindowInteropHelper(host).Handle);
+            Choice(panel, "Decline").Focus();
+            await Checks.Until(() => panel.HasKeyboard);
+            Checks.Check(panel.HasKeyboard && !panel.KeyboardSettled && panel.HandleKey(Key.A, ModifierKeys.Alt) && !wait.IsCompleted,
+                "Alt+A right after the review gets the keyboard is dropped and allows nothing");
+            await Checks.Until(() => panel.KeyboardSettled, 3000);
             Checks.Check(!panel.HandleKey(Key.A, ModifierKeys.None) && !wait.IsCompleted &&
                 panel.HandleKey(Key.A, ModifierKeys.Alt), "Only the full shortcut approves");
             approved = await Within(wait) as ApprovalResolution.Approved;

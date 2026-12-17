@@ -843,6 +843,7 @@ partial class Bar
     public Desktop Display => desktop;
     public string Reads => answer.Words;
     public bool Asking => review.IsVisible;
+    public ReviewPanel? Review => review.Child as ReviewPanel;
     public List<Bar> Team => agents;
 }
 #endif

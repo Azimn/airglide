@@ -114,7 +114,10 @@ static class FocusChecks
 
     internal enum Ask { Spoken, Typed, Heard }
     // How the person answers the review. The last five decline it or must not answer it.
-    internal enum Allow { Click, ClickForApp, AltA, AltU, TabEnter, None, AltD, Escape, StrayEnter, BareA }
+    // Keys that would allow are sent once the review has had the keyboard for longer than its grace time. The early
+    // ones come 100 ms after it got the keyboard and must allow nothing, then allow once the grace time has passed.
+    internal enum Allow { Click, ClickForApp, AltA, AltU, TabEnter, EarlyClick, EarlyAltA, EarlyTabEnter, HeldEnter, None,
+        AltD, Escape, StrayEnter, BareA }
 
     static bool Declines(Allow allow) => allow >= Allow.AltD;
 
@@ -169,6 +172,8 @@ static class FocusChecks
             if (await ActionExecutionChecks.OpenNotepad(Started) is not var (app, notepad)) return "Notepad did not open a second window in front";
             Notepad = notepad;
             NotepadPid = app.Id;
+            // A check before may have left the person in control.
+            Desktop.Takeover.ResumeAssistantControl();
             await Show(new Bar(new()));
             return null;
         }
@@ -248,8 +253,25 @@ static class FocusChecks
                 AutomationProperties.GetName(focused) == "Decline", 1500);
             string focus = Keyboard.FocusedElement is Button on ? AutomationProperties.GetName(on) : Keyboard.FocusedElement?.GetType().Name ?? "nothing";
             answer = $"bar {bar.Team.IndexOf(asking!)} {(GetForegroundWindow() == own ? "has" : "lacks")} the keyboard on {focus} · ";
-            // The review grows out of the bar, and a person reads it first.
-            await Task.Delay(700);
+            // Time is counted from when the review itself says it has the keyboard.
+            var review = asking?.Review;
+            await Checks.Until(() => review?.HasKeyboard == true, 1000);
+            var since = Stopwatch.StartNew();
+            async Task At(int milliseconds)
+            {
+                if (since.ElapsedMilliseconds < milliseconds) await Task.Delay(milliseconds - (int)since.ElapsedMilliseconds);
+            }
+            // Nothing allowed, nothing sent and the review still open, a moment after keys that must allow nothing.
+            async Task<bool> Unanswered(string what)
+            {
+                await Task.Delay(400);
+                bool open = session.Pending != null && !reached();
+                answer += $"{what} at {since.ElapsedMilliseconds - 400} ms {(open ? "allowed nothing" : "ANSWERED")}, ";
+                return open;
+            }
+            bool early = allow is Allow.EarlyClick or Allow.EarlyAltA or Allow.EarlyTabEnter or Allow.HeldEnter;
+            // The review grows out of the bar, and a person reads it first. Keys wait out the grace time.
+            await At(early ? 100 : allow is Allow.Click or Allow.ClickForApp ? 700 : 900);
             Button? Choice(string name) => asking == null ? null : Find(asking, name);
             void Press(string name)
             {
@@ -266,6 +288,40 @@ static class FocusChecks
                 case Allow.AltU: Chord(Alt, 0x55); answer += "pressed Alt+U"; break;
                 case Allow.AltD: Chord(Alt, 0x44); answer += "pressed Alt+D"; break;
                 case Allow.TabEnter: Chord(Tab); await Task.Delay(150); Chord(Enter); answer += "pressed Tab then Enter"; break;
+                case Allow.EarlyClick: Press("Allow once"); answer += $" at {since.ElapsedMilliseconds} ms"; break;
+                case Allow.EarlyAltA:
+                    Chord(Alt, 0x41);
+                    keyboard &= await Unanswered("Alt+A");
+                    await At(900);
+                    Chord(Alt, 0x41);
+                    answer += $"Alt+A at {since.ElapsedMilliseconds} ms";
+                    break;
+                case Allow.EarlyTabEnter:
+                    Chord(Tab);
+                    await Task.Delay(50);
+                    Chord(Enter);
+                    keyboard &= await Unanswered("Tab then Enter");
+                    await At(900);
+                    // Focus stayed on Allow once after the Tab.
+                    Chord(Enter);
+                    answer += $"Enter at {since.ElapsedMilliseconds} ms";
+                    break;
+                case Allow.HeldEnter:
+                    // Enter goes down during the grace time and stays down, repeating past it, before it is let go.
+                    Chord(Tab);
+                    await At(600);
+                    Send(new Injection { Type = 1, Key = Enter });
+                    foreach (int at in new[] { 800, 1000, 1200 })
+                    {
+                        await At(at);
+                        Send(new Injection { Type = 1, Key = Enter });
+                    }
+                    keyboard &= await Unanswered("Enter held from 600 ms and repeating");
+                    Send(new Injection { Type = 1, Key = Enter, KeyFlags = 2 });
+                    await Task.Delay(150);
+                    Chord(Enter);
+                    answer += $"Enter pressed again at {since.ElapsedMilliseconds} ms";
+                    break;
                 case Allow.Escape: Chord(Escape); answer += "pressed Esc"; break;
                 case Allow.StrayEnter: Chord(Enter); answer += "pressed Enter"; break;
                 case Allow.BareA:
@@ -289,7 +345,7 @@ static class FocusChecks
         bool done = await Checks.Until(reached, 2000);
         bool back = window == 0 || await Checks.Until(() => GetForegroundWindow() == window, 1500);
         bool ok = done && back && stage.Untouched() && (allow == Allow.None) == (asked == "no review") &&
-            (Declines(allow) || session.Current.Error == null) && (allow is Allow.Click or Allow.ClickForApp or Allow.None || keyboard);
+            (Declines(allow) || session.Current.Error == null) && (allow is Allow.Click or Allow.ClickForApp or Allow.EarlyClick or Allow.None || keyboard);
         string line = $"{(ok ? "OK " : "BAD")} {ask} “{words}” · {asked} · {answer} · {session.Reply?.Text ?? session.Status} · " +
             $"{(seen ?? (() => Text(stage.Notepad)))()} · behind: {Text(stage.Behind)} · {(back ? "keyboard back" : "keyboard elsewhere")} · " +
             $"{clock.ElapsedMilliseconds} ms · front: {timeline}";
@@ -323,7 +379,8 @@ static class FocusChecks
         File.WriteAllLines(Path.Combine(folder, name), lines);
     }
 
-    [Check(Order = -1)]
+    // Runs after the checks of order zero, so they never share the desktop with the browser and windows this one starts.
+    [Check(Order = 1)]
     static async Task RequestsReachTheWindowThatWasInFrontAfterAllowOnce()
     {
         using var stage = new Stage();
@@ -332,6 +389,7 @@ static class FocusChecks
         string timed = Path.Combine(Path.GetTempPath(), "airglide-focus-timings-" + Guid.NewGuid().ToString("N") + ".txt");
         string? recording = null;
         Timings? timings = null;
+        var began = DateTime.Now.AddSeconds(-1);
         try
         {
             if (await stage.Open() is { } missing)
@@ -374,6 +432,15 @@ static class FocusChecks
             stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.AltA, () => Text(notepad) == "two⏎"));
             Reset(notepad, "tab", 3, 3);
             stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.TabEnter, () => Text(notepad) == "tab⏎"));
+            // Keys typed for the app a moment after the review took the keyboard allow nothing; a click allows at once.
+            Reset(notepad, "early", 5, 5);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.EarlyTabEnter, () => Text(notepad) == "early⏎"));
+            Reset(notepad, "menu", 4, 4);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.EarlyAltA, () => Text(notepad) == "menu⏎"));
+            Reset(notepad, "held", 4, 4);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.HeldEnter, () => Text(notepad) == "held⏎"));
+            Reset(notepad, "aimed", 5, 5);
+            stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.EarlyClick, () => Text(notepad) == "aimed⏎"));
             Reset(notepad, "kept", 4, 4);
             stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.AltD, () => Text(notepad) == "kept"));
             stage.Add(await Request(stage, Ask.Spoken, "Press enter.", Allow.Escape, () => Text(notepad) == "kept"));
@@ -466,6 +533,18 @@ static class FocusChecks
             stage.Close();
             try { if (edge is { HasExited: false }) edge.Kill(true); } catch (InvalidOperationException) { }
             edge?.Dispose();
+            // Every browser process the check started goes, including helpers outside the first one's tree.
+            foreach (var helper in Process.GetProcessesByName("msedge"))
+                try
+                {
+                    if (helper.StartTime >= began)
+                    {
+                        helper.Kill();
+                        await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException) { }
+                finally { helper.Dispose(); }
             try { await Task.Delay(500); Directory.Delete(profile, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (recording != null) File.Delete(recording);
             try { File.Delete(timed); } catch (IOException) { }
@@ -479,7 +558,7 @@ static partial class ProviderChecks
 {
     // Steps a model chose, through the vision loop and the steps that need no screenshot, reach the window that was in
     // front after a click on Allow once, and a later request in the same app runs with no review once allowed until quit.
-    [Check(Order = -1)]
+    [Check(Order = 1)]
     static async Task ModelStepsReachTheWindowThatWasInFrontAfterAllowOnce()
     {
         var replies = new Queue<string>();

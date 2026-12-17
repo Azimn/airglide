@@ -25,6 +25,20 @@ static class ShortcutChecks
         return ((int)(packed & 0xFFFF),(int)((packed >> 16) & 0xFFFF));
     }
 
+    // The checks after this one compare the window in front before and after, so it is left settled.
+    static async Task Settle(nint front)
+    {
+        if (front != 0) SetForegroundWindow(front);
+        nint last = GetForegroundWindow();
+        var still = Stopwatch.StartNew();
+        for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < 2000 && still.ElapsedMilliseconds < 400; await Task.Delay(25))
+            if (GetForegroundWindow() != last)
+            {
+                last = GetForegroundWindow();
+                still.Restart();
+            }
+    }
+
     static async Task Done(Session session) => await Checks.Until(() => session.Pending != null || !session.Running,15000);
 
     static async Task<string> Allowed(Session session,string words)
@@ -41,6 +55,7 @@ static class ShortcutChecks
     static async Task AShortcutIsReviewedReachesTheAppAndIsRefusedForAnotherWindow()
     {
         var started = new List<Process>();
+        nint front = GetForegroundWindow();
         var bar = new Bar(new());
         try
         {
@@ -102,6 +117,7 @@ static class ShortcutChecks
         {
             bar.Dispose();
             ActionExecutionChecks.CloseNotepads(started);
+            await Settle(front);
         }
     }
 }

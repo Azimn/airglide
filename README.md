@@ -120,7 +120,7 @@ yes. every provider takes your own url: https anywhere, or http on localhost. ma
 only what goes to your model provider, plus reply text to elevenlabs if you use its voice. the model gets your request, any rules you saved, the current reply and your last three exchanges. with screen context on, each step adds one screenshot, window titles and app names. with actions on, it adds up to 48 control labels from the front window. speech is recognised on your mac unless you turn on apple's servers. no analytics, no update checks. with a local model and no elevenlabs key, airglide sends nothing off your mac.
 
 **does it stream my screen?**
-no. with screen context on it takes one screenshot per step while a request runs, at most 1600 px on the long side, kept in memory only. with screen context off it takes none.
+no. with screen context on it takes one screenshot per step while a request runs, at most 1600 px on the long side, kept in memory only. with screen context off it takes none. the first time, macos asks whether airglide may "directly access your screen and audio". that is macos's wording for any app that takes screenshots this way. airglide takes still pictures only and never records your mac's audio.
 
 **how fast is it?**
 opening apps, shortcuts like "new tab" or "scroll down", charts, sums, diagrams and clocks run on your mac with no model call. everything else waits on your model: one call for an answer, one per step when it acts. measured on 2026-12-17 by replaying 48 recorded screen requests three times each against openai: `gpt-6-luna` answered a step in a median 2.2 s (worst 9.4 s) and `gpt-6.1-terra` in 3.3 s (worst 12.4 s). low reasoning effort brought `gpt-6-luna` to 1.7 s. `--timings` records the same times on your mac.

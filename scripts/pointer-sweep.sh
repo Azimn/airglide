@@ -21,6 +21,8 @@ run() {
     shift 3
     echo "::group::Pointer sweep: $name"
     defaults write io.github.castor639.airglide finishedAccessSetup -bool "$finished"
+    # Every scenario starts with desktop actions reviewed, whatever a click in the one before changed.
+    defaults delete io.github.castor639.airglide automaticDesktopActions 2>/dev/null
     mkdir -p "$out/$name"
     local pid=
     if [ "$via" = open ]; then

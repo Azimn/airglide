@@ -48,6 +48,26 @@ private final class MockDesktopDriver: DesktopDriver, @unchecked Sendable {
     nonisolated var samplerRequests: Int { samplerLock.withLock { $0 } }
     var events: [RecordedEvent] = []
     var onEvent: ((RecordedEvent) -> Void)?
+    /// The app with the keyboard, which a panel of another app can hold while the front app stays in front.
+    var keyboardPID: pid_t? = 4242
+    /// Whether the app takes the keyboard when asked to come to the front.
+    var takesKeyboard = true
+    var broughtToFront: [pid_t] = []
+    /// What Accessibility tells of the app's windows, one entry per read; the last one stays.
+    var shapes: [WindowShape?] = []
+    var shapeReads = 0
+
+    func keyboardFocusPID() -> pid_t? { keyboardPID }
+    func bringToFront(pid: pid_t) {
+        broughtToFront.append(pid)
+        if takesKeyboard { keyboardPID = pid }
+    }
+    func appName(pid: pid_t) -> String? { "Safari" }
+    func windowShape(pid: pid_t) -> WindowShape? {
+        defer { shapeReads += 1 }
+        guard !shapes.isEmpty else { return nil }
+        return shapes[min(shapeReads, shapes.count - 1)]
+    }
 
     func isAccessibilityTrusted() -> Bool { accessibilityTrusted }
     nonisolated func isScreenCaptureAuthorized() -> Bool {
@@ -813,7 +833,8 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertEqual(try DesktopInput(action: Action(action: .key, text: "return")), .key(name: "return", modifiers: []))
         XCTAssertThrowsError(try DesktopInput(action: Action(action: .key, text: "cmd+option+escape")))
         try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "cmd+w")), for: 4242)
-        XCTAssertEqual(driver.events, [.keyDown(13, [.command], []), .keyUp(13, [.command], [])])
+        XCTAssertEqual(driver.events, [.keyDown(55, [.command], []), .keyDown(13, [.command], []),
+                                       .keyUp(13, [.command], []), .keyUp(55, [], [])])
         driver.events.removeAll()
         try desktop.perform(Action(action: .key, text: "cmd+["), for: 4242)
         XCTAssertEqual(driver.events, [.keyDown(33, [.command], []), .keyUp(33, [.command], [])])
@@ -922,5 +943,209 @@ final class ActionExecutionTests: XCTestCase {
             XCTAssertEqual(value, 2)
         }
         XCTAssertEqual(lookups.current, 2)
+    }
+
+    // MARK: Keys reach only the app that has the keyboard
+
+    @MainActor
+    func testNoKeyIsPostedUntilTheAppHasTheKeyboard() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = DesktopInput.key(name: "t", modifiers: [.command])
+
+        // One of Airglide's own panels holds the keyboard while Safari stays in front: Safari is asked to take it first.
+        driver.keyboardPID = 1
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.broughtToFront, [4242])
+        XCTAssertEqual(driver.events, [.keyDown(55, [.command], []), .keyDown(17, [.command], []),
+                                       .keyUp(17, [.command], []), .keyUp(55, [], [])])
+
+        // Safari does not take it: nothing is pressed, and the reply says so.
+        driver.events.removeAll()
+        driver.broughtToFront.removeAll()
+        driver.keyboardPID = 1
+        driver.takesKeyboard = false
+        let started = ContinuousClock.now
+        do {
+            try await desktop.perform(newTab, for: 4242)
+            XCTFail("A key was posted while another app had the keyboard")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Couldn’t bring Safari to the front, so nothing was pressed.")
+        }
+        XCTAssertTrue(driver.events.isEmpty)
+        XCTAssertEqual(driver.broughtToFront, [4242])
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, Desktop.keyboardWait)
+        // Typing that falls back to keys waits for the keyboard the same way.
+        driver.axWritable = false
+        do {
+            try await desktop.perform(.type(text: "hello"), for: 4242)
+            XCTFail("Keys were typed while another app had the keyboard")
+        } catch {}
+        XCTAssertTrue(driver.events.isEmpty)
+
+        // A click goes where the pointer is, so it needs no keyboard; nor does anything when the owner cannot be told.
+        try await desktop.perform(.click(at: CGPoint(x: 0.5, y: 0.5)), for: 4242)
+        XCTAssertEqual(driver.events.count, 1)
+        driver.keyboardPID = nil
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events.count, 5)
+    }
+
+    @MainActor
+    func testAShortcutCountsAsPressedOnlyWhenItsEffectIsSeen() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = try XCTUnwrap(KeyShortcut.named("cmd+t"))
+        let apple = WindowShape(windows: 1, title: "Apple", tabs: nil)
+
+        // A second tab shows Safari's hidden tab bar with two tabs.
+        driver.shapes = [apple, apple, WindowShape(windows: 1, title: "Start Page", tabs: 2)]
+        let opened = try await desktop.press(newTab, for: 4242)
+        XCTAssertEqual(opened, .confirmed)
+        XCTAssertEqual(try newTab.reply(in: "Safari", outcome: opened), "Pressed ⌘T in Safari")
+
+        // The keys went out, but the window stayed as it was.
+        driver.shapes = [apple]
+        driver.shapeReads = 0
+        let started = ContinuousClock.now
+        let unseen = try await desktop.press(newTab, for: 4242)
+        XCTAssertEqual(unseen, .unseen)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, Desktop.keyboardWait)
+        XCTAssertThrowsError(try newTab.reply(in: "Safari", outcome: unseen)) { error in
+            XCTAssertEqual(error.localizedDescription, "Sent ⌘T to Safari, but no new tab opened.")
+        }
+
+        // Nothing can read Safari's windows: the reply claims only what was done.
+        driver.shapes = []
+        driver.shapeReads = 0
+        let unread = try await desktop.press(newTab, for: 4242)
+        XCTAssertEqual(unread, .unchecked)
+        // Copy has no check at all.
+        let copied = try await desktop.press(try XCTUnwrap(KeyShortcut.named("cmd+c")), for: 4242)
+        XCTAssertEqual(copied, .unchecked)
+        XCTAssertEqual(driver.shapeReads, 1, "Copy read the windows although nothing checks it")
+
+        // Page down: the screen moves, or it does not, or it cannot be seen without Screen Recording.
+        let pageDown = try XCTUnwrap(KeyShortcut.named("pagedown"))
+        let base = blankFrame(40)
+        var moved = base
+        paintRect(in: &moved, x: 10, y: 10, w: 100, h: 50, value: 200)
+        driver.frames = [base, moved]
+        driver.frameIndex = 0
+        let scrolled = try await desktop.press(pageDown, for: 4242)
+        XCTAssertEqual(scrolled, .confirmed)
+        driver.frames = [base]
+        driver.frameIndex = 0
+        let still = try await desktop.press(pageDown, for: 4242)
+        XCTAssertEqual(still, .unseen)
+        XCTAssertThrowsError(try pageDown.reply(in: "Safari", outcome: still)) { error in
+            XCTAssertEqual(error.localizedDescription, "Sent page down to Safari, but the page didn’t move.")
+        }
+        driver.screenCaptureAuthorized = false
+        let unseenScreen = try await desktop.press(pageDown, for: 4242)
+        XCTAssertEqual(unseenScreen, .unchecked)
+        XCTAssertEqual(try pageDown.reply(in: "Safari", outcome: .unchecked), "Sent page down to Safari")
+        XCTAssertEqual(try pageDown.reply(in: "Safari", outcome: .confirmed), "Pressed page down in Safari")
+
+        // No key is pressed at all when Safari will not take the keyboard.
+        driver.keyboardPID = 1
+        driver.takesKeyboard = false
+        driver.events.removeAll()
+        do {
+            _ = try await desktop.press(newTab, for: 4242)
+            XCTFail("A shortcut was pressed while another app had the keyboard")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Couldn’t bring Safari to the front, so nothing was pressed.")
+        }
+        XCTAssertTrue(driver.events.isEmpty)
+    }
+
+    func testWhatEachShortcutShouldVisiblyChange() throws {
+        func effect(_ text: String) throws -> ShortcutEffect? { try XCTUnwrap(KeyShortcut.named(text)).effect }
+        XCTAssertEqual(try effect("cmd+t"), .newTab)
+        XCTAssertEqual(try effect("cmd+w"), .closed)
+        XCTAssertEqual(try effect("cmd+shift+w"), .closed)
+        XCTAssertEqual(try effect("cmd+n"), .newWindow)
+        XCTAssertEqual(try effect("ctrl+tab"), .otherTab)
+        XCTAssertEqual(try effect("pagedown"), .pageMoved)
+        XCTAssertNil(try effect("cmd+c"))
+        XCTAssertNil(try effect("cmd+z"))
+
+        let one = WindowShape(windows: 1, title: "Apple", tabs: nil)
+        XCTAssertTrue(ShortcutEffect.newTab.seen(from: one, to: WindowShape(windows: 1, title: "Apple", tabs: 2)))
+        XCTAssertTrue(ShortcutEffect.newTab.seen(from: one, to: WindowShape(windows: 2, title: "Apple", tabs: nil)))
+        XCTAssertFalse(ShortcutEffect.newTab.seen(from: one, to: one))
+        XCTAssertFalse(ShortcutEffect.newTab.seen(from: one, to: nil))
+        let two = WindowShape(windows: 1, title: "News", tabs: 2)
+        XCTAssertTrue(ShortcutEffect.closed.seen(from: two, to: WindowShape(windows: 1, title: "News", tabs: nil)))
+        XCTAssertTrue(ShortcutEffect.closed.seen(from: two, to: WindowShape(windows: 1, title: "Apple", tabs: 2)))
+        XCTAssertTrue(ShortcutEffect.closed.seen(from: one, to: nil))
+        XCTAssertFalse(ShortcutEffect.closed.seen(from: two, to: two))
+        XCTAssertTrue(ShortcutEffect.otherTab.seen(from: two, to: WindowShape(windows: 1, title: "Apple", tabs: 2)))
+        XCTAssertFalse(ShortcutEffect.otherTab.seen(from: two, to: two))
+
+        let close = try XCTUnwrap(KeyShortcut.named("cmd+w"))
+        XCTAssertEqual(try close.reply(in: "Safari", outcome: .confirmed), "Pressed ⌘W in Safari")
+        XCTAssertThrowsError(try close.reply(in: "Safari", outcome: .unseen)) { error in
+            XCTAssertEqual(error.localizedDescription, "Sent ⌘W to Safari, but nothing closed.")
+        }
+        XCTAssertEqual(try XCTUnwrap(KeyShortcut.named("cmd+c")).reply(in: "Safari", outcome: .unchecked), "Sent ⌘C to Safari")
+    }
+
+    // MARK: Keys as a keyboard presses them
+
+    @MainActor
+    func testKeysArePressedTheWayAKeyboardPressesThem() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        // Each modifier key goes down before the key and comes up after it, the last one first.
+        try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "cmd+shift+z")), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(56, [.shift], []), .keyDown(55, [.shift, .command], []),
+                                       .keyDown(6, [.shift, .command], []), .keyUp(6, [.shift, .command], []),
+                                       .keyUp(55, [.shift], []), .keyUp(56, [], [])])
+        driver.events.removeAll()
+        try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "pagedown")), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(121, [], []), .keyUp(121, [], [])])
+
+        // A stopped press still lets go of the modifier.
+        driver.events.removeAll()
+        let stopped = Task { @MainActor in
+            try await desktop.perform(.key(name: "t", modifiers: [.command]), for: 4242)
+        }
+        stopped.cancel()
+        _ = try? await stopped.value
+        XCTAssertEqual(driver.events.filter { if case .keyDown = $0 { return true }; return false }.count,
+                       driver.events.filter { if case .keyUp = $0 { return true }; return false }.count)
+
+        // The flags macOS gives function keys and arrows, and the modifier keys' own codes.
+        XCTAssertTrue(KeyStroke.flags(121, []).contains(.maskSecondaryFn))
+        XCTAssertFalse(KeyStroke.flags(121, []).contains(.maskNumericPad))
+        XCTAssertTrue(KeyStroke.flags(125, []).contains([.maskSecondaryFn, .maskNumericPad]))
+        XCTAssertEqual(KeyStroke.flags(17, [.command]), .maskCommand)
+        XCTAssertEqual(KeyStroke.flags(13, [.command]), .maskCommand)
+        XCTAssertTrue(KeyStroke.isModifier(55))
+        XCTAssertFalse(KeyStroke.isModifier(17))
+        XCTAssertEqual(KeyStroke.name(17, [.command]), "⌘ key 17")
+        XCTAssertEqual(KeyStroke.name(121, []), "key 121")
+        // The report is off unless the app is launched with --key-report.
+        XCTAssertFalse(KeyReport.enabled)
+    }
+
+    func testCalculatorsDisplaySaysWhetherItsKeysTook() {
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: ["7"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["12"], now: ["127"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "789", before: nil, now: ["789"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: ["0"]), .unseen)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: nil), .unchecked)
+        // Pressing 0 on a 0 leaves the display as it was, so it cannot tell.
+        XCTAssertEqual(Calculator.outcome(after: "0", before: ["0"], now: ["0"]), .unchecked)
+        // A sum ends on its result, grouping and the minus sign read as Calculator writes them.
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["12"], now: ["4"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C999+1=", before: ["0"], now: ["1,000"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C2-5=", before: ["0"], now: ["−3"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["12"], now: ["12"]), .unseen)
+        XCTAssertEqual(Calculator.outcome(after: "C1/3=", before: ["0"], now: ["0.3333333333"]), .confirmed)
+        // A display that changed some other way cannot tell, so it is never called a failure.
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["0"], now: ["5"]), .unchecked)
     }
 }

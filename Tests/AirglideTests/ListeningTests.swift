@@ -468,6 +468,32 @@ final class ListeningTests: XCTestCase {
         other.stop()
     }
 
+    func testNegationBeforeAPauseKeepsTheCommandAfterItFromRunning() async throws {
+        for (first, whole) in [("No, not", "No, not the next tab")] {
+            let (session, mic) = try await listen()
+            mic.partial(first)
+            try await mic.sound(0.004, for: .milliseconds(1200))
+            XCTAssertEqual(session.status, "Waiting for the rest · " + first)
+            mic.partial(whole)
+            try await waitFor(2) { !fragments.isEmpty }
+            // With no model chosen the whole phrase gets the plain answer, and no key is pressed or asked about.
+            XCTAssertEqual(fragments, ["Choose a model in Settings to continue."], whole)
+            XCTAssertEqual(session.lastHeard, whole)
+            XCTAssertNil(session.pending, whole)
+            session.stop()
+        }
+    }
+
+    /// "Wait" on its own is a stop word: it halts desktop work at once and is never held to be joined to later words.
+    func testWaitAloneStopsAtOnce() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Wait.")
+        try await mic.sound(0.004, for: .milliseconds(1200))
+        XCTAssertEqual(session.status, "Stopped desktop work. Send a new request to continue.")
+        XCTAssertNil(session.pending)
+        session.stop()
+    }
+
     func testStopListeningAfterWordsThatWaitActsAtOnce() async throws {
         let (session, mic) = try await listen()
         mic.partial("Open notes and")
@@ -734,6 +760,40 @@ final class VoiceEndpointTests: XCTestCase {
         later.partial("yes switch to Safari")
         later.silence(for: 2000)
         XCTAssertEqual(later.commands, ["switch to Safari"])
+    }
+
+    func testNegationOrHoldOffBeforeAPauseIsNeverDropped() {
+        func say(_ first: String, _ whole: String, known: Set<String>) -> [String] {
+            var line = Timeline()
+            line.known.formUnion(known)
+            line.partial(first)
+            line.silence(for: 1000)
+            XCTAssertEqual(line.commands, [], first)
+            line.partial(whole)
+            line.silence(for: 2000)
+            return line.commands
+        }
+        // The whole phrase goes on as one request, never the command after the negation alone.
+        XCTAssertEqual(say("no not", "no not the next tab", known: ["the next tab"]), ["no not the next tab"])
+        XCTAssertEqual(say("wait", "wait close this tab", known: ["close this tab"]), ["wait close this tab"])
+        XCTAssertEqual(say("don't", "don't close it", known: ["close it"]), ["don't close it"])
+        XCTAssertEqual(say("never mind", "never mind close this tab", known: ["close this tab"]),
+                       ["never mind close this tab"])
+        // "Actually" corrects what came before, so it stays with the words after it: a task in hand is replaced.
+        XCTAssertEqual(say("actually", "actually open Safari", known: ["open safari"]), ["actually open Safari"])
+        // Small talk still falls away.
+        XCTAssertEqual(say("thank you", "thank you can you hear me", known: ["can you hear me"]), ["can you hear me"])
+    }
+
+    func testFillerBeforeAShortcutStillRunsIt() {
+        var line = Timeline()
+        line.known.insert("scroll down")
+        line.partial("um")
+        line.silence(for: 1000)
+        XCTAssertEqual(line.drops, 1)
+        line.partial("um scroll down")
+        line.silence(for: 2000)
+        XCTAssertEqual(line.commands, ["scroll down"])
     }
 
     func testCommandAfterWordsThatWaitForTheirRestJoinsThem() {
@@ -1088,7 +1148,7 @@ final class TaskCompletenessTests: XCTestCase {
     func testShortWordsAreARequestUnlessTheyAreNoRequest() {
         // However few, words that no parser knows are a request: a built-in, the model or a plain answer takes them.
         for text in ["open notes", "write hello", "Mute", "Minimize.", "full screen", "next page", "print", "what time",
-                     "bold", "Press 8", "Press eight.", "format see", "copy now", "new tab", "scroll down", "help",
+                     "bold", "Press 8", "Press eight.", "format see", "copy now", "new tab", "scroll left", "help",
                      "截图", "打开备忘录", "open the notes app and write hello", "Open the notes app.", "can you open notes"] {
             XCTAssertEqual(judge(text), .complete, text)
         }
@@ -1108,12 +1168,36 @@ final class TaskCompletenessTests: XCTestCase {
     func testFragmentsAndVerbsWithoutAnObjectAreNoRequest() {
         for text in ["the window", "and Safari", "in Notes", "my files", "this page", "to Anna",
                      "open", "Open.", "please open", "can you open", "could you please show", "I want to open",
-                     "show me", "tell me", "turn off", "go", "打开"] {
+                     "show me", "tell me", "turn off", "go", "scroll", "zoom", "Scroll down", "don't", "do not",
+                     "please don't", "打开", "别"] {
             XCTAssertEqual(judge(text), .incomplete, text)
         }
+        // A shortcut parser takes "scroll down" and "zoom in" whole, so they run.
+        XCTAssertEqual(judge("scroll down", known: ["scroll down"]), .complete)
+        XCTAssertEqual(judge("Zoom in.", known: ["zoom in"]), .complete)
         // With what it acts on, the same verb is a request.
         for text in ["open Safari", "show the desktop", "turn off the lights", "can you open the downloads folder"] {
             XCTAssertEqual(judge(text), .complete, text)
+        }
+    }
+
+    func testASumThatEndsOnAnOperatorWaits() {
+        let keys: (String) -> Bool = { CalculatorKeys.request($0) != nil }
+        for text in ["press 12 times", "press 7 +", "press 7+", "what is 84 times", "add 2 and", "press 12 multiplied by",
+                     "press 9 minus", "press 8 divided by", "press 3 x", "Press seven plus."] {
+            XCTAssertEqual(TaskCompleteness.judge(text, isCommand: keys), .incomplete, text)
+        }
+        for text in ["press 12 times 4 equals", "press 7, 8, 9", "press 7 plus 8"] {
+            XCTAssertEqual(TaskCompleteness.judge(text, isCommand: keys), .complete, text)
+        }
+        XCTAssertNil(CalculatorKeys.request("press 12 times"))
+        XCTAssertNil(CalculatorKeys.request("press 7 plus"))
+        XCTAssertEqual(CalculatorKeys.request("press 12 times 4 equals"), "12*4=")
+        XCTAssertEqual(CalculatorKeys.request("press 7, 8, 9"), "789")
+        // After a key name an operator names the key: "press command plus" zooms in, "press command x" cuts.
+        let known: Set<String> = ["press command plus", "press command minus", "press command x", "zoom in", "turn it on"]
+        for text in ["press command plus", "press command minus", "Press command X.", "zoom in", "turn it on"] {
+            XCTAssertEqual(judge(text, known: known), .complete, text)
         }
     }
 

@@ -399,8 +399,10 @@ enum CalculatorKeys {
     /// "2+2=". Nil unless every word after the verb is a whole number, a sign or a separator, and a digit is among them.
     static func request(_ words: String) -> String? {
         let core = SpokenNumbers.core(words)
-        guard core.count >= 2, ["press", "enter", "hit", "tap", "type"].contains(core[0]) else { return nil }
-        return keys(Array(core.dropFirst()))
+        guard core.count >= 2, ["press", "enter", "hit", "tap", "type"].contains(core[0]),
+              let keys = keys(Array(core.dropFirst())), let last = keys.last else { return nil }
+        // Keys that end on a sign are half a sum: "press 12 times" waits for the rest.
+        return "+-*/".contains(last) ? nil : keys
     }
 
     /// The keys typed text names, as "7 8 9" or "2+2=".

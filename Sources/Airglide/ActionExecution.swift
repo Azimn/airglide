@@ -789,6 +789,15 @@ protocol DesktopDriver: Sendable {
     func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8])
     /// The samples of one observation, each a thumbnail made the way `captureScreen` makes its own, so the two compare.
     func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler
+    /// The app that has the keyboard, where a posted key goes. It is not always the front app: a panel can hold the
+    /// keyboard without making its app the front one. Nil when it cannot be told.
+    @MainActor func keyboardFocusPID() -> pid_t?
+    /// Asks the app to come to the front and take the keyboard.
+    @MainActor func bringToFront(pid: pid_t)
+    /// The app's name, for what Airglide says.
+    @MainActor func appName(pid: pid_t) -> String?
+    /// How many windows the app has, and its focused window's title and tabs, read over Accessibility.
+    @MainActor func windowShape(pid: pid_t) -> WindowShape?
     @MainActor func postMouseMove(to point: CGPoint) throws
     @MainActor func postMouseClick(at point: CGPoint, button: MouseButton, clicks: Int, modifiers: KeyModifiers) throws
     @MainActor func postMouseDown(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws
@@ -801,6 +810,11 @@ protocol DesktopDriver: Sendable {
 }
 
 extension DesktopDriver {
+    @MainActor func keyboardFocusPID() -> pid_t? { frontmostPID() }
+    @MainActor func bringToFront(pid: pid_t) {}
+    @MainActor func appName(pid: pid_t) -> String? { nil }
+    @MainActor func windowShape(pid: pid_t) -> WindowShape? { nil }
+
     /// A driver without a cheaper way samples with whole captures.
     func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler {
         { try await self.captureScreen(displayID: displayID, expectedBounds: expectedBounds).pixels }
@@ -818,6 +832,93 @@ final class KeptLookup<Value>: @unchecked Sendable {
         let value = try await lookup()
         lock.withLock { kept = value }
         return value
+    }
+}
+
+/// How a key press is built so that apps take it as an ordinary keystroke: from the keyboard's own event source,
+/// with each modifier key pressed before the key and released after it, the key held down for a moment, and the
+/// flags macOS gives the function keys (page up and down, home, end, forward delete, the arrows) and the arrows.
+enum KeyStroke {
+    static let source = CGEventSource(stateID: .hidSystemState)
+    /// The modifier keys in the order they go down; they come up in reverse.
+    static let modifierKeys: [(code: CGKeyCode, modifier: KeyModifiers)] = [(59, .control), (58, .option), (56, .shift), (55, .command)]
+    /// How long a key stays down.
+    static let hold: Duration = .milliseconds(12)
+    private static let functionKeys: Set<CGKeyCode> = [115, 116, 117, 119, 121, 123, 124, 125, 126]
+    private static let arrows: Set<CGKeyCode> = [123, 124, 125, 126]
+
+    static func isModifier(_ code: CGKeyCode) -> Bool { modifierKeys.contains { $0.code == code } }
+
+    static func flags(_ code: CGKeyCode, _ modifiers: KeyModifiers) -> CGEventFlags {
+        var flags = modifiers.cgEventFlags
+        if functionKeys.contains(code) { flags.insert(.maskSecondaryFn) }
+        if arrows.contains(code) { flags.insert(.maskNumericPad) }
+        return flags
+    }
+
+    /// The key code with its modifiers, as "⌘ key 17".
+    static func name(_ code: CGKeyCode, _ modifiers: KeyModifiers) -> String {
+        let glyphs = (modifiers.contains(.control) ? "⌃" : "") + (modifiers.contains(.option) ? "⌥" : "")
+            + (modifiers.contains(.shift) ? "⇧" : "") + (modifiers.contains(.command) ? "⌘" : "")
+        return (glyphs.isEmpty ? "" : glyphs + " ") + "key \(code)"
+    }
+}
+
+/// `--key-report`: lines on standard error around each key Airglide sends, saying which app is in front, which app
+/// and window have the keyboard, and Airglide's own state. Without the option nothing is read or written.
+enum KeyReport {
+    static let enabled = CommandLine.arguments.contains("--key-report")
+
+    @MainActor
+    static func write(_ moment: String, code: CGKeyCode, modifiers: KeyModifiers, pid: pid_t, tap: String = "hid",
+                      note: String? = nil) {
+        guard enabled else { return }
+        func app(_ pid: pid_t?) -> String {
+            guard let pid else { return "unknown" }
+            return "\(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "unknown") pid \(pid)"
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let keyboard = LiveDesktopDriver().keyboardFocusPID()
+        var focusedWindow = "unknown"
+        if let keyboard {
+            let element = AXUIElementCreateApplication(keyboard)
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            var window: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window) == .success,
+               let window, CFGetTypeID(window) == AXUIElementGetTypeID() {
+                var title: CFTypeRef?
+                AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title)
+                focusedWindow = "\"" + ((title as? String) ?? "") + "\""
+            } else {
+                focusedWindow = "none"
+            }
+        }
+        let own = NSApp?.keyWindow
+        let ownName = own.map { $0.title.isEmpty ? String(describing: type(of: $0)) : "\"" + $0.title + "\"" } ?? "none"
+        let bar = NSApp?.windows.contains { $0.isVisible && $0.canBecomeKey && $0.styleMask.contains(.nonactivatingPanel) } ?? false
+        var line = "key report: \(moment) \(KeyStroke.name(code, modifiers)) flags \(KeyStroke.flags(code, modifiers).rawValue)"
+        line += " tap \(tap) · target \(app(pid)) · front \(app(front)) · keyboard \(app(keyboard)) window \(focusedWindow)"
+        line += " · Airglide active \(NSApp?.isActive == true ? "yes" : "no"), key window \(ownName), bar visible \(bar ? "yes" : "no")"
+        if let note { line += " · \(note)" }
+        FileHandle.standardError.write(Data((line + "\n").utf8))
+    }
+}
+
+/// An app's windows as Accessibility tells them: how many, and the focused one's title and number of tabs.
+/// A tab bar that is hidden, as Safari's is with one tab, counts as no tabs read.
+struct WindowShape: Equatable, Sendable {
+    var windows: Int
+    var title: String?
+    var tabs: Int?
+}
+
+extension DesktopInput {
+    /// Input that reaches the app as key presses, which go wherever the keyboard is.
+    var postsKeys: Bool {
+        switch self {
+        case .key, .keyHold, .type: return true
+        default: return false
+        }
     }
 }
 
@@ -858,6 +959,56 @@ struct LiveDesktopDriver: DesktopDriver {
 
     @MainActor func verifyHit(_ point: CGPoint, pid: pid_t) throws {
         try NativeControl.verifyHit(point, pid: pid)
+    }
+
+    @MainActor func keyboardFocusPID() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 else { return nil }
+        return pid
+    }
+
+    @MainActor func bringToFront(pid: pid_t) {
+        // An Airglide window that has the keyboard gives it up, then the app is asked to take it.
+        if let airglide = NSApp, airglide.isActive { airglide.deactivate() }
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+    }
+
+    @MainActor func appName(pid: pid_t) -> String? {
+        NSRunningApplication(processIdentifier: pid)?.localizedName
+    }
+
+    @MainActor func windowShape(pid: pid_t) -> WindowShape? {
+        func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        let app = AXUIElementCreateApplication(pid)
+        guard let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        guard let focused = read(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+            return WindowShape(windows: windows.count, title: nil, tabs: nil)
+        }
+        let window = focused as! AXUIElement
+        // The tab bar sits in the window's own controls, never inside a page, so pages are not searched.
+        var queue = [window]
+        var tabs: Int?
+        var visited = 0
+        while !queue.isEmpty, visited < 150, tabs == nil {
+            let node = queue.removeFirst()
+            visited += 1
+            let role = read(node, kAXRoleAttribute) as? String
+            let children = read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            if role == kAXTabGroupRole as String {
+                tabs = children.filter { read($0, kAXRoleAttribute) as? String == kAXRadioButtonRole as String }.count
+            } else if role != "AXWebArea" && role != kAXScrollAreaRole as String {
+                queue.append(contentsOf: children.prefix(40))
+            }
+        }
+        return WindowShape(windows: windows.count, title: read(window, kAXTitleAttribute) as? String, tabs: tabs)
     }
 
     func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8]) {
@@ -994,10 +1145,11 @@ struct LiveDesktopDriver: DesktopDriver {
     }
 
     @MainActor func postKeyDown(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws {
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else {
+        guard let down = CGEvent(keyboardEventSource: KeyStroke.source, virtualKey: code, keyDown: true) else {
             throw UserIssue("Unable to create key event.")
         }
-        down.flags = modifiers.cgEventFlags
+        if KeyStroke.isModifier(code) { down.type = .flagsChanged }
+        down.flags = KeyStroke.flags(code, modifiers)
         if !units.isEmpty {
             units.withUnsafeBufferPointer {
                 down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
@@ -1007,10 +1159,11 @@ struct LiveDesktopDriver: DesktopDriver {
     }
 
     @MainActor func postKeyUp(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws {
-        guard let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else {
+        guard let up = CGEvent(keyboardEventSource: KeyStroke.source, virtualKey: code, keyDown: false) else {
             throw UserIssue("Unable to create key event.")
         }
-        up.flags = modifiers.cgEventFlags
+        if KeyStroke.isModifier(code) { up.type = .flagsChanged }
+        up.flags = KeyStroke.flags(code, modifiers)
         if !units.isEmpty {
             units.withUnsafeBufferPointer {
                 up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)

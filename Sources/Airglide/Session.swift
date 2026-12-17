@@ -70,6 +70,8 @@ final class Session: ObservableObject {
     private var silence: Task<Void, Never>?
     private var job: Task<Void, Never>?
     private let reviewGate = ReviewGate()
+    /// Models that refused a picture this session, by provider, endpoint and model. They are sent none again.
+    private var picturesRefused: Set<String> = []
     /// The clock behind extra assistants that close by themselves, and the wait until a time on it.
     /// Tests replace both.
     var closeClock: () -> ContinuousClock.Instant = { ContinuousClock.now }
@@ -1455,7 +1457,8 @@ final class Session: ObservableObject {
                                              taskID: worker.id.uuidString)
         // Without a picture the model can still act through Accessibility: the front app, its windows and its
         // listed controls, keys and typing. With neither it only answers.
-        let seeing = config.usesScreen && CGPreflightScreenCaptureAccess()
+        let pictureKey = [config.provider.rawValue, config.endpoint, config.model].joined(separator: " ")
+        var seeing = config.usesScreen && CGPreflightScreenCaptureAccess() && !picturesRefused.contains(pictureKey)
         guard seeing || capabilities.canExecuteDesktopActions else {
             let client = try await client(for: worker, config: config)
             let answer = try await client.next(prompt: request, jpeg: Data(), previous: worker.previous,
@@ -1474,6 +1477,14 @@ final class Session: ObservableObject {
         let allowInput = effective.allowActions
         let expectsAction = allowInput && asksToAct
         var strict = false
+        // Said once, with the step's reply, when this model refuses pictures.
+        var notice: String?
+        func told(_ step: Action) -> Action {
+            guard let notice else { return step }
+            var step = step
+            step.message = [step.message, notice].compactMap { $0 }.joined(separator: " ")
+            return step
+        }
         for _ in 0..<10 {
             try Task.checkCancellation()
             let revision = inputLane.revision
@@ -1493,6 +1504,20 @@ final class Session: ObservableObject {
             } catch is ModelReplyIssue where !strict {
                 // Nothing ran for this step. It is asked once more, stricter, as the next of the ten steps.
                 strict = true
+                continue
+            } catch is PicturesRefused where seeing {
+                // Asked again without a picture, never with one again this session: from the control list, or as an answer.
+                picturesRefused.insert(pictureKey)
+                seeing = false
+                guard capabilities.canExecuteDesktopActions else {
+                    notice = Self.picturesRefusedAnswer
+                    let answer = try await client.next(prompt: request, jpeg: Data(), previous: worker.previous,
+                                                       history: [], reply: last)
+                    guard answer.action == .done else { throw UserIssue(Self.picturesRefusedAnswer) }
+                    return told(answer)
+                }
+                notice = Self.picturesRefusedControls
+                worker.progress = Self.picturesRefusedControls
                 continue
             }
             strict = false
@@ -1522,13 +1547,13 @@ final class Session: ObservableObject {
                 if step.action == .point || step.action == .highlight {
                     worker.fly(step, in: display.bounds.size, duration: 5)
                 }
-                return step
+                return told(step)
             }
             guard effective.allowActions && AXIsProcessTrusted() else {
                 if step.x != nil { worker.fly(step, in: display.bounds.size, duration: 5) }
                 var guidance = step
                 guidance.message = "Guide only · \(step.label)"
-                return guidance
+                return told(guidance)
             }
             worker.progress = "Waiting for desktop"
             try await inputLane.run(workerID: worker.id) {
@@ -1573,6 +1598,9 @@ final class Session: ObservableObject {
         }
         throw UserIssue("Paused after ten actions. Send a new request to continue.")
     }
+
+    static let picturesRefusedControls = "This model can’t read pictures, so Airglide is working from the list of controls instead. You can turn off “Use screen context” for it in Manage Models."
+    static let picturesRefusedAnswer = "This model can’t read pictures, so it answered without one. You can turn off “Use screen context” for it in Manage Models."
 
     func dismissReply(_ worker: Worker) {
         annotations.dismiss(workerID: worker.id)

@@ -11,6 +11,8 @@ struct ModelReplyIssue: LocalizedError, Equatable {
         case declined
         /// The reply stopped before it was complete.
         case cutOff
+        /// The reply says something was opened, clicked or typed that Airglide did not do.
+        case claimed
     }
 
     let kind: Kind
@@ -24,6 +26,7 @@ struct ModelReplyIssue: LocalizedError, Equatable {
         case .invalid: first = "This model’s reply wasn’t an action Airglide can run."
         case .declined: first = "This model declined to choose an action."
         case .cutOff: first = "This model’s reply was cut off before it chose an action."
+        case .claimed: first = "This model said it did something, but Airglide did not do it, so nothing changed."
         }
         return first + " " + Self.advice
     }
@@ -70,6 +73,20 @@ enum ModelReply {
             #"^to [a-z].*?, (?:press|click|go to|use|select|open)\b"#
         ]
         return instructions.contains { lower.range(of: $0, options: .regularExpression) != nil }
+    }
+
+    private static let doneVerbs = "opened|launched|started|closed|quit|clicked|pressed|typed|entered|scrolled|saved|copied|pasted|deleted|moved|switched|sent|submitted"
+
+    /// True when a reply says an action happened, as in “Calculator opened.” or “I’ve closed the tab”.
+    /// Shown as an answer it would claim something Airglide never did.
+    static func claimsAction(_ answer: String) -> Bool {
+        let lower = answer.lowercased().replacingOccurrences(of: "’", with: "'")
+        let patterns = [
+            #"\bi(?:'ve| have| just| already)?\s+(?:just\s+|already\s+)?(?:\#(doneVerbs))\b"#,
+            #"^(?:ok(?:ay)?|done|sure|alright)?[,.! ]*(?:\#(doneVerbs))\b"#,
+            #"^[a-z0-9 .'-]{1,40}?\s(?:is now\s|has been\s|was\s|is\s)?(?:\#(doneVerbs))(?:[.!,]|$)"#
+        ]
+        return patterns.contains { lower.range(of: $0, options: .regularExpression) != nil }
     }
 
     /// The line put before an instruction when the first reply held no usable action.

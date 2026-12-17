@@ -62,6 +62,7 @@ struct MacCommand: Codable {
     Use Calculator: {"action":"calculate","text":"45*9"} (digits and + - * / only, no equals).
     Open or switch to an app by name: {"action":"open","text":"Calculator"}
     Press a shortcut in the front app instead of explaining it: {"action":"key","text":"cmd+t"}. Shortcuts: \(KeyShortcut.menu)
+    An answer only talks: never say in it that you opened, clicked, typed or changed anything.
     Other: {"action":"answer","text":"Short reply"}
     """
 }

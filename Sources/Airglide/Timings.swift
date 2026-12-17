@@ -44,9 +44,11 @@ enum Timings {
 
     /// The request a task is about to run: the one just submitted or taken from the queue,
     /// or a new one for a rule that fired by itself.
+    @MainActor
     static func start(_ text: String, spoken: Bool, rule: Bool, queued: Bool,
                       route: @autoclosure () -> String) -> RequestTiming? {
-        recorder?.start(text, spoken: spoken, rule: rule, queued: queued, route: route())
+        recorder?.start(text, spoken: spoken, rule: rule, queued: queued, route: route(),
+                        automatic: UserDefaults.standard.bool(forKey: AccessSetup.automaticKey))
     }
 
     /// Starts a request's task with its timing bound, and writes the record when the task ends.
@@ -72,9 +74,36 @@ enum Timings {
         recorder?.resume(timing)
     }
 
+    /// The current request read a key from the keychain.
+    static func keyRead(since start: ContinuousClock.Instant) {
+        live?.keyRead(ContinuousClock.now - start)
+    }
+
+    /// The current request is building a model request around an instruction of this many characters.
+    static func instruction(_ characters: @autoclosure () -> Int) {
+        live?.instruction(characters())
+    }
+
+    /// The current request captured the screen.
+    static func captured(_ shot: (jpeg: Data, pixels: [UInt8]),
+                         since start: ContinuousClock.Instant) -> (jpeg: Data, pixels: [UInt8]) {
+        live?.captured(shot.jpeg, duration: ContinuousClock.now - start)
+        return shot
+    }
+
+    /// The current request read the front window's controls over Accessibility.
+    static func scanned(_ controls: Int, since start: ContinuousClock.Instant) {
+        live?.scanned(controls, duration: ContinuousClock.now - start)
+    }
+
     /// A model call of the current request, leaving now.
     static func modelCall(_ request: URLRequest, provider: Provider, model: String) -> ModelCallTiming? {
-        live?.call(request.httpBody ?? Data(), provider: provider, model: model)
+        live?.call(request.httpBody ?? Data(), provider: provider, model: model, host: request.url?.host)
+    }
+
+    /// The current request's pointer flies to a place on the screen.
+    static func pointerShown() {
+        live?.pointerShown()
     }
 
     /// The current request does something on the desktop.
@@ -111,18 +140,52 @@ enum Timings {
         current?.speech(started: true)
     }
 
-    /// The transcript endpointer decided the words are a whole request.
-    static func speechEnded(started: ContinuousClock.Instant?, lastWords: ContinuousClock.Instant?) {
+    /// The transcript endpointer decided the words are a whole request. It ends speech now.
+    static func speechEnded(_ marks: @autoclosure () -> VoiceMarks) {
         guard let recorder, !whisper else { return }
-        recorder.heard(VoiceMarks(start: started, lastWords: lastWords, end: .now))
+        var heard = marks()
+        heard.end = .now
+        recorder.heard(heard)
     }
 
-    /// Whisper's pause detector ended an utterance after this much speech and this much quiet.
-    static func whisperEnded(speechSeconds: Double, pauseSeconds: Double) {
+    /// The recognizer finished a piece of text, which may repeat the words it had already sent.
+    static func recognizerFinal(changed: @autoclosure () -> Bool, at instant: ContinuousClock.Instant) {
+        guard let recorder, !whisper else { return }
+        recorder.final(RecognizerFinal(at: instant, changed: changed()))
+    }
+
+    /// The words are judged: do they make a whole request?
+    static func judgeStarted() {
+        recorder?.judge(started: true)
+    }
+
+    static func judgeEnded() {
+        recorder?.judge(started: false)
+    }
+
+    /// The list of installed apps was read from disk again.
+    static func catalogScanned(since start: ContinuousClock.Instant) {
+        let duration = ContinuousClock.now - start
+        guard let owner = current?.recorder ?? recorder, !owner.scannedWhileJudging(duration) else { return }
+        (live ?? owner.openTiming)?.catalogScanned(duration)
+    }
+
+    /// Whisper's pause detector ended an utterance of this much audio, which keeps a lead-in before the speech
+    /// and ends with this much quiet.
+    static func whisperEnded(audioSeconds: Double, leadInSeconds: Double, pauseSeconds: Double) {
         guard let recorder else { return }
         let now = ContinuousClock.now
-        recorder.heard(VoiceMarks(start: now - .seconds(max(0, speechSeconds)), lastWords: now - .seconds(pauseSeconds),
-                                  end: now))
+        recorder.heard(VoiceMarks(start: now - .seconds(max(0, audioSeconds - leadInSeconds)),
+                                  lastWords: now - .seconds(pauseSeconds), end: now, audio: .seconds(max(0, audioSeconds))))
+    }
+
+    /// Whisper starts and ends writing down an utterance.
+    static func decodeStarted() {
+        recorder?.decode(started: true)
+    }
+
+    static func decodeEnded() {
+        recorder?.decode(started: false)
     }
 
     /// The path a request takes, from the facts runRequest uses, in the order it uses them.
@@ -139,6 +202,31 @@ enum Timings {
         if local { return movie ? "movie_edit" : direct ? "mac_command" : "tools_planner" }
         if direct && native { return "mac_command" }
         return "model"
+    }
+
+    /// The pixel size in a JPEG's frame header.
+    static func jpegSize(_ data: Data) -> (width: Int, height: Int)? {
+        data.withUnsafeBytes { raw -> (width: Int, height: Int)? in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard bytes.count > 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
+            var index = 2
+            while index + 8 < bytes.count {
+                guard bytes[index] == 0xFF else { return nil }
+                let marker = bytes[index + 1]
+                if marker == 0xFF {
+                    index += 1
+                } else if (0xC0...0xCF).contains(marker) && ![0xC4, 0xC8, 0xCC].contains(marker) {
+                    return (Int(bytes[index + 7]) << 8 | Int(bytes[index + 8]), Int(bytes[index + 5]) << 8 | Int(bytes[index + 6]))
+                } else if marker == 0x01 || (0xD0...0xD8).contains(marker) {
+                    index += 2
+                } else {
+                    let length = Int(bytes[index + 2]) << 8 | Int(bytes[index + 3])
+                    guard length >= 2 else { return nil }
+                    index += 2 + length
+                }
+            }
+            return nil
+        }
     }
 
     /// The bytes of a request body taken by base64 JPEG images, and how many images there are.
@@ -180,11 +268,59 @@ enum DesktopEffect: Sendable {
     case desktopChange
 }
 
-/// When the person started talking, when the words last changed and when the app decided they had finished.
+/// When the person started talking, when the words last changed, the last sound, the deadline in force and
+/// when the app decided they had finished, with the recognizer's finals, the judgement and Whisper's decoding.
 struct VoiceMarks: Sendable, Equatable {
     var start: ContinuousClock.Instant?
     var lastWords: ContinuousClock.Instant?
+    var lastSound: ContinuousClock.Instant?
+    var deadline: ContinuousClock.Instant?
     var end: ContinuousClock.Instant?
+    var finals: [RecognizerFinal] = []
+    /// Whisper: the audio of the utterance, its lead-in and closing quiet included.
+    var audio: Duration?
+    var judge: Span?
+    /// How long the list of installed apps took to read while the words were judged.
+    var judgeCatalogScan: Duration?
+    var decode: Span?
+}
+
+/// A recognizer final: when it arrived and whether its words differed from the hypothesis before it.
+struct RecognizerFinal: Sendable, Equatable {
+    var at: ContinuousClock.Instant
+    var changed: Bool
+}
+
+/// A stretch of time that may still be going on.
+struct Span: Sendable, Equatable {
+    var start: ContinuousClock.Instant
+    var end: ContinuousClock.Instant?
+}
+
+/// A screen capture: how long it took, its pixel size and its JPEG bytes.
+struct CaptureMarks: Sendable, Equatable {
+    var duration: Duration
+    var width: Int?
+    var height: Int?
+    var jpegBytes: Int
+}
+
+/// An Accessibility read of the front window: how long it took and how many controls it found.
+/// The read stops at its 700 ms cap.
+struct ScanMarks: Sendable, Equatable {
+    var duration: Duration
+    var controls: Int
+}
+
+/// What URLSession measured for one model call, in milliseconds.
+struct NetworkMarks: Sendable, Equatable {
+    var firstByte: Int?
+    var total: Int?
+    var dns: Int?
+    var connect: Int?
+    var tls: Int?
+    var reusedConnection: Bool?
+    var protocolName: String?
 }
 
 /// One model call, as it left and came back.
@@ -200,6 +336,17 @@ struct ModelCallMarks: Sendable {
     var bytesReceived: Int?
     /// The body of a successful response, read for its token counts when the record is written.
     var response: Data?
+    /// The host only, never the path or query.
+    var host: String?
+    var instructionCharacters: Int?
+    /// When the request around the instruction started to be built.
+    var built: ContinuousClock.Instant?
+    /// Keychain reads since the call before.
+    var keyRead: Duration?
+    /// The capture sent with this call.
+    var capture: CaptureMarks?
+    var scan: ScanMarks?
+    var network: NetworkMarks?
 }
 
 /// The moments one request passed through, on the monotonic clock, and what it did.
@@ -223,20 +370,39 @@ struct TimingMarks: Sendable {
     var replyCharacters: Int?
     var speechStart: ContinuousClock.Instant?
     var lastWords: ContinuousClock.Instant?
+    var lastSound: ContinuousClock.Instant?
+    var deadline: ContinuousClock.Instant?
     var endOfSpeech: ContinuousClock.Instant?
+    var finals: [RecognizerFinal] = []
+    var audio: Duration?
+    var judgeStart: ContinuousClock.Instant?
+    var judgeEnd: ContinuousClock.Instant?
+    var judgeCatalogScan: Duration?
+    var decodeStart: ContinuousClock.Instant?
+    var decodeEnd: ContinuousClock.Instant?
     /// The request was complete and submitted: typed and sent, or the transcript of what was said.
     var transcript: ContinuousClock.Instant
     var started: ContinuousClock.Instant?
     var firstInput: ContinuousClock.Instant?
     var firstChange: ContinuousClock.Instant?
     var replyShown: ContinuousClock.Instant?
+    var pointerShown: ContinuousClock.Instant?
     var speechRequested: ContinuousClock.Instant?
     var speechStarted: ContinuousClock.Instant?
     var finished: ContinuousClock.Instant?
-    var reviewWait: Duration = .zero
+    /// Each wait for the person to approve an action.
+    var reviews: [ClosedRange<ContinuousClock.Instant>] = []
     var queued = false
     /// The Action pace setting when the task started. The slow pace waits before every input.
     var actionPace: String?
+    /// Whether desktop actions ran without asking each time when the task started.
+    var automaticActions: Bool?
+    var captures = 0
+    var scans = 0
+    var keyReads = 0
+    var keyRead: Duration = .zero
+    /// Reads of the installed apps list while the request was routed or ran.
+    var catalogScan: Duration = .zero
     var calls: [ModelCallMarks] = []
 }
 
@@ -247,12 +413,16 @@ struct TimingLaunch: Sendable {
     var macOS: String
     var hardware: String?
     var chip: String?
+    /// "apple", "whisper", or "whisper_file" with `--voice-file`.
+    var speechEngine = "apple"
 
     static func current() -> TimingLaunch {
-        TimingLaunch(id: String(UUID().uuidString.prefix(8)).lowercased(),
-                     appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-                     macOS: ProcessInfo.processInfo.operatingSystemVersionString,
-                     hardware: system("hw.model"), chip: system("machdep.cpu.brand_string"))
+        let engine = CommandLine.value("--whisper") == nil ? "apple"
+            : CommandLine.value("--voice-file") == nil ? "whisper" : "whisper_file"
+        return TimingLaunch(id: String(UUID().uuidString.prefix(8)).lowercased(),
+                            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                            macOS: ProcessInfo.processInfo.operatingSystemVersionString,
+                            hardware: system("hw.model"), chip: system("machdep.cpu.brand_string"), speechEngine: engine)
     }
 
     private static func system(_ name: String) -> String? {
@@ -283,6 +453,10 @@ final class TimingRecorder: @unchecked Sendable {
     private var count = 0
     private var open: RequestTiming?
     private var voice: VoiceMarks?
+    private var finals: [RecognizerFinal] = []
+    private var judging: Span?
+    private var judgingCatalog: Duration?
+    private var decoding: Span?
 
     init(launch: TimingLaunch = .current(), speechWait: TimeInterval = 10, output: Output? = nil) {
         self.launch = launch
@@ -310,7 +484,14 @@ final class TimingRecorder: @unchecked Sendable {
         if spoken {
             heard = locked { () -> VoiceMarks? in
                 defer { voice = nil }
-                return voice
+                guard var marks = voice else { return nil }
+                // The judgement and decoding of these words, not of words heard before them.
+                if let judge = judging, let from = marks.start ?? marks.end, judge.start >= from {
+                    marks.judge = judge
+                    marks.judgeCatalogScan = judgingCatalog
+                }
+                if let decode = decoding, let end = marks.end, decode.start >= end { marks.decode = decode }
+                return marks
             }
         }
         let timing = RequestTiming(recorder: self, number: nextNumber(), text: text, source: spoken ? .spoken : .typed,
@@ -319,7 +500,7 @@ final class TimingRecorder: @unchecked Sendable {
         reopen(timing)
     }
 
-    func start(_ text: String, spoken: Bool, rule: Bool, queued: Bool, route: String,
+    func start(_ text: String, spoken: Bool, rule: Bool, queued: Bool, route: String, automatic: Bool? = nil,
                at now: ContinuousClock.Instant = .now) -> RequestTiming {
         let taken = locked { () -> RequestTiming? in
             defer { open = nil }
@@ -327,7 +508,7 @@ final class TimingRecorder: @unchecked Sendable {
         }
         let timing = taken ?? RequestTiming(recorder: self, number: nextNumber(), text: text,
                                             source: rule ? .rule : queued ? .queue : spoken ? .spoken : .typed, at: now)
-        timing.run(route: route, pace: ActionPace.current.rawValue, at: now)
+        timing.run(route: route, pace: ActionPace.current.rawValue, automatic: automatic, at: now)
         return timing
     }
 
@@ -360,9 +541,53 @@ final class TimingRecorder: @unchecked Sendable {
         timing.settle(message: timing.status?())
     }
 
-    /// Speech marks for the next spoken request.
+    /// Speech marks for the next spoken request, with the recognizer finals of the same words.
     func heard(_ marks: VoiceMarks) {
-        locked { voice = marks }
+        locked {
+            var heard = marks
+            if let from = heard.start ?? heard.end {
+                heard.finals = finals.filter { $0.at >= from }
+            }
+            finals = []
+            voice = heard
+        }
+    }
+
+    func final(_ item: RecognizerFinal) {
+        locked {
+            finals.append(item)
+            if finals.count > 32 { finals.removeFirst() }
+        }
+    }
+
+    func judge(started: Bool, at now: ContinuousClock.Instant = .now) {
+        locked {
+            if started {
+                judging = Span(start: now)
+                judgingCatalog = nil
+            } else {
+                judging?.end = now
+            }
+        }
+    }
+
+    /// Counts a read of the installed apps list against the judgement under way, if there is one.
+    func scannedWhileJudging(_ duration: Duration) -> Bool {
+        locked {
+            guard judging != nil, judging?.end == nil else { return false }
+            judgingCatalog = (judgingCatalog ?? .zero) + duration
+            return true
+        }
+    }
+
+    func decode(started: Bool, at now: ContinuousClock.Instant = .now) {
+        locked {
+            if started {
+                decoding = Span(start: now)
+            } else {
+                decoding?.end = now
+            }
+        }
     }
 
     func write(_ marks: TimingMarks) {
@@ -409,6 +634,12 @@ final class RequestTiming: @unchecked Sendable {
     private var phase = Phase.open
     private var written = false
     private var reviewSince: ContinuousClock.Instant?
+    /// What the next model call takes with it: the instruction built for it, keychain reads,
+    /// the latest capture and Accessibility read.
+    private var instruction: (characters: Int, at: ContinuousClock.Instant)?
+    private var keyReadSinceCall: Duration?
+    private var capture: CaptureMarks?
+    private var scan: ScanMarks?
     /// The status a request left when it started no task. Set and read on the main actor.
     var status: (@MainActor () -> String)?
 
@@ -416,9 +647,20 @@ final class RequestTiming: @unchecked Sendable {
          at now: ContinuousClock.Instant = .now, wallClock: Date = Date()) {
         self.recorder = recorder
         marks = TimingMarks(request: number, wallClock: wallClock, text: text, source: source, transcript: now)
-        marks.speechStart = voice?.start
-        marks.lastWords = voice?.lastWords
-        marks.endOfSpeech = voice?.end
+        guard let voice else { return }
+        marks.speechStart = voice.start
+        marks.lastWords = voice.lastWords
+        // The endpointer keeps the last sound across requests; one from before these words says nothing.
+        if let sound = voice.lastSound, voice.start.map({ sound >= $0 }) ?? true { marks.lastSound = sound }
+        marks.deadline = voice.deadline
+        marks.endOfSpeech = voice.end
+        marks.finals = voice.finals
+        marks.audio = voice.audio
+        marks.judgeStart = voice.judge?.start
+        marks.judgeEnd = voice.judge?.end
+        marks.judgeCatalogScan = voice.judgeCatalogScan
+        marks.decodeStart = voice.decode?.start
+        marks.decodeEnd = voice.decode?.end
     }
 
     /// A request let go before it ended, such as one dropped from a queue, is written as dropped.
@@ -427,6 +669,7 @@ final class RequestTiming: @unchecked Sendable {
         var last = marks
         if last.outcome == nil { last.outcome = .dropped }
         if last.finished == nil { last.finished = .now }
+        if let since = reviewSince, let end = last.finished, since <= end { last.reviews.append(since...end) }
         recorder.write(last)
     }
 
@@ -443,12 +686,50 @@ final class RequestTiming: @unchecked Sendable {
 
     var isEnded: Bool { locked { phase == .ended } }
 
-    func run(route: String, pace: String? = nil, at now: ContinuousClock.Instant = .now) {
+    func run(route: String, pace: String? = nil, automatic: Bool? = nil, at now: ContinuousClock.Instant = .now) {
         locked {
             phase = .running
             marks.route = route
             marks.actionPace = pace
+            marks.automaticActions = automatic
             marks.started = now
+        }
+    }
+
+    func keyRead(_ duration: Duration) {
+        locked {
+            marks.keyReads += 1
+            marks.keyRead += duration
+            keyReadSinceCall = (keyReadSinceCall ?? .zero) + duration
+        }
+    }
+
+    func instruction(_ characters: Int, at now: ContinuousClock.Instant = .now) {
+        locked { instruction = (characters, now) }
+    }
+
+    func captured(_ jpeg: Data, duration: Duration) {
+        let size = Timings.jpegSize(jpeg)
+        locked {
+            marks.captures += 1
+            capture = CaptureMarks(duration: duration, width: size?.width, height: size?.height, jpegBytes: jpeg.count)
+        }
+    }
+
+    func scanned(_ controls: Int, duration: Duration) {
+        locked {
+            marks.scans += 1
+            scan = ScanMarks(duration: duration, controls: controls)
+        }
+    }
+
+    func catalogScanned(_ duration: Duration) {
+        locked { marks.catalogScan += duration }
+    }
+
+    func pointerShown(at now: ContinuousClock.Instant = .now) {
+        locked {
+            if marks.pointerShown == nil { marks.pointerShown = now }
         }
     }
 
@@ -501,7 +782,7 @@ final class RequestTiming: @unchecked Sendable {
             if waiting {
                 reviewSince = now
             } else if let since = reviewSince {
-                marks.reviewWait += now - since
+                marks.reviews.append(since...max(since, now))
                 reviewSince = nil
             }
         }
@@ -519,15 +800,33 @@ final class RequestTiming: @unchecked Sendable {
         if ready { emit() }
     }
 
-    func call(_ body: Data, provider: Provider, model: String) -> ModelCallTiming {
+    func call(_ body: Data, provider: Provider, model: String, host: String? = nil) -> ModelCallTiming {
         let image = Timings.screenshots(in: body)
         let index = locked { () -> Int in
-            marks.calls.append(ModelCallMarks(provider: String(describing: provider), model: model, sent: .now,
-                                              bytesSent: body.count, screenshotBytes: image.bytes,
-                                              screenshots: image.count))
+            var call = ModelCallMarks(provider: String(describing: provider), model: model, sent: .now,
+                                      bytesSent: body.count, screenshotBytes: image.bytes, screenshots: image.count)
+            call.host = host
+            call.instructionCharacters = instruction?.characters
+            call.built = instruction?.at
+            call.keyRead = keyReadSinceCall
+            call.scan = scan
+            if image.count > 0 {
+                call.capture = capture
+                capture = nil
+            }
+            instruction = nil
+            keyReadSinceCall = nil
+            scan = nil
+            marks.calls.append(call)
             return marks.calls.count - 1
         }
-        return ModelCallTiming(timing: self, index: index)
+        return ModelCallTiming(timing: self, index: index, metrics: ModelCallMetrics(timing: self, index: index))
+    }
+
+    func measured(_ index: Int, _ network: NetworkMarks) {
+        locked {
+            if marks.calls.indices.contains(index) { marks.calls[index].network = network }
+        }
     }
 
     func received(_ index: Int, data: Data, response: URLResponse, at now: ContinuousClock.Instant = .now) {
@@ -550,6 +849,7 @@ final class RequestTiming: @unchecked Sendable {
                 marks.outcome = .cancelled
                 marks.finished = now
             }
+            closeReview(at: now)
             return marks.speechRequested != nil && marks.speechStarted == nil
         }
         if waitForSpeech {
@@ -570,9 +870,17 @@ final class RequestTiming: @unchecked Sendable {
                 marks.finished = now
             }
             if let message, !message.isEmpty, marks.message == nil { marks.message = message }
+            closeReview(at: now)
             return true
         }
         if settled { emit() }
+    }
+
+    /// A review still waiting when the request ends counts up to the end. Called inside the lock.
+    private func closeReview(at now: ContinuousClock.Instant) {
+        guard let since = reviewSince else { return }
+        marks.reviews.append(since...max(since, now))
+        reviewSince = nil
     }
 
     func emit() {
@@ -589,9 +897,41 @@ final class RequestTiming: @unchecked Sendable {
 struct ModelCallTiming: Sendable {
     let timing: RequestTiming
     let index: Int
+    /// Given to URLSession for this call only, to read its connection and first-byte times.
+    let metrics: ModelCallMetrics
 
     func received(_ data: Data, response: URLResponse) {
         timing.received(index, data: data, response: response)
+    }
+}
+
+/// Reads what URLSession measured for one model call. It handles nothing else, so redirects and the rest
+/// still go to the session's own delegate.
+final class ModelCallMetrics: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let timing: RequestTiming
+    private let index: Int
+
+    init(timing: RequestTiming, index: Int) {
+        self.timing = timing
+        self.index = index
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let first = metrics.transactionMetrics.first, let last = metrics.transactionMetrics.last else { return }
+        timing.measured(index, Self.network(first: first, last: last))
+    }
+
+    static func network(first: URLSessionTaskTransactionMetrics, last: URLSessionTaskTransactionMetrics) -> NetworkMarks {
+        func ms(_ start: Date?, _ end: Date?) -> Int? {
+            guard let start, let end else { return nil }
+            return Int((end.timeIntervalSince(start) * 1000).rounded())
+        }
+        return NetworkMarks(firstByte: ms(first.fetchStartDate, last.responseStartDate),
+                            total: ms(first.fetchStartDate, last.responseEndDate),
+                            dns: ms(last.domainLookupStartDate, last.domainLookupEndDate),
+                            connect: ms(last.connectStartDate, last.connectEndDate),
+                            tls: ms(last.secureConnectionStartDate, last.secureConnectionEndDate),
+                            reusedConnection: last.isReusedConnection, protocolName: last.networkProtocolName)
     }
 }
 
@@ -687,6 +1027,7 @@ private struct CountTree: Decodable {
 /// A JSON value written with its keys in the order given, so every line lists them the same way.
 enum TimingValue {
     case null
+    case bool(Bool)
     case int(Int)
     case string(String)
     case array([TimingValue])
@@ -694,6 +1035,7 @@ enum TimingValue {
 
     static func text(_ value: String?) -> TimingValue { value.map { .string($0) } ?? .null }
     static func number(_ value: Int?) -> TimingValue { value.map { .int($0) } ?? .null }
+    static func flag(_ value: Bool?) -> TimingValue { value.map { .bool($0) } ?? .null }
 
     var encoded: String {
         var out = ""
@@ -704,6 +1046,7 @@ enum TimingValue {
     private func write(to out: inout String) {
         switch self {
         case .null: out += "null"
+        case .bool(let value): out += value ? "true" : "false"
         case .int(let value): out += String(value)
         case .string(let value): Self.quote(value, to: &out)
         case .array(let items):
@@ -753,10 +1096,19 @@ struct TimingRecord {
     struct Marks: Equatable {
         var speechStart: Int?
         var lastWords: Int?
+        var lastSound: Int?
+        var deadline: Int?
+        var judgeStart: Int?
+        var judgeEnd: Int?
         var endOfSpeech: Int?
+        var decodeStart: Int?
+        var decodeEnd: Int?
         var transcript: Int
         var started: Int?
         var plan: Int?
+        var pointerShown: Int?
+        var reviewShown: Int?
+        var reviewResolved: Int?
         var firstAction: Int?
         var replyShown: Int?
         var speechStarted: Int?
@@ -765,18 +1117,31 @@ struct TimingRecord {
 
     struct Durations: Equatable {
         var lastWordsToEndOfSpeech: Int?
+        var lastWordsToDeadline: Int?
+        var deadlineToTranscript: Int?
+        var judge: Int?
+        var decode: Int?
         var endOfSpeechToTranscript: Int?
+        var lastSoundToTranscript: Int?
+        var transcriptToStarted: Int?
         var transcriptToPlan: Int?
         var planToFirstAction: Int?
+        var planToFirstActionWithoutReview: Int?
         var endOfSpeechToFirstAction: Int?
+        var endOfSpeechToFirstActionWithoutReview: Int?
+        var lastSoundToFirstAction: Int?
+        var lastSoundToFirstActionWithoutReview: Int?
         var transcriptToFirstAction: Int?
         var replyToSpeech: Int?
         var total: Int?
+        var totalWithoutReview: Int?
         /// Screen capture, control scan and building the request, before the first model call left.
         var startedToFirstCall: Int?
         var modelWait: Int?
         var reviewWait: Int
         var queueWait: Int?
+        var keyRead: Int
+        var catalogScan: Int
     }
 
     struct Call: Equatable {
@@ -788,6 +1153,17 @@ struct TimingRecord {
         var screenshotBytes: Int
         var bytesReceived: Int?
         var usage: TokenUsage?
+        var instructionCharacters: Int?
+        /// From building the request around the instruction to sending it.
+        var build: Int?
+        var keyRead: Int?
+        var capture: Int?
+        var captureWidth: Int?
+        var captureHeight: Int?
+        var captureJPEGBytes: Int?
+        var scan: Int?
+        var scanControls: Int?
+        var network: NetworkMarks?
     }
 
     var request: Int
@@ -803,11 +1179,21 @@ struct TimingRecord {
     var firstActionKind: String?
     var marks: Marks
     var durations: Durations
+    /// Each recognizer final of the words, in milliseconds after the first mark, and whether its words changed.
+    var finals: [(at: Int, changed: Bool)]
+    var audio: Int?
+    var catalogScannedWhileJudging: Bool
+    var reviews: Int
     var provider: String?
     var model: String?
+    var host: String?
     var calls: [Call]
     var screenshots: Int
+    var captures: Int
+    var scans: Int
+    var keyReads: Int
     var actionPace: String?
+    var automaticActions: Bool?
     var tokens: TokenUsage
     /// "reported" when every answered call reported tokens, "partly reported", "not reported",
     /// or "none" when no model call was answered.
@@ -815,11 +1201,22 @@ struct TimingRecord {
 
     init(_ m: TimingMarks, launch: TimingLaunch) {
         typealias Instant = ContinuousClock.Instant
-        let origin = [m.speechStart, m.lastWords, m.endOfSpeech].compactMap { $0 }.reduce(m.transcript) { min($0, $1) }
+        let origin = [m.speechStart, m.lastWords, m.lastSound, m.endOfSpeech].compactMap { $0 }
+            .reduce(m.transcript) { min($0, $1) }
         func at(_ instant: Instant?) -> Int? { instant.map { Self.milliseconds(from: origin, to: $0) } }
         func span(_ from: Instant?, _ to: Instant?) -> Int? {
             guard let from, let to else { return nil }
             return Self.milliseconds(from: from, to: to)
+        }
+        // A person's approval is not the app's time, so these leave out any review wait between the two marks.
+        func unreviewed(_ from: Instant?, _ to: Instant?) -> Int? {
+            guard let from, let to else { return nil }
+            let waited = m.reviews.reduce(Duration.zero) { sum, review in
+                let start = max(review.lowerBound, from)
+                let end = min(review.upperBound, to)
+                return start < end ? sum + (end - start) : sum
+            }
+            return Self.milliseconds(to - from - waited)
         }
         let effects: [(Instant?, String)] = [(m.firstInput, "input"), (m.firstChange, "desktop_change"),
                                              (m.replyShown, "reply")]
@@ -848,30 +1245,60 @@ struct TimingRecord {
         message = m.message.map(Self.redacted)
         replyCharacters = m.replyCharacters
         firstActionKind = first?.1
-        marks = Marks(speechStart: at(m.speechStart), lastWords: at(m.lastWords), endOfSpeech: at(m.endOfSpeech),
+        marks = Marks(speechStart: at(m.speechStart), lastWords: at(m.lastWords), lastSound: at(m.lastSound),
+                      deadline: at(m.deadline), judgeStart: at(m.judgeStart), judgeEnd: at(m.judgeEnd),
+                      endOfSpeech: at(m.endOfSpeech), decodeStart: at(m.decodeStart), decodeEnd: at(m.decodeEnd),
                       transcript: Self.milliseconds(from: origin, to: m.transcript), started: at(m.started),
-                      plan: at(plan), firstAction: at(first?.0), replyShown: at(m.replyShown),
-                      speechStarted: at(m.speechStarted), finished: at(m.finished))
+                      plan: at(plan), pointerShown: at(m.pointerShown), reviewShown: at(m.reviews.first?.lowerBound),
+                      reviewResolved: at(m.reviews.last?.upperBound), firstAction: at(first?.0),
+                      replyShown: at(m.replyShown), speechStarted: at(m.speechStarted), finished: at(m.finished))
         durations = Durations(
             lastWordsToEndOfSpeech: span(m.lastWords, m.endOfSpeech),
+            lastWordsToDeadline: span(m.lastWords, m.deadline),
+            deadlineToTranscript: span(m.deadline, m.transcript),
+            judge: span(m.judgeStart, m.judgeEnd),
+            decode: span(m.decodeStart, m.decodeEnd),
             endOfSpeechToTranscript: span(m.endOfSpeech, m.transcript),
+            lastSoundToTranscript: span(m.lastSound, m.transcript),
+            transcriptToStarted: span(m.transcript, m.started),
             transcriptToPlan: span(m.transcript, plan),
             planToFirstAction: span(plan, first?.0),
+            planToFirstActionWithoutReview: unreviewed(plan, first?.0),
             endOfSpeechToFirstAction: span(m.endOfSpeech, first?.0),
+            endOfSpeechToFirstActionWithoutReview: unreviewed(m.endOfSpeech, first?.0),
+            lastSoundToFirstAction: span(m.lastSound, first?.0),
+            lastSoundToFirstActionWithoutReview: unreviewed(m.lastSound, first?.0),
             transcriptToFirstAction: span(m.transcript, first?.0),
             replyToSpeech: span(m.replyShown, m.speechStarted),
             total: span(m.endOfSpeech ?? m.transcript, m.finished),
+            totalWithoutReview: unreviewed(m.endOfSpeech ?? m.transcript, m.finished),
             startedToFirstCall: span(m.started, m.calls.first?.sent),
             modelWait: m.calls.isEmpty ? nil : m.calls.compactMap { span($0.sent, $0.received) }.reduce(0, +),
-            reviewWait: Self.milliseconds(m.reviewWait),
-            queueWait: m.queued ? span(m.transcript, m.started) : nil)
+            reviewWait: Self.milliseconds(m.reviews.reduce(Duration.zero) { $0 + ($1.upperBound - $1.lowerBound) }),
+            queueWait: m.queued ? span(m.transcript, m.started) : nil,
+            keyRead: Self.milliseconds(m.keyRead),
+            catalogScan: Self.milliseconds(m.catalogScan + (m.judgeCatalogScan ?? .zero)))
+        finals = m.finals.map { (at: Self.milliseconds(from: origin, to: $0.at), changed: $0.changed) }
+        audio = m.audio.map { Self.milliseconds($0) }
+        catalogScannedWhileJudging = m.judgeCatalogScan != nil
+        reviews = m.reviews.count
         provider = m.calls.first?.provider
         model = m.calls.first?.model
+        host = m.calls.first?.host
+        captures = m.captures
+        scans = m.scans
+        keyReads = m.keyReads
         actionPace = m.actionPace
+        automaticActions = m.automaticActions
         calls = zip(m.calls, usages).map { call, usage in
             Call(sent: Self.milliseconds(from: origin, to: call.sent), received: at(call.received),
                  duration: span(call.sent, call.received), status: call.status, bytesSent: call.bytesSent,
-                 screenshotBytes: call.screenshotBytes, bytesReceived: call.bytesReceived, usage: usage)
+                 screenshotBytes: call.screenshotBytes, bytesReceived: call.bytesReceived, usage: usage,
+                 instructionCharacters: call.instructionCharacters, build: span(call.built, call.sent),
+                 keyRead: call.keyRead.map { Self.milliseconds($0) }, capture: call.capture.map { Self.milliseconds($0.duration) },
+                 captureWidth: call.capture?.width, captureHeight: call.capture?.height,
+                 captureJPEGBytes: call.capture?.jpegBytes, scan: call.scan.map { Self.milliseconds($0.duration) },
+                 scanControls: call.scan?.controls, network: call.network)
         }
         tokens = TokenUsage.sum(reported)
         usage = answered == 0 ? "none" : reported.count == answered ? "reported"
@@ -893,10 +1320,19 @@ struct TimingRecord {
             ("marks_ms", .object([
                 ("speech_start", .number(marks.speechStart)),
                 ("last_words", .number(marks.lastWords)),
+                ("last_sound", .number(marks.lastSound)),
+                ("deadline", .number(marks.deadline)),
+                ("judge_start", .number(marks.judgeStart)),
+                ("judge_end", .number(marks.judgeEnd)),
                 ("end_of_speech", .number(marks.endOfSpeech)),
+                ("decode_start", .number(marks.decodeStart)),
+                ("decode_end", .number(marks.decodeEnd)),
                 ("transcript", .int(marks.transcript)),
                 ("started", .number(marks.started)),
                 ("plan", .number(marks.plan)),
+                ("pointer_shown", .number(marks.pointerShown)),
+                ("review_shown", .number(marks.reviewShown)),
+                ("review_resolved", .number(marks.reviewResolved)),
                 ("first_action", .number(marks.firstAction)),
                 ("reply_shown", .number(marks.replyShown)),
                 ("speech_started", .number(marks.speechStarted)),
@@ -904,22 +1340,44 @@ struct TimingRecord {
             ])),
             ("durations_ms", .object([
                 ("last_words_to_end_of_speech", .number(durations.lastWordsToEndOfSpeech)),
+                ("last_words_to_deadline", .number(durations.lastWordsToDeadline)),
+                ("deadline_to_transcript", .number(durations.deadlineToTranscript)),
+                ("judge", .number(durations.judge)),
+                ("decode", .number(durations.decode)),
                 ("end_of_speech_to_transcript", .number(durations.endOfSpeechToTranscript)),
+                ("last_sound_to_transcript", .number(durations.lastSoundToTranscript)),
+                ("transcript_to_started", .number(durations.transcriptToStarted)),
                 ("transcript_to_plan", .number(durations.transcriptToPlan)),
                 ("plan_to_first_action", .number(durations.planToFirstAction)),
+                ("plan_to_first_action_without_review", .number(durations.planToFirstActionWithoutReview)),
                 ("end_of_speech_to_first_action", .number(durations.endOfSpeechToFirstAction)),
+                ("end_of_speech_to_first_action_without_review",
+                 .number(durations.endOfSpeechToFirstActionWithoutReview)),
+                ("last_sound_to_first_action", .number(durations.lastSoundToFirstAction)),
+                ("last_sound_to_first_action_without_review", .number(durations.lastSoundToFirstActionWithoutReview)),
                 ("transcript_to_first_action", .number(durations.transcriptToFirstAction)),
                 ("reply_to_speech", .number(durations.replyToSpeech)),
                 ("total", .number(durations.total)),
+                ("total_without_review", .number(durations.totalWithoutReview)),
                 ("started_to_first_call", .number(durations.startedToFirstCall)),
                 ("model_wait", .number(durations.modelWait)),
                 ("review_wait", .int(durations.reviewWait)),
-                ("queue_wait", .number(durations.queueWait))
+                ("queue_wait", .number(durations.queueWait)),
+                ("key_read", .int(durations.keyRead)),
+                ("catalog_scan", .int(durations.catalogScan))
             ])),
+            ("finals", .array(finals.map { TimingValue.object([("at_ms", .int($0.at)), ("text_changed", .bool($0.changed))]) })),
+            ("audio_ms", .number(audio)),
+            ("catalog_scanned_while_judging", .bool(catalogScannedWhileJudging)),
+            ("reviews", .int(reviews)),
             ("provider", .text(provider)),
             ("model", .text(model)),
+            ("host", .text(host)),
             ("model_calls", .int(calls.count)),
             ("screenshots", .int(screenshots)),
+            ("captures", .int(captures)),
+            ("ax_scans", .int(scans)),
+            ("key_reads", .int(keyReads)),
             ("bytes_sent", .int(calls.reduce(0) { $0 + $1.bytesSent })),
             ("screenshot_bytes_sent", .int(calls.reduce(0) { $0 + $1.screenshotBytes })),
             ("bytes_received", .int(calls.reduce(0) { $0 + ($1.bytesReceived ?? 0) })),
@@ -934,6 +1392,8 @@ struct TimingRecord {
             ])),
             ("calls", .array(calls.map(Self.callJSON))),
             ("action_pace", .text(actionPace)),
+            ("automatic_actions", .flag(automaticActions)),
+            ("speech_engine", .string(launch.speechEngine)),
             ("app_version", .text(launch.appVersion)),
             ("macos", .string(launch.macOS)),
             ("hardware", .text(launch.hardware)),
@@ -952,6 +1412,22 @@ struct TimingRecord {
             ("bytes_sent", .int(call.bytesSent)),
             ("screenshot_bytes_sent", .int(call.screenshotBytes)),
             ("bytes_received", .number(call.bytesReceived)),
+            ("instruction_characters", .number(call.instructionCharacters)),
+            ("build_ms", .number(call.build)),
+            ("key_read_ms", .number(call.keyRead)),
+            ("capture_ms", .number(call.capture)),
+            ("capture_width", .number(call.captureWidth)),
+            ("capture_height", .number(call.captureHeight)),
+            ("capture_jpeg_bytes", .number(call.captureJPEGBytes)),
+            ("scan_ms", .number(call.scan)),
+            ("scan_controls", .number(call.scanControls)),
+            ("first_byte_ms", .number(call.network?.firstByte)),
+            ("http_ms", .number(call.network?.total)),
+            ("dns_ms", .number(call.network?.dns)),
+            ("connect_ms", .number(call.network?.connect)),
+            ("tls_ms", .number(call.network?.tls)),
+            ("reused_connection", .flag(call.network?.reusedConnection)),
+            ("protocol", .text(call.network?.protocolName)),
             ("usage", .string(usage)),
             ("input_tokens", .number(call.usage?.input)),
             ("output_tokens", .number(call.usage?.output)),

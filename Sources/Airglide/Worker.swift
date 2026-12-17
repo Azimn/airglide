@@ -450,6 +450,7 @@ final class Worker: Identifiable, ObservableObject {
     }
 
     func fly(_ step: Action, in size: CGSize, duration: Double? = nil) {
+        Timings.pointerShown()
         expiry?.cancel()
         let target = step.position(in: size)
         var move = Flight(origin: flight?.target ?? cursorHome, target: target, click: step.action == .click)

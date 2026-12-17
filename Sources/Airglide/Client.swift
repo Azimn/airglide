@@ -112,7 +112,7 @@ struct Client {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: call?.metrics)
         } catch {
             try Task.checkCancellation()
             let outcome = ProviderLimitParser.classify(error: error, provider: settings.provider)
@@ -352,6 +352,7 @@ struct Client {
     }
 
     func request(prompt: String, jpeg: Data) throws -> URLRequest {
+        Timings.instruction(prompt.count)
         var request = URLRequest(url: try settings.url(), timeoutInterval: 60)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

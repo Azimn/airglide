@@ -97,6 +97,7 @@ struct NativeControl: @unchecked Sendable {
         let calculator = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.calculator"
         let displayID = resolveDisplayID(for: display)
         let ordinalQuery = label.flatMap { TargetQuery.parseOrdinalLabel($0) }
+        let scanStarted = ContinuousClock.now
         let search = Task.detached(priority: .userInitiated) {
             discoverFull(
                 pid: pid,
@@ -111,6 +112,7 @@ struct NativeControl: @unchecked Sendable {
         } onCancel: {
             search.cancel()
         }
+        Timings.scanned(outcome.controls.count, since: scanStarted)
         guard !Task.isCancelled, await isFront(pid) else { return [] }
 
         if let ordinalQuery {

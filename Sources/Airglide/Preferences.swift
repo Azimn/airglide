@@ -18,6 +18,14 @@ enum Vault {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Whether a key is saved for the account. Only the item's attributes are asked for, never the key.
+    static func contains(account: String) -> Bool {
+        var options = query(account)
+        options[kSecReturnAttributes as String] = true
+        var item: CFTypeRef?
+        return SecItemCopyMatching(options as CFDictionary, &item) == errSecSuccess
+    }
+
     static func write(_ key: String, account: String) throws {
         let options = query(account)
         if key.isEmpty {

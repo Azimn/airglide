@@ -24,10 +24,13 @@ enum ConversationTool {
     case translation(TranslationCommand)
     case recap(RecapCommand)
     case comments(CommentReadAloudRequest)
+    case setupCheck
 
     init?(_ input: String, current: Worker, spoken: Bool) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let selection = SelectionImport(phrase: trimmed) {
+        if SetupCheck.matches(trimmed) {
+            self = .setupCheck
+        } else if let selection = SelectionImport(phrase: trimmed) {
             self = .selection(selection)
         } else if let prefix = trimmed.range(of: #"(?i)^draft (?:the )?chart (?:for|to) +"#, options: .regularExpression) {
             self = .chartDraft(String(trimmed[prefix.upperBound...]))
@@ -147,6 +150,12 @@ enum ConversationTool {
         case .comments(let request):
             let comments = selection.split(whereSeparator: \.isNewline).map { AudienceComment(author: "", text: String($0)) }
             message = try CommentReadAloud.select(from: comments, limit: request.count, reaction: "").spokenScript
+        case .setupCheck:
+            worker.progress = "Checking setup"
+            let findings = try await SetupCheck.run(settings: config) { worker.progress = $0 }
+            // The reply names the most important finding. The setup view shows them all, each with its fix.
+            if !findings.isEmpty { NotificationCenter.default.post(name: .openSetupCheck, object: nil) }
+            message = SetupCheck.summary(findings)
         }
         return Action(action: .done, message: message)
     }

@@ -148,17 +148,21 @@ sealed record DataBoundaryNotice(string Label, bool IsTransientBanner, bool HasA
 [JsonDerivedType(typeof(ApproveOnce), "approveOnce")]
 [JsonDerivedType(typeof(Dismiss), "dismiss")]
 [JsonDerivedType(typeof(UseNarrowerScope), "useNarrowerScope")]
+[JsonDerivedType(typeof(AllowForApp), "allowForApp")]
 abstract record ReviewOption
 {
     public sealed record ApproveOnce : ReviewOption;
     public sealed record Dismiss : ReviewOption;
     public sealed record UseNarrowerScope(string Label) : ReviewOption;
+    /// Allows the same kind of action in the same app until Airglide quits.
+    public sealed record AllowForApp : ReviewOption;
 
     [JsonIgnore] public string Title => this switch
     {
         ApproveOnce => "Approve once",
         Dismiss => "Dismiss",
         UseNarrowerScope narrower => narrower.Label,
+        AllowForApp => "Allow for this app until I quit",
         _ => ""
     };
 }
@@ -180,13 +184,20 @@ sealed record ReviewRequest(
     public Guid Id { get; init; } = Guid.NewGuid();
     public IReadOnlyList<ReviewOption> Options { get; init; } =
         Options ?? new ReviewOption[] { new ReviewOption.ApproveOnce(), new ReviewOption.Dismiss() };
+    /// One line on what the choice covers, or why it asks every time.
+    public string? Scope { get; init; }
+    /// What "Allow for this app until I quit" allows, when the review offers it.
+    public AppGrant? Grant { get; init; }
+    /// The app whose next steps of this request an approval also covers.
+    public string? Covers { get; init; }
 
     public bool Equals(ReviewRequest? other) =>
         other != null && Id == other.Id && Category == other.Category && Title == other.Title &&
         Summary == other.Summary && ActionLabel == other.ActionLabel && DataBoundary == other.DataBoundary &&
         Recipient == other.Recipient && ProposedChange == other.ProposedChange && AppName == other.AppName &&
         Options.SequenceEqual(other.Options) && ShortcutHint == other.ShortcutHint &&
-        RequiresExplicitAffirmation == other.RequiresExplicitAffirmation && TargetFingerprint == other.TargetFingerprint;
+        RequiresExplicitAffirmation == other.RequiresExplicitAffirmation && TargetFingerprint == other.TargetFingerprint &&
+        Scope == other.Scope && Grant == other.Grant && Covers == other.Covers;
 
     public override int GetHashCode() => HashCode.Combine(Id, Category, Title, Summary, ActionLabel);
 }
@@ -240,6 +251,30 @@ sealed record ReviewContext(
 {
     /// A prompt that says to leave things unsent makes the whole context draft-only.
     public bool DraftOnly { get; init; } = DraftOnly || ReviewPolicy.IsDraftOnlyPrompt(Prompt);
+
+    /// Who chose the step. A step nobody says otherwise about counts as a model's.
+    public Chooser Chooser { get; init; } = Chooser.Model;
+    /// The request named the app the step lands in, and that app is the one in front.
+    public bool NamedApp { get; init; }
+    /// The control name the person said, for a click on a named control.
+    public string? SpokenLabel { get; init; }
+    /// The control was found once, by a complete search for exactly the name said.
+    public bool ControlUnique { get; init; } = true;
+    /// The keyboard focus is in a password field.
+    public bool PasswordField { get; init; }
+    /// What is allowed for apps until Airglide quits.
+    public IReadOnlyCollection<AppGrant> Grants { get; init; } = Array.Empty<AppGrant>();
+    /// The person already allowed this request in this app.
+    public bool RequestApproved { get; init; }
+    /// A model plans this request one step at a time, so one approval can cover its next steps.
+    public bool ModelSteps { get; init; }
+
+    /// The same step origin, as the session records it.
+    public ReviewContext From(StepOrigin origin) => this with
+    {
+        Chooser = origin.Chooser, NamedApp = origin.NamedApp, SpokenLabel = origin.Label, ControlUnique = origin.Unique,
+        ModelSteps = origin.ModelSteps
+    };
 }
 
 sealed record TaskHistoryEntry(string Title, string Summary, bool IsPrivate, bool SessionScoped = true)
@@ -292,8 +327,9 @@ abstract record SpokenReviewInterpretation
     public sealed record Unrelated : SpokenReviewInterpretation;
 }
 
+/// ForApp: the person chose "Allow for this app until I quit".
 sealed record ApprovalTicket(Guid RequestID, ConsequenceCategory Category, ApprovalSource Source,
-    TargetFingerprint? TargetFingerprint, DateTimeOffset IssuedAt, DateTimeOffset? ExpiresAt);
+    TargetFingerprint? TargetFingerprint, DateTimeOffset IssuedAt, DateTimeOffset? ExpiresAt, bool ForApp = false);
 
 abstract record ApprovalResolution
 {
@@ -307,7 +343,7 @@ abstract record ApprovalResolution
 abstract record ReviewResolutionInput
 {
     public sealed record PointerHover : ReviewResolutionInput;
-    public sealed record ExplicitApprove(ApprovalSource Source) : ReviewResolutionInput;
+    public sealed record ExplicitApprove(ApprovalSource Source, bool ForApp = false) : ReviewResolutionInput;
     public sealed record SpokenUtterance(string Utterance) : ReviewResolutionInput;
     public sealed record SelectNarrowerOption(string Label) : ReviewResolutionInput;
     public sealed record Deny : ReviewResolutionInput;
@@ -456,16 +492,47 @@ static partial class ReviewPolicy
         string actionLabel = controlName == null ? Label(action)
             : $"Click “{controlName}”" + (context.AppName == null ? "" : $" in {context.AppName}");
 
+        var verdict = ReviewLine.Decide(Facts(action.Action, action.Text ?? "", controlName, targetLabel, category, context));
+        if (verdict.Need == ReviewNeed.Proceed) return new ReviewDecision.Allow(null);
+
         // Consequential categories always need an explicit one-use review, even when actions run automatically.
-        if (category.AlwaysRequiresReview || riskLabel != null)
-            return new ReviewDecision.RequireReview(MakeRequest(category, riskLabel ?? actionLabel, context,
-                category == ConsequenceCategory.OutboundSend ? "Alt+A to confirm once, or Esc to cancel" : null));
+        var request = category.AlwaysRequiresReview || riskLabel != null
+            ? MakeRequest(category, riskLabel ?? actionLabel, context,
+                category == ConsequenceCategory.OutboundSend ? "Alt+A to confirm once, or Esc to cancel" : null)
+            : MakeRequest(ConsequenceCategory.StandardInput, actionLabel, context, null,
+                requiresExplicitAffirmation: verdict.Need == ReviewNeed.AskEveryTime);
+        return new ReviewDecision.RequireReview(Shaped(request, verdict, context));
+    }
 
-        // Ordinary input skips review only when automatic actions are on.
-        if (context.AutomaticActionsEnabled) return new ReviewDecision.Allow(null);
+    /// The facts the review line decides on, for one step in the context it lands in.
+    static ReviewFacts Facts(string kind, string text, string? control, string? label, ConsequenceCategory risk,
+        ReviewContext context) => new(
+        context.Chooser, kind, text, context.NamedApp, context.BundleIdentifier ?? context.AppName,
+        ReviewLine.AppKindOf(context.AppName, context.BundleIdentifier, context.WindowClass, context.WindowTitle),
+        control, context.SpokenLabel ?? label, context.PasswordField, context.ControlUnique, risk, context.Grants,
+        context.RequestApproved, context.AutomaticActionsEnabled);
 
-        return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.StandardInput, actionLabel, context,
-            null, requiresExplicitAffirmation: false));
+    /// Adds what a verdict means to a review: the line on what it covers or why it always asks, and the
+    /// choice to allow the app until Airglide quits when the verdict allows that.
+    static ReviewRequest Shaped(ReviewRequest request, ReviewVerdict verdict, ReviewContext context)
+    {
+        string? app = context.BundleIdentifier ?? context.AppName;
+        string name = context.AppName ?? app ?? "";
+        bool grant = verdict.Grantable && app != null;
+        bool covers = verdict.Need == ReviewNeed.Ask && context.ModelSteps && app != null;
+        string scope = verdict.Need == ReviewNeed.AskEveryTime ? $"Asks every time: {verdict.Reason}."
+            : covers ? $"Allowing covers this request’s next clicks, typing, keys and scrolls in {name}, ten steps at most. " +
+                "Sending, deleting, passwords and terminals still ask."
+            : $"Asks because {verdict.Reason}.";
+        return request with
+        {
+            Options = grant
+                ? new ReviewOption[] { new ReviewOption.ApproveOnce(), new ReviewOption.AllowForApp(), new ReviewOption.Dismiss() }
+                : request.Options,
+            Scope = scope,
+            Grant = grant ? new AppGrant(app!, name, verdict.Effect) : null,
+            Covers = covers ? app : null
+        };
     }
 
     static bool EnterSends(ReviewContext context, string key)
@@ -539,7 +606,8 @@ static partial class ReviewPolicy
         ReviewContext context)
     {
         string controlLabel = resolvedControlName ?? namedClickLabel;
-        var merged = context;
+        var merged = context with
+            { Chooser = context.Chooser == Chooser.Model ? Chooser.Person : context.Chooser, SpokenLabel = namedClickLabel };
         if (merged.AppName == null && !string.IsNullOrEmpty(namedClickApp)) merged = merged with { AppName = namedClickApp };
         return Evaluate(new Step("click", Message: controlLabel), controlLabel, merged);
     }
@@ -547,47 +615,26 @@ static partial class ReviewPolicy
     /// Reviews one of the local tools: bar, donut, document, reveal, calculate or answer.
     public static ReviewDecision EvaluateCommand(Step command, ReviewContext context)
     {
-        bool local = context.AutomaticActionsEnabled || context.Provider == Profile.Tools ||
-            context.Provider is "" or Demo;
-        switch (command.Action)
-        {
-            case "bar":
-            case "donut":
-            case "document":
-            case "summary":
-            case "reveal":
-            {
-                // Writing a file or opening a folder shows a passing safety check when it runs
-                // automatically or locally, and asks first otherwise.
-                string changeDescription = command.Action switch
-                {
-                    "bar" => $"Create bar chart “{command.Title ?? "Bar chart"}” in Downloads\\Airglide",
-                    "donut" => $"Create donut chart “{command.Title ?? "Donut chart"}” in Downloads\\Airglide",
-                    "document" or "summary" => $"Write local note “{command.Title ?? "Notes"}” in Notepad",
-                    _ => "Open Airglide output folder in File Explorer"
-                };
-                if (local)
-                    return new ReviewDecision.Allow(DataBoundaryNotice.TransientShield("Safety check", context.Provider));
-                var merged = context.ProposedChange == null ? context with { ProposedChange = changeDescription } : context;
-                return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.SystemOrExportEffect,
-                    Progress(command.Action == "summary" ? "document" : command.Action), merged, null, requiresExplicitAffirmation: false));
-            }
-            case "calculate":
-            {
-                // Arithmetic is worked out locally, so it runs even without access to other apps.
-                if (!context.HasAccessibility || local) return new ReviewDecision.Allow(null);
-                var merged = context.ProposedChange == null && command.Text is { Length: > 0 } expression
-                    ? context with { ProposedChange = $"Enter calculation “{expression}” in Calculator" } : context;
-                return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.StandardInput,
-                    Progress(command.Action), merged, null, requiresExplicitAffirmation: false));
-            }
-            case "answer":
-                return new ReviewDecision.Allow(null);
-            default:
-                // An action this policy does not know is never run unseen.
-                return new ReviewDecision.RequireReview(MakeRequest(ConsequenceCategory.SystemOrExportEffect,
-                    Progress(command.Action), context, null, requiresExplicitAffirmation: false));
-        }
+        var verdict = ReviewLine.Decide(Facts(command.Action, command.Text, null, null, ConsequenceCategory.StandardInput, context));
+        // Writing a file into Airglide's folders or opening one of its windows shows a passing safety check.
+        if (verdict.Need == ReviewNeed.Proceed)
+            return new ReviewDecision.Allow(command.Action is "calculate" or "answer" ? null
+                : DataBoundaryNotice.TransientShield("Safety check", context.Provider));
+        // An action this policy does not know is never run unseen.
+        return new ReviewDecision.RequireReview(Shaped(MakeRequest(ConsequenceCategory.SystemOrExportEffect,
+            Progress(command.Action), context, null, requiresExplicitAffirmation: verdict.Need == ReviewNeed.AskEveryTime),
+            verdict, context));
+    }
+
+    /// Reviews a step of Airglide's own tools by what it does: kind is a row of the review line, such as
+    /// draft, canvas, export, selection, history or type. Label says what would happen.
+    public static ReviewDecision EvaluateKind(string kind, string label, string text, ReviewContext context)
+    {
+        var verdict = ReviewLine.Decide(Facts(kind, text, null, null, ConsequenceCategory.StandardInput, context));
+        if (verdict.Need == ReviewNeed.Proceed) return new ReviewDecision.Allow(null);
+        return new ReviewDecision.RequireReview(Shaped(new ReviewRequest(ConsequenceCategory.SystemOrExportEffect,
+            "Review action", label, label, DataBoundaryNotice.ActionableReview(provider: context.Provider),
+            TargetFingerprint: context.TargetFingerprint), verdict, context));
     }
 
     public static HistoryReviewDecision EvaluateHistoryExposure(IReadOnlyList<TaskHistoryEntry> entries, ReviewContext context)
@@ -826,8 +873,10 @@ sealed class ReviewGate
                 return false;
 
             case ReviewResolutionInput.ExplicitApprove approve:
+                // Allowing the app until Airglide quits is only a choice where the review offers it.
+                if (approve.ForApp && !request.Options.Contains(new ReviewOption.AllowForApp())) return false;
                 var ticket = new ApprovalTicket(request.Id, request.Category, approve.Source, request.TargetFingerprint,
-                    time, time.AddSeconds(ticketLifetime));
+                    time, time.AddSeconds(ticketLifetime), approve.ForApp);
                 lock (gate) issuedTicketIDs.Add(ticket.RequestID);
                 Finish(new ApprovalResolution.Approved(ticket));
                 return true;

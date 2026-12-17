@@ -223,11 +223,15 @@ public class ReviewPolicyTests
         Assert.False(shield.EstablishesConsent);
         Assert.False(shield.EstablishesDataRetention);
 
-        // A cloud provider in manual mode needs an actionable review before a file is written.
+        // A note goes into Airglide's own folder, so a cloud provider in manual mode shows the same passing check.
         var manualCloud = new ReviewContext(Prompt: "Write a note", Provider: Profile.Chat, AutomaticActionsEnabled: false);
         var doc = new Step("document", Title: "Plan", Text: "Hello");
-        var manualDecision = ReviewPolicy.EvaluateCommand(doc, manualCloud);
-        var req = Assert.IsType<ReviewDecision.RequireReview>(manualDecision).Request;
+        var notice = Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(doc, manualCloud)).Notice;
+        Assert.True(notice?.IsTransientBanner);
+        Assert.False(notice?.EstablishesConsent);
+
+        // A tool the policy does not know needs an actionable review.
+        var req = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("format-disk"), manualCloud)).Request;
         Assert.True(req.DataBoundary.HasActionableChoice);
         Assert.False(req.DataBoundary.IsTransientBanner);
     }

@@ -14,6 +14,7 @@ sealed class PromptCounter
     public readonly Session Session;
     public readonly FakeDesktop Desktop;
     public readonly List<string> Asked = new();
+    public readonly List<ReviewRequest> Reviews = new();
     public readonly List<string> Replies = new();
     public readonly string Folder = Path.Combine(Path.GetTempPath(), "airglide-prompts-" + Guid.NewGuid().ToString("N")[..8]);
 
@@ -42,6 +43,7 @@ sealed class PromptCounter
             if (Session.Pending is { } pending)
             {
                 Asked.Add(pending.Message);
+                if (Session.ReviewGate.ActiveRequest is { } request) Reviews.Add(request);
                 (answer ?? (session => session.Approve()))(Session);
             }
             Desktop.Clock.Advance(100);
@@ -63,7 +65,8 @@ public class PromptCountTests
     void Report(PromptCounter counter)
     {
         foreach (string reply in counter.Replies) output.WriteLine("said: " + reply);
-        foreach (string asked in counter.Asked) output.WriteLine("asked: " + asked);
+        foreach (var review in counter.Reviews)
+            output.WriteLine($"asked: {review.ActionLabel} · {review.Scope} · " + string.Join(" / ", review.Options.Select(option => option.Title)));
         output.WriteLine("reviews: " + counter.Asked.Count);
     }
 
@@ -100,7 +103,8 @@ public class PromptCountTests
         counter.Session.Current.Tools.KeepChart(bars, counter.Session.Current.Tools.Chart(bars), new byte[] { 1 });
         await counter.Say("Make it a pie chart.");
         Report(counter);
-        Assert.Equal(new[] { "Drawing chart" }, counter.Asked);
+        // The chart is Airglide's own window and file, whichever profile is in use.
+        Assert.Empty(counter.Asked);
     });
 
     [Fact]
@@ -114,7 +118,8 @@ public class PromptCountTests
         string reply = await counter.Say("Draft the chart for ana@example.com");
         Report(counter);
         Assert.StartsWith("Saved unsent chart draft for ana@example.com", reply);
-        Assert.Equal(new[] { "Save an unsent email with the last chart attached · Draft the chart for ana@example.com" }, counter.Asked);
+        // The draft is an unsent file in Airglide's own folder.
+        Assert.Empty(counter.Asked);
     });
 
     [Fact]
@@ -128,7 +133,7 @@ public class PromptCountTests
     });
 
     [Fact]
-    public void AClockAsksAtEachStep() => MainActor.Run(async () =>
+    public void AClockAsksNothing() => MainActor.Run(async () =>
     {
         var counter = new PromptCounter();
         await counter.Say("Draw a clock.");
@@ -137,11 +142,8 @@ public class PromptCountTests
         string saved = await counter.Say("Save the clock as Meridian.");
         Report(counter);
         Assert.StartsWith("Saved", saved);
-        Assert.Equal(new[]
-        {
-            "Edit or save locally · Draw a clock.", "Edit or save locally · Set the clock to 10:10.",
-            "Edit or save locally · Save the clock as Meridian."
-        }, counter.Asked);
+        // The clock is drawn in Airglide's own editor and saved into its own folder.
+        Assert.Empty(counter.Asked);
     });
 
     [Fact]
@@ -155,7 +157,8 @@ public class PromptCountTests
         foreach (string digit in new[] { "7", "8", "9" }) await counter.Say($"Click {digit} in Calculator.");
         Report(counter);
         Assert.Equal(new[] { 1, 1, 1 }, counter.Desktop.Controls.Select(control => control.Presses));
-        Assert.Equal(new[] { "Click “7” in Calculator", "Click “8” in Calculator", "Click “9” in Calculator" }, counter.Asked);
+        // Each press named the key and the app, and the grammar read it without a model.
+        Assert.Empty(counter.Asked);
     });
 
     [Fact]
@@ -167,7 +170,8 @@ public class PromptCountTests
         string reply = await counter.Say("Chart selected table.");
         Report(counter);
         Assert.Equal("Opened Selected table in Airglide", reply);
-        Assert.Equal(new[] { "Read the selected text and use it locally · Chart selected table." }, counter.Asked);
+        // The selection is the one the person just asked to use.
+        Assert.Empty(counter.Asked);
     });
 
     static PromptCounter Vision(ScreenDriver driver)
@@ -192,12 +196,70 @@ public class PromptCountTests
     {
         var driver = new ScreenDriver();
         var counter = Vision(driver);
-        ThreeSteps(counter.Session.Answering());
+        var model = counter.Session.Answering();
+        ThreeSteps(model);
         string reply = await counter.Say("In Notepad, write Shopping list as a heading.");
         Report(counter);
         Assert.Equal("Wrote the heading", reply);
         Assert.Equal(new[] { "click 500,400", "text Shopping list", "key " }, driver.Sent);
-        Assert.Equal(new[] { "Click at the pointer", "Type “Shopping list”", "Press return" }, counter.Asked);
+        // One review covers the request's next steps in the same app.
+        Assert.Equal(new[] { "Click at the pointer" }, counter.Asked);
+        var review = counter.Reviews[0];
+        Assert.Equal("Allowing covers this request’s next clicks, typing, keys and scrolls in Notepad, ten steps at most. " +
+            "Sending, deleting, passwords and terminals still ask.", review.Scope);
+        Assert.Equal(new ReviewOption[] { new ReviewOption.ApproveOnce(), new ReviewOption.AllowForApp(), new ReviewOption.Dismiss() },
+            review.Options);
+        Assert.Empty(counter.Session.Approvals.Grants);
+
+        // Allow once was for that request only: the next request in Notepad asks again.
+        ThreeSteps(model);
+        await counter.Say("In Notepad, write Shopping list as a heading.");
+        Assert.Equal(2, counter.Asked.Count);
+    });
+
+    [Fact]
+    public void AllowingAnAppUntilQuitCoversItsLaterRequestsOnly() => MainActor.Run(async () =>
+    {
+        var driver = new ScreenDriver();
+        var counter = Vision(driver);
+        var model = counter.Session.Answering();
+        ThreeSteps(model);
+        await counter.Say("In Notepad, write Shopping list as a heading.", answer: session => session.ApproveForApp());
+        Assert.Equal(new[] { "Click at the pointer" }, counter.Asked);
+        Assert.Equal(new AppGrant("Notepad", "Notepad", ActionEffect.ChangesContent), Assert.Single(counter.Session.Approvals.Grants));
+
+        // A later request in the same app asks nothing.
+        ThreeSteps(model);
+        await counter.Say("In Notepad, write Shopping list as a heading.");
+        Assert.Single(counter.Asked);
+
+        // A step that could send still asks, every time, with no choice to allow it for longer.
+        model.Replies.Enqueue("""{"action":"click","x":0.5,"y":0.5,"message":"Send the list"}""");
+        model.Replies.Enqueue("""{"action":"done","message":"Sent"}""");
+        await counter.Say("In Notepad, send the list.");
+        Assert.Equal("Click at the pointer", counter.Asked[^1]);
+        Assert.Equal("Asks every time: it can send something.", counter.Reviews[^1].Scope);
+        Assert.DoesNotContain(new ReviewOption.AllowForApp(), counter.Reviews[^1].Options);
+
+        // Another app asks again.
+        counter.Desktop.Front = "Calculator";
+        ThreeSteps(model);
+        await counter.Say("In Calculator, write Shopping list as a heading.");
+        Assert.Equal(3, counter.Asked.Count);
+
+        // A request that names no app asks once and cannot allow the app for longer.
+        counter.Desktop.Front = "Notepad";
+        ThreeSteps(model);
+        await counter.Say("Write Shopping list as a heading.");
+        Assert.Equal(4, counter.Asked.Count);
+        Assert.Equal("Allowing covers this request’s next clicks, typing, keys and scrolls in Notepad, ten steps at most. " +
+            "Sending, deleting, passwords and terminals still ask.", counter.Reviews[^1].Scope);
+        Assert.DoesNotContain(new ReviewOption.AllowForApp(), counter.Reviews[^1].Options);
+
+        // Switching models forgets every app allowed until quit.
+        counter.Session.SwitchModel(null);
+        Assert.Empty(counter.Session.Approvals.Grants);
+        Report(counter);
     });
 
     [Fact]
@@ -218,5 +280,11 @@ public class PromptCountTests
             "Click “7” in Calculator", "Click “7” in Calculator", "Insert “42” in Calculator",
             "Read the selected text and use it locally · Chart select a table."
         }, counter.Asked);
+        Assert.Equal(new[]
+        {
+            "Asks because you didn't name the app.", "Asks because it was heard only after a fix.",
+            "Asks because you didn't name the app.", "Asks because it was heard only after a fix."
+        }, counter.Reviews.Select(review => review.Scope));
+        Assert.All(counter.Reviews, review => Assert.DoesNotContain(new ReviewOption.AllowForApp(), review.Options));
     });
 }

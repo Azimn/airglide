@@ -683,9 +683,10 @@ public class SessionTests
         desktop.Controls.Add(new FakeControl { Name = "New Tab" });
         desktop.Front = "msedge";
         desktop.Title = "Start - Microsoft Edge";
+        // The app named is the one in front, so the press it spelled out needs no review.
         session.Submit("Click New Tab in Microsoft Edge");
-        for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
-        Assert.NotNull(session.Pending);
+        await session.Current.Settled(desktop.Clock);
+        Assert.Equal(1, desktop.Controls[0].Presses);
         session.Stop();
         desktop.Title = "Start - Somewhere else";
         session.Submit("Click New Tab in Microsoft Edge");
@@ -707,9 +708,6 @@ public class SessionTests
         desktop.Front = "msedge";
         desktop.Title = "New Tab - Microsoft Edge";
         session.Submit("Click New tab in Microsoft Edge");
-        for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
-        Assert.NotNull(session.Pending);
-        session.Approve();
         await session.Current.Settled(desktop.Clock);
         Assert.Equal(1, button.Presses);
         Assert.Equal(0, tab.Presses + split.Presses + text.Presses);

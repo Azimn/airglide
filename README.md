@@ -139,7 +139,7 @@ macos 14 or later on apple silicon. the windows port is under [windows](#windows
 
 ## build
 
-you need macos 14 or later and xcode 16 or newer. the package has no third-party dependencies.
+you need macos 14 or later and xcode 16 or newer. the package has no third-party dependencies. with only the command line tools, `./build.sh` still builds the app: it picks an sdk those tools can use.
 
 ```sh
 ./build.sh

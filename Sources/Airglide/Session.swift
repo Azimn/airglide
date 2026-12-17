@@ -448,6 +448,8 @@ final class Session: ObservableObject {
                     continue
                 }
                 guard let outcome = self.endpoint.settle(at: .now, isCommand: { self.recognizesCommand($0) }) else {
+                    // Unfinished words wait the hold for the rest, and the caption says so.
+                    if self.endpoint.waitsForTheRest { self.status = "Waiting for the rest · " + self.endpoint.text }
                     continue
                 }
                 self.settle(outcome)
@@ -470,7 +472,8 @@ final class Session: ObservableObject {
         case .draft(let words):
             draft = words
             spokenDraft = true
-            status = "Finish the request by voice or typing"
+            // The kept words show in the caption too, since the command field is hidden while the bar is folded.
+            status = "Finish the request by voice or typing · " + words
         }
     }
 
@@ -1479,6 +1482,8 @@ final class Session: ObservableObject {
         if gated {
             sounds.stop()
             silence?.cancel()
+            // Words waiting for the rest move to the command field rather than vanish under the assistant's voice.
+            if endpoint.waitsForTheRest { settle(.draft(endpoint.finish())) }
             endpoint.cancel()
             if CommandLine.value("--whisper") == nil {
                 voiceTurn = UUID()

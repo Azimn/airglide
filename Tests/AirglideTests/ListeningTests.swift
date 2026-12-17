@@ -175,10 +175,12 @@ final class ListeningTests: XCTestCase {
         mic.partial("Can you")
         try await mic.sound(0.004, for: .milliseconds(1200))
         XCTAssertEqual(session.draft, "", "The hold has not passed yet.")
+        XCTAssertEqual(session.status, "Waiting for the rest · Can you", "Words held for the rest say so.")
         try await waitFor(4) { !session.draft.isEmpty }
 
         XCTAssertEqual(session.draft, "Can you")
-        XCTAssertEqual(session.status, "Finish the request by voice or typing")
+        // The kept words show in the caption, since the command field is hidden while the bar is folded.
+        XCTAssertEqual(session.status, "Finish the request by voice or typing · Can you")
         XCTAssertEqual(session.workers.count, 0)
         XCTAssertTrue(session.listening)
 
@@ -206,6 +208,36 @@ final class ListeningTests: XCTestCase {
         try await mic.sound(0.004, for: .milliseconds(500))
         XCTAssertEqual(session.workers.count, 0, "The words are judged only after the pause.")
         try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(session.workers.count, 1)
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        session.stop()
+    }
+
+    func testPleaseAfterACommandRunsTheCommandAfterThePause() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Can you hear me, please?")
+        try await mic.sound(0.004, for: .milliseconds(500))
+        XCTAssertEqual(session.workers.count, 0, "The words are judged only after the pause.")
+        try await waitFor(2) { session.reply != nil }
+
+        XCTAssertEqual(fragments, [])
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(session.draft, "")
+        XCTAssertFalse(statuses.contains { $0.hasPrefix("Waiting for the rest") || $0.hasPrefix("Finish the request") })
+        session.stop()
+    }
+
+    func testPleaseAfterALeadInStillWaitsForTheRest() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Can you please")
+        try await mic.sound(0.004, for: .seconds(2))
+        XCTAssertEqual(session.workers.count, 0, "A lead-in never runs, however polite.")
+        XCTAssertEqual(session.status, "Waiting for the rest · Can you please")
+        XCTAssertEqual(session.draft, "")
+
+        mic.partial("Can you hear me, please?")
+        try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(fragments, [])
         XCTAssertEqual(session.workers.count, 1)
         XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
         session.stop()
@@ -340,6 +372,46 @@ final class VoiceEndpointTests: XCTestCase {
         line.partial("write hello")
         line.silence(for: 2000)
         XCTAssertEqual(line.commands, ["open notes and write hello"])
+    }
+
+    func testPolitenessAtTheEndRunsAfterThePause() {
+        for words in ["reply to this email please", "Summarize this page for me, please.",
+                      "turn the volume down now please", "send it to them please"] {
+            var line = Timeline()
+            line.partial(words)
+            line.silence(for: 2000)
+            XCTAssertEqual(line.commands, [words], words)
+            XCTAssertEqual(line.submittedAt, [.milliseconds(800)], words)
+            XCTAssertEqual(line.drafts, [], words)
+        }
+    }
+
+    func testCloserAfterARecognizedCommandRunsTheCommand() {
+        for (words, command) in [("scroll down please", "scroll down"), ("Stop, please.", "Stop"),
+                                 ("stop now", "stop"), ("open notes thank you", "open notes")] {
+            var line = Timeline()
+            line.known.formUnion(["scroll down", "stop"])
+            line.partial(words)
+            line.silence(for: 2000)
+            XCTAssertEqual(line.commands, [command], words)
+            XCTAssertEqual(line.submittedAt, [.milliseconds(800)], words)
+        }
+    }
+
+    func testPolitenessNeverFinishesOpenWords() {
+        // "this" can begin a longer object, as in "copy this paragraph", so it stays open before a closer too.
+        for words in ["could you please", "can you please", "open notes and please", "send it to please",
+                      "I want you to please", "please", "thank you", "um okay please", "yes please", "copy now",
+                      "copy this please"] {
+            var line = Timeline()
+            line.partial(words)
+            line.silence(for: 7900)
+            XCTAssertEqual(line.commands, [], words)
+            XCTAssertEqual(line.drafts, [], words)
+            line.silence(for: 300)
+            XCTAssertEqual(line.commands, [], words)
+            XCTAssertEqual(line.drafts, [words], "Unfinished words move to the draft after the hold: \(words)")
+        }
     }
 
     func testFillerAloneGivesNoCommand() {
@@ -508,10 +580,48 @@ final class TaskCompletenessTests: XCTestCase {
     }
 
     func testOpenEndingsAndLeadInsAreIncomplete() {
-        for text in ["open the notes app and", "Write it in the", "send it to", "reply to this email please",
-                     "Could you", "and then", "I'd like to", "I\u{2019}d like", "ok go ahead and", "let's", "I need to"] {
+        // Politeness after an open word or a lead-in leaves it open.
+        for text in ["open the notes app and", "Write it in the", "send it to", "send it to please",
+                     "Could you", "could you please", "Can you please?", "I want you to please", "open the notes app and please",
+                     "and then", "I'd like to", "I\u{2019}d like", "ok go ahead and", "let's", "I need to"] {
             XCTAssertEqual(judge(text), .incomplete, text)
         }
+    }
+
+    func testPolitenessAndClosersAtTheEndFinishARequest() {
+        for text in ["reply to this email please", "Summarize this page for me, please.", "send it to them please",
+                     "turn the volume down now please", "close this window, thank you",
+                     "make the text bigger thanks", "Please reply to this email, thanks."] {
+            XCTAssertEqual(judge(text), .complete, text)
+        }
+        // Closers carry no request of their own, and add no words to a short one.
+        for text in ["please", "thanks", "thank you", "now", "for me", "yes please", "um okay please",
+                     "Hey Airglide, please", "copy now", "new tab", "uh okay"] {
+            XCTAssertNotEqual(judge(text), .complete, text)
+        }
+    }
+
+    func testClosersNeverHoldBackFinishedWords() {
+        for text in ["do it for now", "send a thank you", "what about now", "write it for me", "okay thank you",
+                     "what is the weather now"] {
+            XCTAssertEqual(judge(text), .complete, text)
+        }
+    }
+
+    func testCloserAfterARecognizedCommandRunsTheCommandAlone() {
+        let known: Set<String> = ["stop", "scroll down", "open notes please", "open the"]
+        func verdict(_ text: String) -> (completeness: TaskCompleteness, request: String) {
+            TaskCompleteness.verdict(text) { known.contains(TaskCompleteness.words($0).joined(separator: " ")) }
+        }
+        XCTAssertEqual(verdict("Stop, please.").completeness, .complete)
+        XCTAssertEqual(verdict("Stop, please.").request, "Stop")
+        XCTAssertEqual(verdict("scroll down now please").request, "scroll down")
+        XCTAssertEqual(verdict("stop thank you").request, "stop")
+        // A command recognized with its closer runs as spoken.
+        XCTAssertEqual(verdict("open notes please").request, "open notes please")
+        XCTAssertEqual(verdict("reply to this email please").request, "reply to this email please")
+        // A command never ends on an article, however polite.
+        XCTAssertEqual(verdict("open the please").completeness, .incomplete)
     }
 
     func testShortWordsAreIncompleteAndLongerOnesComplete() {

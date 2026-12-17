@@ -8,6 +8,7 @@ namespace Airglide;
 /// Shortcuts, window commands and the other actions that need no screenshot: the fixed list, the exact
 /// commands that run without a model, how a model reply is read, and the review in front of each one.
 /// Model replies here are fixtures written in each provider's response format.
+[Collection("Everyday requests")]
 public class DesktopActionsTests
 {
     static readonly Profile Vision = new() { Kind = Profile.Chat, Model = "gpt-4o", ScreenContext = true, Control = true };

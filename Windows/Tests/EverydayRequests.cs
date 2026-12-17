@@ -177,9 +177,14 @@ sealed class WireModel : HttpMessageHandler
     }
 }
 
+/// The matrix runs hundreds of requests, so it runs alone and never slows the tests that measure time.
+[CollectionDefinition("Everyday requests", DisableParallelization = true)]
+public class EverydayRequestsAlone { }
+
 /// Thirty-two everyday requests run through the real request pipeline for every provider type, each with
 /// fixture model replies written by hand in that provider's response format. The fixtures are not
 /// recordings of live models. With AIRGLIDE_MATRIX_OUT set, the outcomes are written there as tables.
+[Collection("Everyday requests")]
 public class EverydayRequests
 {
     /// What a request should change when it works.

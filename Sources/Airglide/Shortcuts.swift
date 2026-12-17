@@ -480,6 +480,9 @@ struct ShortcutRequest: Equatable {
         "org.chromium.chromium", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.browser"
     ]
 
+    /// Apps other than browsers where ⌘T opens a tab for certain.
+    private static let opensTabs: Set<String> = ["com.apple.finder", "com.apple.terminal"]
+
     /// True for the web browsers whose tab, window and page shortcuts are known for certain.
     static func isBrowser(_ bundle: String?) -> Bool {
         browsers.contains(bundle?.lowercased() ?? "")
@@ -511,6 +514,11 @@ struct ShortcutRequest: Equatable {
         switch intent {
         case .keys(let shortcut):
             guard !shortcut.browsersOnly || browser else { throw UserIssue(Self.needsBrowser) }
+            // ⌘T opens a tab for certain only in a browser, Finder or Terminal; elsewhere it may do something else, as
+            // TextEdit's fonts, so ask first.
+            if shortcut.text == "cmd+t", !browser, !Self.opensTabs.contains(frontBundle?.lowercased() ?? "") {
+                return (shortcut, "\(shortcut.name) in \(frontName)? (\(shortcut.symbols))")
+            }
             return (shortcut, nil)
         case .quit: return (named("cmd+q"), nil)
         case .closeTab:

@@ -41,6 +41,7 @@ sealed partial class SelectionImport
 
     /// Loads the selected rows into the conversation's local data. A chart is handed to
     /// the caller as a bar step, so that it is drawn by the same tool as any other chart.
+    /// Its rows may be split by tabs, commas or spaces and may have a heading.
     public async Task<string> Load(string text, ProductivityTools tools, Func<Step, Task<string>> chart)
     {
         var rows = text.Split(new[] { '\n', '\r', '\u000B', '\u000C', '\u0085', (char)0x2028, (char)0x2029 },
@@ -53,16 +54,7 @@ sealed partial class SelectionImport
             tools.ConfigureRecipe("Selected recipe", text);
             return "Loaded the selection. Ask to extract the ingredients.";
         }
-        if (this == Chart)
-        {
-            var values = rows.Select(row =>
-                row.Length == 2 && row[0].Length > 0 && double.TryParse(row[1],
-                    NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
-                    CultureInfo.InvariantCulture, out double number) && double.IsFinite(number)
-                    ? number
-                    : throw new UserIssue("Select two to eight rows of tab-separated labels and values without a heading.")).ToArray();
-            return await chart(new Step("bar", Title: "Selected table", Labels: rows.Select(row => row[0]).ToArray(), Values: values));
-        }
+        if (this == Chart) return await chart(ChartText.Table(text));
         if (this == Contacts)
         {
             tools.ConfigureContacts(rows.Select(row =>

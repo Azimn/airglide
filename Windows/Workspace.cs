@@ -48,8 +48,10 @@ sealed partial class Desktop
         {
             nint front = GetForegroundWindow();
             if (Pid(front) != Environment.ProcessId) return front;
-            // While Airglide has the keyboard, the target is the app that had it before.
-            nint before = previous != 0 && IsWindow(previous) ? previous : lastExternal;
+            // While Airglide has the keyboard, the target is the app that had it before. Any of Airglide's
+            // windows may have taken it, such as another assistant's bar when its review is allowed, so the
+            // last app in front counts before the one this bar remembered when it last took the keyboard.
+            nint before = lastExternal != 0 && IsWindow(lastExternal) ? lastExternal : previous;
             return before != 0 && IsWindow(before) ? before : front;
         }
     }

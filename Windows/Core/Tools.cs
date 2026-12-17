@@ -58,7 +58,8 @@ partial class Tools
     }
 
     /// The few requests that run without a model, as on the Mac: a note with its words, files in
-    /// File Explorer, a chart type change, and plain arithmetic. Everything else goes to the model.
+    /// File Explorer, a chart type change, and plain arithmetic. A new chart whose labels and numbers
+    /// are all in the request is drawn too. Everything else goes to the model.
     public static Step? Direct(string words)
     {
         var note = Regex.Match(words, @"(?i)^(?:please )?write a note (?:saying|that says) +", RegexOptions.CultureInvariant);
@@ -78,7 +79,8 @@ partial class Tools
         string expression = (request.StartsWith("calculate ", StringComparison.Ordinal) ? request[10..] : request).Replace(" ", "");
         if (IsExpression(expression)) return new("calculate", Text: expression);
         // The same sum as it is said: "add 2 and 2", "84 times 36", "open Calculator and add 2 and 2".
-        return SpokenSum.Expression(request) is { } sum ? new("calculate", Text: sum) : null;
+        if (SpokenSum.Expression(request) is { } sum) return new("calculate", Text: sum);
+        return ChartText.Spoken(words);
     }
 
     static bool IsExpression(string expression) =>

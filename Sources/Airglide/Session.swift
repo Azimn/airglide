@@ -95,6 +95,8 @@ final class Session: ObservableObject {
     /// Sees each step a request takes just before it reaches the desktop. A test answers a step here
     /// to keep it off the desktop; the app leaves this nil and runs every step.
     var standIn: ((PlannedStep) -> Action?)?
+    /// Stands for Launch Services and the wait until an opened app is in front, so tests can hold an open in flight.
+    var appLaunch: ((AppTarget) async throws -> Void)?
     private var closeTimes: [UUID: ContinuousClock.Instant] = [:]
     private var closeTasks: [UUID: Task<Void, Never>] = [:]
     /// The assistant that shows the task list, updated in place for each new list.
@@ -270,6 +272,8 @@ final class Session: ObservableObject {
     }
 
     func stop() {
+        RequestReport.line("stop with \(workers.filter(\.running).count) running, \(workers.reduce(0) { $0 + $1.queue.count }) waiting, from \(RequestReport.callers())")
+        let waiting = workers.lazy.compactMap(\.queue.first).first
         stopVoice()
         endPreview()
         silenceReply()
@@ -285,7 +289,7 @@ final class Session: ObservableObject {
         updatePanels()
         resolveApproval(false)
         draft = ""
-        status = ""
+        status = waiting.map { Self.droppedLine($0, stopped: true) } ?? ""
         lastHeard = ""
         fold()
     }
@@ -619,7 +623,7 @@ final class Session: ObservableObject {
             fold()
         }
         status = ""
-        if handleSessionCommand(input) { return }
+        if handleSessionCommand(input, spoken: spoken) { return }
         if let command = RuleDirective.parse(input) {
             changeRule(command)
             return
@@ -635,11 +639,14 @@ final class Session: ObservableObject {
         runRequest(input, spoken: spoken)
     }
 
-    private func handleSessionCommand(_ input: String) -> Bool {
+    private func handleSessionCommand(_ input: String, spoken: Bool = false) -> Bool {
         let text = CommandPhrase.normalized(input)
         if ["read that aloud", "read it aloud", "read last reply"].contains(text) {
             guard let reply else { status = "Choose a reply first."; return true }
-            if !narration.speakSelected(reply.text, owner: selected?.id) { openVoice() }
+            if !narration.speakSelected(reply.text, owner: selected?.id) {
+                // Something said never opens a window by itself: it could take the keyboard from the app in front.
+                if spoken { status = "Enter your ElevenLabs API key in Voice settings." } else { openVoice() }
+            }
             return true
         }
         if let query = TaskListQuery.parse(input), FocusedEdit(input) == nil {
@@ -707,7 +714,9 @@ final class Session: ObservableObject {
     }
 
     /// Stops the assistant's task. A stop also drops what waits on it, unless the caller keeps the queue.
-    private func cancelTask(_ worker: Worker, keepingQueue: Bool = false) {
+    private func cancelTask(_ worker: Worker, keepingQueue: Bool = false, caller: String = #function) {
+        RequestReport.line("task cancelled generation \(worker.generation) by \(caller) keepingQueue \(keepingQueue)")
+        let waiting = keepingQueue ? nil : worker.queue.first
         keptCoaching[worker.id] = nil
         annotations.dismiss(workerID: worker.id)
         if pendingWorker === worker { resolveApproval(false) }
@@ -716,6 +725,10 @@ final class Session: ObservableObject {
         worker.progress = "Stopped"
         if !keepingQueue {
             worker.clearQueue()
+            if let waiting {
+                RequestReport.line("queue cleared by \(caller), first \(RequestReport.words(waiting.input))")
+                status = Self.droppedLine(waiting, stopped: true)
+            }
             scheduleClose(worker)
         }
         objectWillChange.send()
@@ -726,6 +739,9 @@ final class Session: ObservableObject {
     private func runRequest(_ input: String, spoken: Bool, sourceRule: Rule? = nil,
                             history: TaskOverviewSnapshot? = nil, on assistant: Worker? = nil, fromQueue: Bool = false,
                             afterOpen: Bool = false) {
+        RequestReport.line("request \(RequestReport.words(input)) \(spoken ? "spoken" : "typed") fromQueue \(fromQueue) afterOpen \(afterOpen)")
+        /// Notes a return before any task begins.
+        func early(_ reason: String) { RequestReport.line("return before a task: " + reason) }
         let request = Assignment(input)
         var goal = request.prompt
         let owner = assistant ?? selected
@@ -748,7 +764,9 @@ final class Session: ObservableObject {
         let placement = DisplayRequest(goal)
         let prompt = spoken ? SpokenControlRequest.reading(placement.prompt) : placement.prompt
         guard !prompt.isEmpty else {
+            early("no words")
             if placement.secondary { status = "What should I open on the other screen?" }
+            else if fromQueue { status = "Didn’t run “\(input.prefix(32))”." }
             return
         }
         // A queued request starting by itself leaves the status and the reply being read alone.
@@ -756,14 +774,16 @@ final class Session: ObservableObject {
             if !running { silenceReply() }
             status = ""
         }
-        if prompt.lowercased() == "/demo" { demo(); return }
+        if prompt.lowercased() == "/demo" { early("demo"); demo(); return }
         if !request.parallel, let editor = owner, editor.running,
            MovieEdit.parse(prompt, last: editor.editor.studio.state.last) == .cancelExport {
             status = editor.editor.studio.cancelExport() ?? "No export in progress."
+            early("movie export cancel")
             return
         }
 
         if !placement.secondary, !request.parallel, let owner, let last = owner.result, let edit = last.edit(prompt) {
+            early("reply change")
             _ = annotations.applyLocalEdit(prompt, workerID: owner.id)
             if edit.dismiss == true { dismissReply(owner) }
             else {
@@ -780,6 +800,7 @@ final class Session: ObservableObject {
                 ? try DisplayRequest.resolveSecondary(than: desktop, preference: placement.preference).display : nil
         } catch {
             status = error.localizedDescription
+            early("other screen: " + status)
             return
         }
         let direct = MacCommand.direct(prompt)
@@ -829,6 +850,7 @@ final class Session: ObservableObject {
             }
         } catch {
             status = error.localizedDescription
+            early("app: " + status)
             return
         }
         let target = opening?.target
@@ -841,6 +863,7 @@ final class Session: ObservableObject {
                 locate || direct != nil || target != nil || click != nil || edit != nil || shortcut != nil
                 || calculatorKeys != nil else {
             status = "Choose a model in Settings to continue."
+            early("needs a model")
             if !spoken {
                 draft = prompt
                 openSettings()
@@ -850,6 +873,7 @@ final class Session: ObservableObject {
 
         if movieMode && !request.parallel, let editor = owner, editor.editing && editor.running {
             editor.followUps.append(prompt)
+            early("movie follow-up")
             return
         }
 
@@ -858,8 +882,18 @@ final class Session: ObservableObject {
         if !request.parallel, let owner, owner.running {
             if hearingCheck && !placement.secondary {
                 answerHearingCheck(spoken: spoken, on: owner)
+                early("hearing check while busy")
+            } else if spoken, !fromQueue, Self.sameWords(input, owner.inFlightInput)
+                        || owner.queue.contains(where: { Self.sameWords($0.input, input) }) {
+                // The same words again, as when a recognizer writes "two" as "2" once the request ran: the task in hand
+                // already does them, so nothing restarts and nothing waits twice.
+                early("repeat of the request in hand")
+                return
             } else if !owner.enqueue(QueuedRequest(input: input, spoken: spoken, sourceRule: sourceRule)) {
                 status = WorkerCoordinator.queueFullMessage
+                early("queue full")
+            } else {
+                RequestReport.line("queue enqueued \(RequestReport.words(input)) behind generation \(owner.generation)")
             }
             return
         }
@@ -872,6 +906,7 @@ final class Session: ObservableObject {
             if opened.spawned { updatePanels() }
         } else {
             status = WorkerCoordinator.assistantsBusyMessage
+            early("assistants busy")
             return
         }
         // A queued request that starts by itself keeps the reply before it on screen until it has its own,
@@ -912,6 +947,9 @@ final class Session: ObservableObject {
             worker.clearCursor()
         }
         let generation = worker.beginTask(prompt: opening?.open ?? prompt)
+        // The rest of a split request keeps the words of the whole, so a repeat of them is known while it runs.
+        if !afterOpen { worker.inFlightInput = input }
+        RequestReport.line("task begun generation \(generation) assistant \(worker.id.uuidString.prefix(4)) title \(RequestReport.words(worker.title))")
         if let shown {
             worker.result = shown
             worker.localOnlyReply = shownPrivate
@@ -931,11 +969,24 @@ final class Session: ObservableObject {
             var request = QueuedRequest(input: rest, spoken: spoken, sourceRule: sourceRule)
             request.afterOpen = true
             worker.enqueueNext(request)
+            RequestReport.line("queue enqueued next \(RequestReport.words(rest)) after generation \(generation)")
             return request.queuedAt
         }
         let config = settings
         let display = desktop
         worker.task = Timings.task(timing) { [self] in
+            // The rest of "open Calculator and …" runs only once the app is in front. Whatever else ends this task, the
+            // rest goes, and an assistant still marked as running it says so rather than keep its caption.
+            var handedOver = false
+            defer {
+                if !handedOver, let followUpAt, let rest = worker.queue.first(where: { $0.queuedAt == followUpAt }) {
+                    worker.dropQueued { $0.queuedAt == followUpAt }
+                    let stopped = !worker.isCurrent(generation: generation) || worker.status == .cancelled
+                    RequestReport.line("queue dropped \(RequestReport.words(rest.input)) task ended without its reply")
+                    status = Self.droppedLine(rest, stopped: stopped)
+                }
+                endUnfinished(worker, generation: generation)
+            }
             do {
                 let step: Action
                 if placement.secondary, let side = worker.side {
@@ -1003,7 +1054,11 @@ final class Session: ObservableObject {
                     step = try await runVision(worker, config: config, display: display, last: last)
                 }
                 try Task.checkCancellation()
-                guard worker.isCurrent(generation: generation) else { return }
+                guard worker.isCurrent(generation: generation) else {
+                    RequestReport.line("task ended generation \(generation): replaced by generation \(worker.generation)")
+                    return
+                }
+                handedOver = true
                 switch tool {
                 case .history, .recap:
                     // Keep private history out of model context and synthesized speech.
@@ -1018,17 +1073,67 @@ final class Session: ObservableObject {
                     finish(worker, step: step, last: last)
                 }
             } catch {
-                // The rest of "open Calculator and …" waits on the app, so it goes when the app does not open.
+                // The rest of "open Calculator and …" waits on the app, so it goes when the app does not open,
+                // and the status line says so.
+                let rest = followUpAt.flatMap { at in worker.queue.first { $0.queuedAt == at } }
                 if let followUpAt { worker.dropQueued { $0.queuedAt == followUpAt } }
-                guard !Task.isCancelled, worker.fail(message: error.localizedDescription, generation: generation) else { return }
+                if let rest { RequestReport.line("queue dropped \(RequestReport.words(rest.input)) after an error") }
+                // A task the person stopped, or one a newer task replaced, has ended already. Any other ending, a
+                // cancellation included, says why, so nothing is left showing as running.
+                let message = Task.isCancelled || error is CancellationError ? Self.stoppedEarly : error.localizedDescription
+                guard worker.fail(message: message, generation: generation) else {
+                    RequestReport.line("task ended generation \(generation): stopped or replaced (generation now \(worker.generation))")
+                    if let rest { status = Self.droppedLine(rest, stopped: true) }
+                    return
+                }
+                RequestReport.line("task failed generation \(generation): \(message.prefix(60))")
                 if selected === worker {
-                    status = error.localizedDescription
+                    status = message
                     if worker.draft.isEmpty { worker.draft = prompt }
                 }
+                if let rest { status = message + " " + Self.droppedLine(rest, stopped: false) }
                 objectWillChange.send()
                 taskEnded(worker)
             }
         }
+    }
+
+    static let stoppedEarly = "Stopped before it finished. Try again."
+
+    /// What the status line says about a waiting request that will not run: the rest of "open Calculator and …"
+    /// when the open did not finish, or anything waiting on an assistant that was stopped or closed.
+    static func droppedLine(_ request: QueuedRequest, stopped: Bool) -> String {
+        stopped ? "Stopped before “\(request.preview)”." : "Didn’t run “\(request.preview)”."
+    }
+
+    /// What an app launch has come to while the request watches the front app.
+    @MainActor private final class LaunchProgress {
+        var done = false
+        var error: Error?
+    }
+
+    /// Ends a task that returned without its reply or its error, so its caption never stays on with nothing running.
+    private func endUnfinished(_ worker: Worker, generation: UInt64) {
+        guard worker.isCurrent(generation: generation), worker.running,
+              worker.fail(message: Self.stoppedEarly, generation: generation) else { return }
+        RequestReport.line("task failed generation \(generation): ended without its reply or an error")
+        if selected === worker { status = Self.stoppedEarly }
+        objectWillChange.send()
+        taskEnded(worker)
+    }
+
+    /// True when two spoken requests say the same words, with numbers in words or digits: "add two and two" and
+    /// "add 2 and 2".
+    static func sameWords(_ first: String, _ second: String) -> Bool {
+        func words(_ text: String) -> [String] {
+            SpokenNumbers.tokens(text).compactMap { token in
+                guard token != "," else { return nil }
+                if let numbers = SpokenNumbers.numbers([token]), numbers.count == 1 { return SpokenNumbers.text(numbers[0]) }
+                return token
+            }
+        }
+        let a = words(first)
+        return !a.isEmpty && a == words(second)
     }
 
     /// Answers "can you hear me" at once while the assistant works on something else.
@@ -1040,7 +1145,14 @@ final class Session: ObservableObject {
 
     /// Starts what waits on an assistant once its task has ended, or else lets it close by itself.
     private func taskEnded(_ worker: Worker) {
+        // An assistant that was closed or stopped runs nothing more, and what waited on it is said to be dropped.
+        if !workers.contains(where: { $0 === worker }), let waiting = worker.queue.first {
+            RequestReport.line("queue cleared \(worker.queue.count) on a closed assistant, first \(RequestReport.words(waiting.input))")
+            worker.clearQueue()
+            status = Self.droppedLine(waiting, stopped: true)
+        }
         while !worker.running, workers.contains(where: { $0 === worker }), let next = worker.dequeue() {
+            RequestReport.line("queue dequeued \(RequestReport.words(next.input)) afterOpen \(next.afterOpen)")
             Timings.resume(next.timing)
             runRequest(next.input, spoken: next.spoken, sourceRule: next.sourceRule, on: worker, fromQueue: true,
                        afterOpen: next.afterOpen)
@@ -1111,6 +1223,8 @@ final class Session: ObservableObject {
     /// unless it shows this assistant's own error. When it was selected, the first assistant that is not
     /// busy takes the selection, or else the first one.
     private func remove(_ worker: Worker, byItself: Bool) {
+        RequestReport.line("assistant closed \(worker.id.uuidString.prefix(4)) byItself \(byItself) running \(worker.running) waiting \(worker.queue.count) from \(RequestReport.callers())")
+        let waiting = worker.queue.first
         cancelClose(worker)
         if reportID == worker.id { reportID = nil }
         keptCoaching[worker.id] = nil
@@ -1130,6 +1244,7 @@ final class Session: ObservableObject {
             resolveApproval(false)
         }
         team.removeWorker(worker.id, inputLane: inputLane)
+        if let waiting { status = Self.droppedLine(waiting, stopped: true) }
         if byItself && wasSelected, let next = workers.first(where: { !WorkerCoordinator.isBusy($0) }) ?? workers.first {
             team.select(next)
         }
@@ -1295,6 +1410,7 @@ final class Session: ObservableObject {
             }
         }
         worker.complete(result: worker.result, confirmedChange: "", generation: worker.generation)
+        RequestReport.line("task finished generation \(worker.generation)")
         let answer = worker.result?.text ?? ""
         worker.previous = Array((worker.previous + [String(worker.title.prefix(800)), String(answer.prefix(800))]).suffix(6))
         if selected === worker { status = "" }
@@ -1318,18 +1434,48 @@ final class Session: ObservableObject {
             worker.progress = "Opening \(target.name)"
             try Task.checkCancellation()
             defer { inputLane.didChangeDesktop() }
-            let app = try await target.open(display: display)
-            for _ in 0..<60 {
-                try Task.checkCancellation()
-                guard CGDisplayBounds(display.id) == display.bounds else {
-                    throw UserIssue("The display changed. Try again on the current screen.")
-                }
-                if app.isActive && visible(app.processIdentifier) {
-                    return Action(action: .done, message: "\(target.name) is in front")
-                }
-                try await Task.sleep(for: .milliseconds(50))
+            if let appLaunch {
+                try await appLaunch(target)
+            } else {
+                try await bringToFront(target, display: display, visible: visible)
             }
-            throw UserIssue("Couldn’t verify a \(target.name) window on this display.")
+            return Action(action: .done, message: "\(target.name) is in front")
+        }
+    }
+
+    /// Opens the app and returns once it is in front with a window on this display. The app can come to the front
+    /// before Launch Services reports the launch, so the front app is watched too. The launch is never waited on past
+    /// a deadline: a launch that never reports back ends the request with a message instead of holding it.
+    private func bringToFront(_ target: AppTarget, display: Desktop, visible: @escaping @MainActor (pid_t) -> Bool) async throws {
+        let launch = LaunchProgress()
+        let opening = Task { @MainActor in
+            do {
+                let app = try await target.open(display: display)
+                for _ in 0..<60 {
+                    try Task.checkCancellation()
+                    guard CGDisplayBounds(display.id) == display.bounds else {
+                        throw UserIssue("The display changed. Try again on the current screen.")
+                    }
+                    if app.isActive && visible(app.processIdentifier) { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                guard app.isActive && visible(app.processIdentifier) else {
+                    throw UserIssue("Couldn’t verify a \(target.name) window on this display.")
+                }
+                launch.done = true
+            } catch {
+                launch.error = error
+            }
+        }
+        defer { opening.cancel() }
+        let deadline = ContinuousClock.now + .seconds(15)
+        while true {
+            try Task.checkCancellation()
+            if launch.done { return }
+            if let error = launch.error { throw error }
+            if let front = NSWorkspace.shared.frontmostApplication, visible(front.processIdentifier) { return }
+            guard ContinuousClock.now < deadline else { throw UserIssue("\(target.name) didn’t come to the front. Try again.") }
+            try await Task.sleep(for: .milliseconds(50))
         }
     }
 
@@ -1421,10 +1567,12 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
-            try await Calculator.enter(expression, display: display) { [weak worker] action in
+            let seen = try await Calculator.enter(expression, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
             }
+            // The answer is worked out here; it is said as entered only when Calculator's display did not stay as it was.
+            if seen == .unseen { throw UserIssue("Sent \(said) to Calculator, but its display didn’t change.") }
             return Action(action: .done, message: sum.answer)
         }
     }
@@ -1438,11 +1586,15 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Press \(keys) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
-            try await Calculator.press(keys, display: display) { [weak worker] action in
+            let seen = try await Calculator.press(keys, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
             }
-            return Action(action: .done, message: "Pressed \(keys) in Calculator")
+            switch seen {
+            case .confirmed: return Action(action: .done, message: "Pressed \(keys) in Calculator")
+            case .unchecked: return Action(action: .done, message: "Sent \(keys) to Calculator")
+            case .unseen: throw UserIssue("Sent \(keys) to Calculator, but its display didn’t change.")
+            }
         }
     }
 
@@ -1489,7 +1641,8 @@ final class Session: ObservableObject {
                 throw UserIssue("The target window changed. Try again.")
             }
             defer { inputLane.didChangeDesktop(by: worker.id) }
-            try await display.perform(shortcut.input, for: state.front, takeover: takeover)
+            // The keys go only to the app in front with the keyboard, and the reply says only what was seen.
+            let outcome = try await display.press(shortcut, for: state.front, takeover: takeover)
             if let words = request.typing {
                 guard try await Self.focusesNewTextField(pid: state.front, before: focusedBefore) else {
                     throw UserIssue("Find opened, but its search field didn’t take the words. Type them there.")
@@ -1497,7 +1650,7 @@ final class Session: ObservableObject {
                 try await display.perform(.type(text: words), for: state.front, takeover: takeover)
                 return Action(action: .done, message: "Finding “\(words)” in \(state.frontName)")
             }
-            return Action(action: .done, message: "Pressed \(shortcut.combination ? shortcut.symbols : shortcut.name) in \(state.frontName)")
+            return Action(action: .done, message: try shortcut.reply(in: state.frontName, outcome: outcome))
         }
     }
 

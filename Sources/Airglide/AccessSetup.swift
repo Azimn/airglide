@@ -20,6 +20,7 @@ struct AccessSetup: View {
     @StateObject private var check: SetupCheckModel
     @ObservedObject private var room: WindowRoom
     @State private var showWalkthrough = false
+    @State private var switchRevision = 0
 
     /// The setup check reads the chosen model from settings. Manage Models leaves this view for the model editor.
     /// The room is the height the window's display leaves for this view.
@@ -77,7 +78,10 @@ struct AccessSetup: View {
         .disabled(coordinator.setupAll)
         Divider()
         VStack(alignment: .leading, spacing: 5) {
-            Toggle("Run desktop actions without asking each time", isOn: $automatic)
+            Toggle("Run desktop actions without asking each time",
+                   isOn: Self.keyWindowOnly($automatic, room: room) { switchRevision += 1 })
+                // A refused click left the checkbox drawn with the value it does not have. A new one shows the real value.
+                .id(switchRevision)
             Text("Applies to every model with desktop actions enabled. It can open apps, click, scroll and type in your active window. Use Stop to cancel.")
                 .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
@@ -256,6 +260,18 @@ struct AccessSetup: View {
         case .dictationSettings:
             coordinator.openDictationSettings()
         }
+    }
+
+    /// A switch that the click bringing the window forward can't change. Running desktop actions without review
+    /// takes a click on the window once it has the keyboard. `refused` runs when a change is turned down.
+    static func keyWindowOnly(_ value: Binding<Bool>, room: WindowRoom, refused: @escaping () -> Void = {}) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue }, set: { new in
+            guard !room.activatingClick else {
+                refused()
+                return
+            }
+            value.wrappedValue = new
+        })
     }
 
     /// The whole row opens and closes the walkthrough, not only its chevron.

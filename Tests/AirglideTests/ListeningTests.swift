@@ -469,7 +469,7 @@ final class ListeningTests: XCTestCase {
     }
 
     func testNegationBeforeAPauseKeepsTheCommandAfterItFromRunning() async throws {
-        for (first, whole) in [("No, not", "No, not the next tab"), ("Wait.", "Wait. Close this tab.")] {
+        for (first, whole) in [("No, not", "No, not the next tab")] {
             let (session, mic) = try await listen()
             mic.partial(first)
             try await mic.sound(0.004, for: .milliseconds(1200))
@@ -482,6 +482,16 @@ final class ListeningTests: XCTestCase {
             XCTAssertNil(session.pending, whole)
             session.stop()
         }
+    }
+
+    /// "Wait" on its own is a stop word: it halts desktop work at once and is never held to be joined to later words.
+    func testWaitAloneStopsAtOnce() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Wait.")
+        try await mic.sound(0.004, for: .milliseconds(1200))
+        XCTAssertEqual(session.status, "Stopped desktop work. Send a new request to continue.")
+        XCTAssertNil(session.pending)
+        session.stop()
     }
 
     func testStopListeningAfterWordsThatWaitActsAtOnce() async throws {

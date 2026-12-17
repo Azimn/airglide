@@ -385,6 +385,7 @@ final class EditingToolsTests: XCTestCase {
     func testThePhotoAndClockSavesAreNoMovieExport() async throws {
         let display = try testDesktop()
         let worker = Worker()
+        worker.editor.drawings = .offScreen()
         worker.editor.outputDirectory = tempDir
         func run(_ request: String) async throws -> String {
             guard case .editing? = ConversationTool(request, current: worker, spoken: true) else {

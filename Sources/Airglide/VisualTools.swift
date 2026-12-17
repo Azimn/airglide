@@ -723,7 +723,9 @@ final class VisualTools {
         quotedAttachmentHashes.insert(sha256Hex)
     }
 
-    func perform(_ input: String, display: Desktop) async throws -> String {
+    /// Runs a visual request. A request that starts or changes the live diagram shows the new diagram in its
+    /// window on the desk as soon as the change is made, before the reply.
+    func perform(_ input: String, display: Desktop, drawings: DrawingDesk? = nil) async throws -> String {
         try Task.checkCancellation()
         guard let intent = VisualIntent.parse(input) else {
             throw UserIssue("VisualTools did not recognize an actionable visual command.")
@@ -782,17 +784,24 @@ final class VisualTools {
             return "Recorded \(measured)s clip (\(CountPhrase.of(result.clip.fileSizeBytes, "byte"))) to \(result.clip.url.lastPathComponent)."
 
         case .startLiveDiagram(let title):
-            return startLiveDiagram(title: title)
+            let reply = startLiveDiagram(title: title)
+            drawings?.show(.diagram(diagram), on: display)
+            return reply
 
         case .stopLiveDiagram:
-            return stopLiveDiagram()
+            let reply = stopLiveDiagram()
+            // Stopping marks an open window as stopped, but opens no window of its own.
+            if drawings?.isShowing(.diagram) == true { drawings?.show(.diagram(diagram), on: display) }
+            return reply
 
         case .addDiagramTopic(let label, let parent, let isSummary):
             let rev = try ingestDiscussionTopic(label, parent: parent, isSummary: isSummary)
+            drawings?.show(.diagram(diagram), on: display)
             return topicReply(rev, label: label, parent: parent, isSummary: isSummary)
 
         case .reviseDiagramTopic(let from, let to):
             let rev = try diagram.reviseNode(matching: from, newLabel: to)
+            drawings?.show(.diagram(diagram), on: display)
             let renamed = diagram.nodes.first { rev.updatedNodes.contains($0.id) }?.label ?? to
             return "Renamed \(from) to \(renamed)."
 

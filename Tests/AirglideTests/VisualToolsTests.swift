@@ -651,6 +651,7 @@ final class VisualToolsTests: XCTestCase {
     func testShowMyFilesOpensTheFolderOfTheNewestDiagramOrClock() async throws {
         let display = try testDesktop()
         let worker = Worker()
+        worker.editor.drawings = .offScreen()
         worker.visual = makeTools()
         let clocks = tempDir.appendingPathComponent("Clocks", isDirectory: true)
         worker.editor.outputDirectory = clocks
@@ -689,6 +690,7 @@ final class VisualToolsTests: XCTestCase {
     func testDiagramRequestsWithoutToStayRequestsForTheModel() async throws {
         let display = try testDesktop()
         let worker = Worker()
+        worker.editor.drawings = .offScreen()
         worker.visual = makeTools()
         let requests = ["Add a diagram, in Keynote", "Add a diagram, then email it to the team", "Add the diagram, then export it",
                         "Add a diagram of the release flow", "Add a summary to the diagram, then export it", "Add a diagram, Model"]

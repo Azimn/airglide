@@ -109,6 +109,7 @@ final class CommandRouting: XCTestCase {
     func testConversationToolsRespectWorkerAndReviewBoundaries() async throws {
         let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
         session.launchSettings = Settings()
+        session.current.editor.drawings = .offScreen()
         session.submit("draw what we talk about in a graphical way, live")
         await session.current.task?.value
         XCTAssertNil(session.current.error)

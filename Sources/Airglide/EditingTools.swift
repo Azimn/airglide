@@ -16,6 +16,8 @@ final class EditingTools {
     private(set) var lastShortcutOutcome: ShortcutRunOutcome?
     /// The file the latest request saved, if it saved one.
     private(set) var savedFile: URL?
+    /// The windows that show this assistant's live diagram and vector document as they change.
+    var drawings: DrawingDesk
 
     var outputDirectory: URL? {
         didSet { studio.outputDirectory = outputDirectory }
@@ -28,21 +30,32 @@ final class EditingTools {
         self.init(outputDirectory: nil, shortcutHost: MacShortcutsAdapter(), headlessMovie: false)
     }
 
+    /// Without a desk of drawings the editor keeps its drawings off screen, as tools made outside an assistant do.
     init(
         outputDirectory: URL? = nil,
         shortcutHost: any ShortcutHostAdapter = MacShortcutsAdapter(),
-        headlessMovie: Bool = false
+        headlessMovie: Bool = false,
+        drawings: DrawingDesk? = nil
     ) {
         self.studio = MovieStudio()
         self.studio.outputDirectory = outputDirectory
         self.outputDirectory = outputDirectory
         self.shortcutHost = shortcutHost
         self.headlessMovie = headlessMovie
+        self.drawings = drawings ?? DrawingDesk.offScreen()
     }
 
     func close() {
         studio.close()
+        drawings.close()
         activeDomain = nil
+    }
+
+    /// Shows the vector document in its window once something is drawn on it, or while the window is open.
+    /// A new blank document opens no window of its own.
+    private func showVector(on display: Desktop) {
+        guard !vector.state.objects.isEmpty || drawings.isShowing(.vector) else { return }
+        drawings.show(.vector(title: vector.displayTitle, state: vector.state), on: display)
     }
 
     static func accepts(_ input: String) -> Bool {
@@ -144,12 +157,14 @@ final class EditingTools {
             activeDomain = .vector
             vector.newDocument()
             try vector.makeSquare(side: side)
+            showVector(on: display)
             let info = vector.inspectClock()
             return "Made a new square document, \(Int(info.width)) by \(Int(info.height)) points."
 
         case .vectorDrawClock:
             activeDomain = .vector
             try vector.drawAnalogClock()
+            showVector(on: display)
             return vector.state.clockTime().map { "Drew a clock showing \($0)." } ?? "Drew a clock."
 
         case .vectorSetTime(let hour, let minute, let second):
@@ -163,17 +178,20 @@ final class EditingTools {
                 seconds = 0
                 try vector.setClockTime(hour: comps.hour ?? 12, minute: comps.minute ?? 0, second: comps.second ?? 0)
             }
+            showVector(on: display)
             return vector.state.clockTime(withSeconds: seconds != 0).map { "Set the clock to \($0)." } ?? "Set the clock."
 
         case .vectorAddFineTicks:
             activeDomain = .vector
             try vector.addFineTicks()
+            showVector(on: display)
             let info = vector.inspectClock()
             return "Added \(CountPhrase.of(info.fineTickCount, "fine tick")) around the clock."
 
         case .vectorMoveSecondsHand(let steps):
             activeDomain = .vector
-            let records = try await vector.moveSecondsHand(steps: steps, interval: secondsHandStepInterval)
+            let records = try await vector.moveSecondsHand(steps: steps, interval: secondsHandStepInterval,
+                                                           onStep: { [weak self] in self?.showVector(on: display) })
             return "Moved the seconds hand \(CountPhrase.of(records.count, "step"))."
 
         case .vectorSave(let name):
@@ -181,6 +199,7 @@ final class EditingTools {
             let dir = try resolveOutputDirectory()
             let url = try vector.save(to: dir, name: name)
             savedFile = url
+            showVector(on: display)
             _ = try VectorDocument.reopenAndVerify(from: url)
             return "Saved \(url.lastPathComponent)."
 
@@ -291,6 +310,7 @@ final class EditingTools {
                 return "Undid shader edit · \(try shader.verify().summary)"
             case .vector:
                 try vector.undo()
+                showVector(on: display)
                 return "Undid the last drawing change."
             case .photo:
                 guard let doc = photo else { throw UserIssue("Nothing to undo.") }

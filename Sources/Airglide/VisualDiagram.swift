@@ -433,6 +433,8 @@ struct DiagramArt: View {
             }
         }
         .frame(width: width, height: height)
+        // The diagram is a white page in light and dark mode alike, so its window and its PNG match.
+        .environment(\.colorScheme, .light)
     }
 }
 

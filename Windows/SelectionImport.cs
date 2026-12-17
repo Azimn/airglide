@@ -284,7 +284,7 @@ static class SelectionImportChecks
     /// Reads the trees of some windows the way a screen reader does, through the native client with
     /// event handlers of its own, from three threads until it is told to stop. Gives the number of reads,
     /// of rounds over the windows and of calls the apps refused, and the events heard.
-    internal static string Poll(nint[] windows, Func<bool> running)
+    internal static string Poll(nint[] windows, Func<bool> running, Action? started = null)
     {
         int calls = 0, rounds = 0, refused = 0, heard = 0;
         string listening = "";
@@ -308,7 +308,7 @@ static class SelectionImportChecks
                     foreach (nint window in windows)
                     {
                         Interlocked.Add(ref calls, PollOnce(ui, all, window, ref refused));
-                        Interlocked.Increment(ref rounds);
+                        if (Interlocked.Increment(ref rounds) == 1) started?.Invoke();
                     }
             }) { IsBackground = true }).ToList();
             foreach (var poller in pollers) { poller.SetApartmentState(ApartmentState.MTA); poller.Start(); }
@@ -408,7 +408,8 @@ static class SelectionImportChecks
         string stop = args[at + 2];
         nint[] windows = args.Skip(at + 3).Select(item => (nint)long.Parse(item, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         var clock = Stopwatch.StartNew();
-        File.WriteAllText(result, Poll(windows, () => !File.Exists(stop) && clock.Elapsed < TimeSpan.FromSeconds(150)));
+        File.WriteAllText(result, Poll(windows, () => !File.Exists(stop) && clock.Elapsed < TimeSpan.FromSeconds(150),
+            () => File.WriteAllText(result + ".started", "")));
         return 0;
     }
 
@@ -468,9 +469,12 @@ static class SelectionImportChecks
                     poll.ArgumentList.Add(argument);
                 pollers.Add((Process.Start(poll)!, result));
             }
-            var inside = Task.Run(() => Poll(windows, () => Volatile.Read(ref running)));
+            var polling = new TaskCompletionSource();
+            var inside = Task.Run(() => Poll(windows, () => Volatile.Read(ref running), () => polling.TrySetResult()));
             var managed = Task.Run(() => PollManaged(windows, () => Volatile.Read(ref running)));
-            await Task.Delay(500);
+            // The reads start once every other client has read the windows once.
+            bool started = await Checks.Until(() => polling.Task.IsCompleted && pollers.All(item => File.Exists(item.Result + ".started")), 30_000);
+            Checks.Check(started, "The other UI Automation clients are polling before the reads start");
 
             // The interface thread keeps its timer ticking while the reads wait.
             var ticks = Stopwatch.StartNew();

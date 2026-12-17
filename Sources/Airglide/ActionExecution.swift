@@ -794,6 +794,13 @@ protocol DesktopDriver: Sendable {
     @MainActor func keyboardFocusPID() -> pid_t?
     /// Asks the app to come to the front and take the keyboard.
     @MainActor func bringToFront(pid: pid_t)
+    /// Makes Airglide's own window let go of the keyboard when it has it, or may still have it: a panel that took the
+    /// keyboard without bringing Airglide to the front can keep it after it is hidden, until an app comes forward.
+    /// Says which window had it, or nil when none did.
+    @MainActor func releaseOwnKeyboard() -> String?
+    /// Starts noticing a key Airglide posts with this code that comes back to Airglide itself instead of reaching the
+    /// app. Such a key is dropped there, so it does nothing in Airglide.
+    @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho
     /// The app's name, for what Airglide says.
     @MainActor func appName(pid: pid_t) -> String?
     /// How many windows the app has, and its focused window's title and tabs, read over Accessibility.
@@ -812,6 +819,8 @@ protocol DesktopDriver: Sendable {
 extension DesktopDriver {
     @MainActor func keyboardFocusPID() -> pid_t? { frontmostPID() }
     @MainActor func bringToFront(pid: pid_t) {}
+    @MainActor func releaseOwnKeyboard() -> String? { nil }
+    @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho { KeyEcho() }
     @MainActor func appName(pid: pid_t) -> String? { nil }
     @MainActor func windowShape(pid: pid_t) -> WindowShape? { nil }
 
@@ -832,6 +841,72 @@ final class KeptLookup<Value>: @unchecked Sendable {
         let value = try await lookup()
         lock.withLock { kept = value }
         return value
+    }
+}
+
+/// Notices that a key Airglide posted came back to Airglide itself, as it does while one of Airglide's own windows
+/// still has the keyboard: then the key reached nothing else.
+final class KeyEcho: @unchecked Sendable {
+    private let lock = NSLock()
+    private var came = false
+    private var ending: (() -> Void)?
+
+    var cameBack: Bool { lock.withLock { came } }
+
+    func noticed() { lock.withLock { came = true } }
+
+    /// What stops the watch; it runs once, at `stop()`.
+    func onStop(_ body: @escaping () -> Void) { lock.withLock { ending = body } }
+
+    func stop() {
+        let body = lock.withLock { () -> (() -> Void)? in
+            defer { ending = nil }
+            return ending
+        }
+        body?()
+    }
+}
+
+/// When one of Airglide's own windows last took the keyboard, and when another app last came to the front. A panel
+/// takes the keyboard without bringing Airglide to the front, as when its mark, its field or "Allow once" is clicked,
+/// and the keyboard can stay with Airglide after the panel is hidden, until an app comes forward.
+@MainActor
+final class OwnKeyboard {
+    static let shared = OwnKeyboard()
+    private(set) var tookAt: ContinuousClock.Instant?
+    private(set) var tookBy = ""
+    private(set) var appCameForwardAt: ContinuousClock.Instant?
+    private var watching = false
+
+    func start() {
+        guard !watching else { return }
+        watching = true
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { note in
+            guard let window = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated { OwnKeyboard.shared.took(by: KeyReport.describe(window)) }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let app, app.processIdentifier != getpid() else { return }
+            MainActor.assumeIsolated { OwnKeyboard.shared.appCameForward() }
+        }
+    }
+
+    func took(by window: String, at now: ContinuousClock.Instant = .now) {
+        tookAt = now
+        tookBy = window
+    }
+
+    /// An app came to the front, or was asked to take the keyboard back.
+    func appCameForward(at now: ContinuousClock.Instant = .now) {
+        appCameForwardAt = now
+    }
+
+    /// Whether an Airglide window took the keyboard after the last time an app came to the front.
+    var mayHoldKeyboard: Bool {
+        guard let tookAt else { return false }
+        return appCameForwardAt.map { $0 < tookAt } ?? true
     }
 }
 
@@ -857,14 +932,35 @@ enum KeyStroke {
 }
 
 /// `--key-report`: lines on standard error around each key Airglide sends, saying which app is in front, which app
-/// and window have the keyboard, and Airglide's own state. Without the option nothing is read or written.
+/// and window have the keyboard, and Airglide's own state: its key window, each of its panels, when one of its windows
+/// last took the keyboard, and how long ago the previous request ended. Without the option nothing is read or written.
 enum KeyReport {
     static let enabled = CommandLine.arguments.contains("--key-report")
+    /// When the last request ended, with its reply or its error.
+    @MainActor private(set) static var lastRequestEnd: ContinuousClock.Instant?
+
+    @MainActor
+    static func requestEnded(at now: ContinuousClock.Instant = .now) {
+        lastRequestEnd = now
+    }
 
     /// A line about a route that sends keys, as where the Calculator route started and how it ended.
     static func route(_ text: @autoclosure () -> String) {
         guard enabled else { return }
         FileHandle.standardError.write(Data(("key report: " + text() + "\n").utf8))
+    }
+
+    /// A window as the report names it: its class and its title.
+    @MainActor
+    static func describe(_ window: NSWindow) -> String {
+        "\(type(of: window)) \"\(window.title)\""
+    }
+
+    /// How long ago something happened, as "312 ms ago", or what to say when it never did.
+    static func ago(_ instant: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now, never: String) -> String {
+        guard let instant else { return never }
+        let elapsed = (now - instant).components
+        return "\(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000) ms ago"
     }
 
     @MainActor
@@ -877,8 +973,12 @@ enum KeyReport {
         }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let keyboard = LiveDesktopDriver().keyboardFocusPID()
+        let own = NSApp?.keyWindow
         var focusedWindow = "unknown"
-        if let keyboard {
+        if keyboard == getpid() {
+            // Airglide never asks Accessibility about itself from its main thread: that waits for itself.
+            focusedWindow = own.map { describe($0) } ?? "none"
+        } else if let keyboard {
             let element = AXUIElementCreateApplication(keyboard)
             AXUIElementSetMessagingTimeout(element, 0.2)
             var window: CFTypeRef?
@@ -891,12 +991,19 @@ enum KeyReport {
                 focusedWindow = "none"
             }
         }
-        let own = NSApp?.keyWindow
-        let ownName = own.map { $0.title.isEmpty ? String(describing: type(of: $0)) : "\"" + $0.title + "\"" } ?? "none"
-        let bar = NSApp?.windows.contains { $0.isVisible && $0.canBecomeKey && $0.styleMask.contains(.nonactivatingPanel) } ?? false
+        let ownName = own.map { describe($0) + ($0.isVisible ? " visible" : " hidden") } ?? "none"
+        let panels = (NSApp?.windows ?? []).filter { $0 is NSPanel || $0.canBecomeKey }.map { window in
+            describe(window) + " visible \(window.isVisible ? "yes" : "no") key \(window.isKeyWindow ? "yes" : "no")"
+        }
+        let keyboardMoments = OwnKeyboard.shared
         var line = "key report: \(moment) \(KeyStroke.name(code, modifiers)) flags \(KeyStroke.flags(code, modifiers).rawValue)"
         line += " tap \(tap) · target \(app(pid)) · front \(app(front)) · keyboard \(app(keyboard)) window \(focusedWindow)"
-        line += " · Airglide active \(NSApp?.isActive == true ? "yes" : "no"), key window \(ownName), bar visible \(bar ? "yes" : "no")"
+        line += " · Airglide active \(NSApp?.isActive == true ? "yes" : "no"), key window \(ownName)"
+        line += " · panels \(panels.isEmpty ? "none" : panels.joined(separator: ", "))"
+        line += " · an Airglide window last took the keyboard "
+            + (keyboardMoments.tookAt == nil ? "never" : "\(ago(keyboardMoments.tookAt, never: "")) (\(keyboardMoments.tookBy))")
+            + ", another app last came forward \(ago(keyboardMoments.appCameForwardAt, never: "never"))"
+        line += " · previous request ended \(ago(lastRequestEnd, never: "never"))"
         if let note { line += " · \(note)" }
         FileHandle.standardError.write(Data((line + "\n").utf8))
     }
@@ -960,8 +1067,8 @@ struct LiveDesktopDriver: DesktopDriver {
     }
 
     @MainActor func keyboardFocusPID() -> pid_t? {
-        // One of Airglide's own panels with the keyboard, told without asking Accessibility.
-        if let key = NSApp?.keyWindow, key.isVisible, key.styleMask.contains(.nonactivatingPanel) { return getpid() }
+        // One of Airglide's own windows with the keyboard, shown or hidden, told without asking Accessibility.
+        if NSApp?.keyWindow != nil { return getpid() }
         let system = AXUIElementCreateSystemWide()
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
@@ -975,6 +1082,38 @@ struct LiveDesktopDriver: DesktopDriver {
         // An Airglide window that has the keyboard gives it up, then the app is asked to take it.
         if let airglide = NSApp, airglide.isActive { airglide.deactivate() }
         NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+        OwnKeyboard.shared.appCameForward()
+    }
+
+    @MainActor func releaseOwnKeyboard() -> String? {
+        if let window = NSApp?.keyWindow {
+            let name = KeyReport.describe(window)
+            // The command field lets go of its focus, as when the bar folds, and a panel is hidden; the routes that
+            // send keys show the bar again when they end.
+            NotificationCenter.default.post(name: .releaseCommand, object: nil)
+            window.makeFirstResponder(nil)
+            if window.styleMask.contains(.nonactivatingPanel) { window.orderOut(nil) }
+            return name + " had the keyboard"
+        }
+        let moments = OwnKeyboard.shared
+        guard moments.mayHoldKeyboard else { return nil }
+        return "\(moments.tookBy) took the keyboard \(KeyReport.ago(moments.tookAt, never: "")) and no app has come forward since"
+    }
+
+    @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho {
+        let echo = KeyEcho()
+        let own = Int64(getpid())
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            guard event.keyCode == code, event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == own else {
+                return event
+            }
+            echo.noticed()
+            return nil
+        }
+        echo.onStop {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+        return echo
     }
 
     @MainActor func appName(pid: pid_t) -> String? {

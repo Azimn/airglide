@@ -376,6 +376,7 @@ final class Worker: Identifiable, ObservableObject {
     ) -> Bool {
         guard self.generation == generation else { return false }
         Timings.replied(result?.text)
+        KeyReport.requestEnded()
         task = nil
         self.result = result
         error = nil
@@ -399,6 +400,7 @@ final class Worker: Identifiable, ObservableObject {
     func fail(message: String, generation: UInt64, at now: Date = Date()) -> Bool {
         guard self.generation == generation else { return false }
         Timings.failed(message)
+        KeyReport.requestEnded()
         clearCursor()
         followUps.removeAll()
         task = nil

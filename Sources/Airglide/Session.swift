@@ -1614,6 +1614,10 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
+            // The bar lets go of the keyboard and stays out of the way while the keys go, as for a shortcut.
+            releaseBar()
+            setBarVisible(false)
+            defer { setBarVisible(true) }
             let seen = try await Calculator.enter(expression, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
@@ -1633,6 +1637,9 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Press \(keys) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
+            releaseBar()
+            setBarVisible(false)
+            defer { setBarVisible(true) }
             let seen = try await Calculator.press(keys, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
@@ -1678,6 +1685,8 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(step, worker: worker, required: review || question != nil, question: question)
             try await ActionPace.current.beforeInput()
+            // A click on "Allow once" gives the bar the keyboard; it lets go before the bar hides.
+            releaseBar()
             setBarVisible(false)
             defer { setBarVisible(true) }
             await Task.yield()

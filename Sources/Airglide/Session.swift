@@ -320,7 +320,9 @@ final class Session: ObservableObject {
             pendingWorker = nil
             pending = nil
         }
+        Timings.reviewStarted()
         let resolution = await reviewGate.requestApproval(request, workerID: worker.id)
+        Timings.reviewEnded()
         try Task.checkCancellation()
         guard case .approved(let ticket) = resolution else { throw UserIssue("Review dismissed.") }
         try reviewGate.consume(ticket, currentTarget: fingerprint(Workspace(desktop)))
@@ -539,6 +541,7 @@ final class Session: ObservableObject {
 
     func submit(_ input: String, spoken: Bool = false) {
         guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Timings.submitted(input, spoken: spoken) { [weak self] in self?.status ?? "" }
         if previewing { endPreview() }
         if !spoken {
             if listening {
@@ -848,6 +851,9 @@ final class Session: ObservableObject {
             return
         }
 
+        let timing = Timings.start(input, spoken: spoken, rule: sourceRule != nil, queued: fromQueue, route: Timings.route(
+            secondary: placement.secondary, tool: tool, edit: edit != nil, click: click != nil, open: target != nil, locate: locate,
+            calculate: direct?.action == .calculate, direct: direct != nil, local: local, native: nativeActions, movie: movieMode))
         let followUpAt = opening?.rest.map { rest -> Date in
             var request = QueuedRequest(input: rest, spoken: spoken, sourceRule: sourceRule)
             request.afterOpen = true
@@ -856,7 +862,7 @@ final class Session: ObservableObject {
         }
         let config = settings
         let display = desktop
-        worker.task = Task(priority: .userInitiated) {
+        worker.task = Timings.task(timing) { [self] in
             do {
                 let step: Action
                 if placement.secondary, let side = worker.side {
@@ -944,6 +950,7 @@ final class Session: ObservableObject {
     /// Starts what waits on an assistant once its task has ended, or else lets it close by itself.
     private func taskEnded(_ worker: Worker) {
         while !worker.running, workers.contains(where: { $0 === worker }), let next = worker.dequeue() {
+            Timings.resume(next.timing)
             runRequest(next.input, spoken: next.spoken, sourceRule: next.sourceRule, on: worker, fromQueue: true,
                        afterOpen: next.afterOpen)
         }

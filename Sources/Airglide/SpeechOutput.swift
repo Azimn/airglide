@@ -220,6 +220,7 @@ final class SpeechOutput: ObservableObject {
     }
 
     private func start(_ item: SpeechItem) {
+        Timings.speechRequested()
         generation &+= 1
         let token = generation
         lastError = nil
@@ -332,6 +333,7 @@ final class SpeechOutput: ObservableObject {
     }
 
     private func beginSpeaking(_ item: SpeechItem) {
+        Timings.speechStarted()
         if !listeningGated {
             listeningGated = true
             onListeningGateChange?(true)

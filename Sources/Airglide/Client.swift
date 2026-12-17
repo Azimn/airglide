@@ -108,6 +108,7 @@ struct Client {
 
     private func send(_ request: URLRequest) async throws -> Data {
         try Task.checkCancellation()
+        let call = Timings.modelCall(request, provider: settings.provider, model: settings.model)
         let data: Data
         let response: URLResponse
         do {
@@ -117,6 +118,7 @@ struct Client {
             let outcome = ProviderLimitParser.classify(error: error, provider: settings.provider)
             throw ProviderLimitParser.userIssue(from: outcome) ?? error
         }
+        call?.received(data, response: response)
         guard let response = response as? HTTPURLResponse else { throw UserIssue("No HTTP response.") }
         if let onUsage {
             try Task.checkCancellation()

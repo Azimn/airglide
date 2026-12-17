@@ -98,13 +98,17 @@ struct ModelRecommendation: Codable, Equatable, Hashable, Sendable {
     let reason: String
     let gaps: [String]
     let provenance: CapabilityProvenance
+    /// The reasoning effort suggested with the model, or nil for the provider's default.
+    var effort: String? = nil
 
+    /// The settings with this model. A suggested effort fills only an effort not chosen yet.
     func applied(to settings: Settings) -> Settings {
         var updated = settings
         updated.provider = provider
         updated.model = modelID
         updated.screenContext = screenContext
         updated.allowActions = allowActions
+        if updated.effort == nil { updated.effort = effort }
         return updated
     }
 }
@@ -274,7 +278,8 @@ enum ProviderCatalog {
                 )
             }
 
-            let recommendation = makeRecommendation(provider: settings.provider, candidates: sorted, currentModel: settings.model)
+            let recommendation = makeRecommendation(provider: settings.provider, candidates: sorted, currentModel: settings.model,
+                                                    host: listURL.host)
             let recommended = recommendation.flatMap { rec in sorted.first { $0.id == rec.modelID } }
             var gaps = recommendation?.gaps ?? []
             if !settings.model.isEmpty, sorted.first(where: { $0.id == settings.model }) == nil {
@@ -1075,12 +1080,19 @@ enum ProviderCatalog {
         return total
     }
 
+    /// The model suggested on OpenAI's own endpoint when the key lists it, with low reasoning effort,
+    /// which answers sooner than its default. Other endpoints, local servers included, keep the provider default.
+    static let openAISuggestion = (host: "api.openai.com", model: "gpt-6-luna", effort: "low")
+
     private static func makeRecommendation(
         provider: Provider,
         candidates: [ModelCandidate],
-        currentModel: String
+        currentModel: String,
+        host: String? = nil
     ) -> ModelRecommendation? {
-        guard let best = candidates.first(where: { $0.availability != .unavailable }) else { return nil }
+        let suggested = (provider == .chat || provider == .tools) && host?.lowercased() == openAISuggestion.host
+            ? candidates.first(where: { $0.id == openAISuggestion.model && $0.availability != .unavailable }) : nil
+        guard let best = suggested ?? candidates.first(where: { $0.availability != .unavailable }) else { return nil }
         let screenContext = provider != .tools && best.capabilities.vision.isSupported
         // Sight unknown is not "cannot act": actions run through Accessibility without screen context.
         let allowActions = provider != .tools && (screenContext ? best.capabilities.desktopActions.isSupported
@@ -1106,7 +1118,8 @@ enum ProviderCatalog {
             allowActions: allowActions,
             reason: reason,
             gaps: gaps,
-            provenance: best.capabilities.vision.provenance == .apiMetadata ? .apiMetadata : best.provenance
+            provenance: best.capabilities.vision.provenance == .apiMetadata ? .apiMetadata : best.provenance,
+            effort: suggested == nil ? nil : openAISuggestion.effort
         )
     }
 

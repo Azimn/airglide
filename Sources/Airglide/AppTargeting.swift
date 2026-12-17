@@ -76,7 +76,7 @@ struct AppEntry: Equatable, Sendable {
 }
 
 enum WindowContentState: Equatable, Sendable {
-    case usable(window: WindowState, menuTitle: String?, controlCount: Int, accessibilityVerified: Bool)
+    case usable(window: WindowState, menuTitle: String?, accessibilityVerified: Bool)
     case wrongApp(actualName: String, actualBundle: String?, actualWindowTitle: String?)
     case noVisibleWindow
     case loading(reason: String)
@@ -328,7 +328,7 @@ enum AppPromptParser {
                       isNavigationVerb: matchedVerb.navigation)
     }
 
-    private static let stepMarkers = [" and then ", ", then ", ", and ", " then ", " and "]
+    static let stepMarkers = [" and then ", ", then ", ", and ", " then ", " and "]
 
     /// Splits "open Calculator and add 2 and 2" at its first "and" or "then" when the words before it
     /// open an app on their own. The rest keeps its wording.
@@ -1175,7 +1175,6 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
         let axTrusted = AXIsProcessTrusted()
         var menuTitle: String?
         var windowTitle = primary.title
-        var controlCount = 0
 
         if axTrusted {
             let appElement = AXUIElementCreateApplication(primary.pid)
@@ -1184,7 +1183,6 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
             if let axTitle = Self.readFocusedWindowTitle(appElement), !axTitle.isEmpty {
                 windowTitle = axTitle
             }
-            controlCount = Self.countShallowControls(appElement, limit: 24)
         }
 
         if let menuTitle, !menuTitle.isEmpty,
@@ -1211,7 +1209,6 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
         return .usable(
             window: primary,
             menuTitle: menuTitle,
-            controlCount: controlCount,
             accessibilityVerified: axTrusted
         )
     }
@@ -1252,39 +1249,6 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
             return nil
         }
         return titleRef as? String
-    }
-
-    private static func countShallowControls(_ appElement: AXUIElement, limit: Int) -> Int {
-        var windowRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
-              let windowRef, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return 0 }
-        let root = windowRef as! AXUIElement
-        var queue: [(AXUIElement, Int)] = [(root, 0)]
-        var visited = 0
-        var interactive = 0
-        let roles: Set<String> = [
-            kAXButtonRole as String, kAXTextFieldRole as String, kAXTextAreaRole as String,
-            kAXCheckBoxRole as String, kAXRadioButtonRole as String, kAXPopUpButtonRole as String,
-            kAXMenuButtonRole as String, kAXSliderRole as String, "AXLink", "AXTab"
-        ]
-        while !queue.isEmpty && visited < limit {
-            let (node, depth) = queue.removeFirst()
-            visited += 1
-            var roleRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &roleRef) == .success,
-               let role = roleRef as? String, roles.contains(role) {
-                interactive += 1
-            }
-            guard depth < 3 else { continue }
-            var childrenRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-               let children = childrenRef as? [AXUIElement] {
-                for child in children.prefix(8) where queue.count + visited < limit {
-                    queue.append((child, depth + 1))
-                }
-            }
-        }
-        return interactive
     }
 
     private static func menuClearlyMismatches(menuTitle: String, targetName: String) -> Bool {

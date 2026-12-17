@@ -312,6 +312,11 @@ struct ObservationPolicy: Equatable, Sendable {
         )
     }
 
+    /// Whether a difference counts as a change: enough of the whole screen, or enough of the region around the target.
+    func counts(_ diff: PixelDiff) -> Bool {
+        diff.ratio >= minChangedFraction || (diff.regionRatio ?? 0) >= minRegionChangedFraction
+    }
+
     func focused(around normalizedPoint: CGPoint?, radius: Double = 0.08) -> ObservationPolicy {
         guard focusRegion == nil, let point = normalizedPoint else { return self }
         var copy = self
@@ -321,6 +326,72 @@ struct ObservationPolicy: Equatable, Sendable {
         let maxY = min(1, point.y + radius)
         copy.focusRegion = CGRect(x: minX, y: minY, width: max(0.01, maxX - minX), height: max(0.01, maxY - minY))
         return copy
+    }
+}
+
+/// When a request may end right after the action its model marked as the last one, with that action's message and
+/// no further look at the screen. Airglide's own check after the action has to confirm the action took effect.
+/// Short of that, the model looks at the screen again, as it does after every other action.
+enum LastStep {
+    /// The sentence that offers the mark, in the instruction for a model that sees the screen and may act.
+    /// A model working from the control list alone is not offered it: without a screenshot nothing can confirm it.
+    static let instruction = #"Add "last":true to an action only when that one action completes the request and its message already tells the user the result."#
+
+    /// What Airglide saw of a marked action.
+    enum Check: Equatable {
+        /// The screen held still until the action and then changed, in the same app, with no new window.
+        case confirmed
+        /// Nothing changed, or something changed that the action may not have done.
+        case unconfirmed
+    }
+
+    /// Whether the mark can count, before the action runs: only on a click, typing or a key that carries a message
+    /// for the user, never on a step asked for again, and never on the first action of a request that asks for more
+    /// than one thing. A scroll never ends a request this way, because a page that moved says nothing about whether
+    /// it moved far enough. Switching apps is a step of its own and never ends one.
+    static func applies(to proposed: Action, request: String, actionsBefore: Int, retried: Bool) -> Bool {
+        guard proposed.last?.isSet == true, !retried, [.click, .type, .key].contains(proposed.action),
+              let message = proposed.message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return false }
+        return actionsBefore > 0 || !asksForSeveralThings(request)
+    }
+
+    /// True when the request has more than one part, split where "open Safari and search for weather" is split.
+    static func asksForSeveralThings(_ request: String) -> Bool {
+        AppPromptParser.stepMarkers.contains { request.range(of: $0, options: .caseInsensitive) != nil }
+    }
+
+    /// The check after a marked action ran.
+    /// - Parameters:
+    ///   - seen: the thumbnail of the screenshot the model chose the action from.
+    ///   - before: the thumbnail taken just before the action.
+    ///   - after: the last thumbnail the observation after the action took, with that observation's outcome.
+    ///   - policy: the observation's own rule for what counts as a change.
+    ///   - workspace: the front app and the windows just before the action and after the observation.
+    static func check(seen: [UInt8], before: [UInt8], after: [UInt8], outcome: ObservationOutcome,
+                      policy: ObservationPolicy, workspace: (before: Workspace, after: Workspace)) -> Check {
+        guard outcome == .changed, !seen.isEmpty, seen.count == before.count, before.count == after.count else {
+            return .unconfirmed
+        }
+        func changed(_ from: [UInt8], _ to: [UInt8]) -> Bool {
+            policy.counts(PixelDiff.compute(before: from, after: to, threshold: policy.pixelThreshold, region: policy.focusRegion))
+        }
+        // A screen that moved by itself before the action could have made the change as well.
+        guard !changed(seen, before), changed(before, after) else { return .unconfirmed }
+        // Another app in front, or a new window such as a dialog asking to confirm, can mean the request is not done.
+        let front = workspace.before.front
+        func windows(_ state: Workspace) -> Set<CGWindowID> {
+            Set(state.windows.filter { $0.pid == front }.map(\.id))
+        }
+        guard workspace.after.front == front, windows(workspace.after).isSubset(of: windows(workspace.before)) else {
+            return .unconfirmed
+        }
+        return .confirmed
+    }
+
+    /// The reply that ends the request: the marked action's own message and style.
+    static func reply(to step: Action) -> Action {
+        Action(action: .done, message: step.message, style: step.style)
     }
 }
 
@@ -700,6 +771,9 @@ struct ActionExecutionResult: Equatable, Sendable {
     let attempts: Int
 }
 
+/// Takes one observation sample: the screen's 128 by 80 grayscale thumbnail, with no picture encoded.
+typealias ObservationSampler = @Sendable () async throws -> [UInt8]
+
 protocol DesktopDriver: Sendable {
     @MainActor func isAccessibilityTrusted() -> Bool
     func isScreenCaptureAuthorized() -> Bool
@@ -709,6 +783,8 @@ protocol DesktopDriver: Sendable {
     @MainActor func hasVisibleWindow(pid: pid_t, windowID: CGWindowID?, in bounds: CGRect) -> Bool
     @MainActor func verifyHit(_ point: CGPoint, pid: pid_t) throws
     func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8])
+    /// The samples of one observation, each a thumbnail made the way `captureScreen` makes its own, so the two compare.
+    func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler
     @MainActor func postMouseMove(to point: CGPoint) throws
     @MainActor func postMouseClick(at point: CGPoint, button: MouseButton, clicks: Int, modifiers: KeyModifiers) throws
     @MainActor func postMouseDown(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws
@@ -718,6 +794,27 @@ protocol DesktopDriver: Sendable {
     @MainActor func postKeyDown(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws
     @MainActor func postKeyUp(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws
     @MainActor func insertAXText(_ text: String, into pid: pid_t) throws -> Bool
+}
+
+extension DesktopDriver {
+    /// A driver without a cheaper way samples with whole captures.
+    func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler {
+        { try await self.captureScreen(displayID: displayID, expectedBounds: expectedBounds).pixels }
+    }
+}
+
+/// A value looked up on first use and kept for the uses after it, as one observation keeps its capture filter.
+/// A lookup that fails is not kept.
+final class KeptLookup<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var kept: Value?
+
+    func value(_ lookup: () async throws -> Value) async throws -> Value {
+        if let kept = lock.withLock({ kept }) { return kept }
+        let value = try await lookup()
+        lock.withLock { kept = value }
+        return value
+    }
 }
 
 struct LiveDesktopDriver: DesktopDriver {
@@ -760,6 +857,31 @@ struct LiveDesktopDriver: DesktopDriver {
     }
 
     func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8]) {
+        let filter = try await Self.filter(displayID: displayID, expectedBounds: expectedBounds)
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter,
+                                                               configuration: Self.configuration(for: expectedBounds))
+        guard let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.82]) else {
+            throw UserIssue("Unable to encode screen.")
+        }
+        return (data, Self.thumbnail(of: image))
+    }
+
+    /// Samples are captured at the screenshot's size and shrunk the same way, so a sample of an unchanged screen
+    /// matches the screenshot's thumbnail. They encode no picture, and the display and Airglide's own windows are
+    /// looked up for the first sample only.
+    func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler {
+        let lookup = KeptLookup<SCContentFilter>()
+        return {
+            let filter = try await lookup.value { try await Self.filter(displayID: displayID, expectedBounds: expectedBounds) }
+            guard CGDisplayBounds(displayID) == expectedBounds else { throw UserIssue("Display changed. Reopen Airglide.") }
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter,
+                                                                   configuration: Self.configuration(for: expectedBounds))
+            return Self.thumbnail(of: image)
+        }
+    }
+
+    /// The display without Airglide's own windows.
+    private static func filter(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> SCContentFilter {
         guard CGPreflightScreenCaptureAccess() else {
             throw UserIssue("Allow Screen Recording in System Settings, then reopen Airglide.")
         }
@@ -771,16 +893,21 @@ struct LiveDesktopDriver: DesktopDriver {
         guard let app = content.applications.first(where: { $0.processID == getpid() }) else {
             throw UserIssue("Could not exclude Airglide from capture. Reopen the overlay.")
         }
-        let filter = SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: [])
+        return SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: [])
+    }
+
+    /// A capture of the whole display with its long edge at most 1600, without the pointer.
+    private static func configuration(for bounds: CGRect) -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
-        let scale = min(1, 1600 / max(expectedBounds.width, expectedBounds.height))
-        config.width = Int((expectedBounds.width * scale).rounded())
-        config.height = Int((expectedBounds.height * scale).rounded())
+        let scale = min(1, 1600 / max(bounds.width, bounds.height))
+        config.width = Int((bounds.width * scale).rounded())
+        config.height = Int((bounds.height * scale).rounded())
         config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        guard let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.82]) else {
-            throw UserIssue("Unable to encode screen.")
-        }
+        return config
+    }
+
+    /// The 128 by 80 grayscale thumbnail that observations compare.
+    private static func thumbnail(of image: CGImage) -> [UInt8] {
         var pixels = [UInt8](repeating: 0, count: 128 * 80)
         pixels.withUnsafeMutableBytes { buffer in
             let context = CGContext(
@@ -795,7 +922,7 @@ struct LiveDesktopDriver: DesktopDriver {
             context?.interpolationQuality = .medium
             context?.draw(image, in: CGRect(x: 0, y: 0, width: 128, height: 80))
         }
-        return (data, pixels)
+        return pixels
     }
 
     @MainActor func postMouseMove(to point: CGPoint) throws {

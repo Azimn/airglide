@@ -106,8 +106,7 @@ private final class MockWorkspaceDriver: WorkspaceDriver {
                 return .existingTabMismatch(actualTitle: window.title, expectedTitle: expectedTitle)
             }
         }
-        return .usable(window: window, menuTitle: axTrusted ? target.name : nil,
-                       controlCount: axTrusted ? 6 : 0, accessibilityVerified: axTrusted)
+        return .usable(window: window, menuTitle: axTrusted ? target.name : nil, accessibilityVerified: axTrusted)
     }
 
     func sleep(_ duration: Duration) async throws {
@@ -451,7 +450,7 @@ final class WorkspaceTargetingTests: XCTestCase {
             .init(running: [], workspace: Workspace(front: 10, frontName: "Finder", frontBundle: "com.apple.finder", windows: [])),
             .init(running: [launching], workspace: frontWS),
             .init(running: [launched], workspace: frontWS, contentOverride: .loading(reason: "camera preview initializing")),
-            .init(running: [launched], workspace: frontWS, contentOverride: .usable(window: win, menuTitle: "Photo Booth", controlCount: 4, accessibilityVerified: true))
+            .init(running: [launched], workspace: frontWS, contentOverride: .usable(window: win, menuTitle: "Photo Booth", accessibilityVerified: true))
         ])
 
         var policy = AppLaunchPolicy.default
@@ -551,10 +550,9 @@ final class WorkspaceTargetingTests: XCTestCase {
         driver.axTrusted = false
 
         let outcome = try await notes.openWithOutcome(bounds: screenBounds, driver: driver)
-        if case let .usable(window, menuTitle, controlCount, axVerified) = outcome.content {
+        if case let .usable(window, menuTitle, axVerified) = outcome.content {
             XCTAssertEqual(window.pid, 88)
             XCTAssertNil(menuTitle)
-            XCTAssertEqual(controlCount, 0)
             XCTAssertFalse(axVerified)
         } else {
             XCTFail("Expected usable outcome with accessibilityVerified=false, got \(outcome.content)")

@@ -461,8 +461,7 @@ final class FirstTryBenchmark: XCTestCase {
         server.state.begin(request, provider: path.provider, shape: shape)
         run.hadReply = session.reply != nil
         // The listener runs only words it judges a whole request; others wait as a draft.
-        switch TaskCompleteness.judge(form, minimumWords: VoiceEndpoint.Timing().minimumWords,
-                                      isCommand: { session.recognizesCommand($0) }) {
+        switch TaskCompleteness.judge(form, isCommand: { session.recognizesCommand($0) }) {
         case .complete: run.heard = "complete"
         case .incomplete: run.heard = "incomplete"
         case .filler: run.heard = "filler"

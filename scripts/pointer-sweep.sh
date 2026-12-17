@@ -12,6 +12,9 @@ marker=$(mktemp)
 status=0
 
 swiftc -O -o "$out/sweep" scripts/pointer-sweep.swift || exit 1
+# "exec" starts the binary from this shell; "open" starts the app through Launch Services,
+# as a double click in the Finder does, with its own privacy permissions.
+via=exec
 
 run() {
     local name=$1 finished=$2 mode=$3
@@ -19,8 +22,24 @@ run() {
     echo "::group::Pointer sweep: $name"
     defaults write io.github.castor639.airglide finishedAccessSetup -bool "$finished"
     mkdir -p "$out/$name"
-    "$binary" "$@" > "$out/$name/app.log" 2>&1 &
-    local pid=$!
+    local pid=
+    if [ "$via" = open ]; then
+        open -n -F --stdout "$out/$name/app.log" --stderr "$out/$name/app-errors.log" dist/Airglide.app --args "$@" \
+            || open -n -F dist/Airglide.app --args "$@"
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            pid=$(pgrep -nx Airglide) && break
+            sleep 0.5
+        done
+        if [ -z "$pid" ]; then
+            echo "The app did not start through Launch Services."
+            status=1
+            echo "::endgroup::"
+            return
+        fi
+    else
+        "$binary" "$@" > "$out/$name/app.log" 2>&1 &
+        pid=$!
+    fi
     sleep 4
     if ! kill -0 "$pid" 2>/dev/null; then
         echo "The app did not stay up after launch."
@@ -38,12 +57,17 @@ run() {
     fi
     echo "--- app output"
     tail -n 60 "$out/$name/app.log"
+    [ -f "$out/$name/app-errors.log" ] && tail -n 60 "$out/$name/app-errors.log"
     echo "::endgroup::"
 }
 
 run overlay true idle
 run preview true idle --demo
-run first-launch false idle
+# The first-run window: where it opens, whether it has the keyboard, and whether one click acts.
+run first-launch false setup --window-report
+via=open
+run first-launch-opened false setup-only --window-report
+via=exec
 # Work in progress while the pointer moves: previews, replies, two assistants,
 # an app opening, coaching, a pending review and listening without a microphone.
 run tasks true tasks

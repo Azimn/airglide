@@ -1,4 +1,4 @@
-second windows build of airglide, still an early beta for x64 pcs on windows 10 (2004 or later) and windows 11. this one fixes what people ran into with 0.1.0: the pie chart that came out as a donut, everyday requests that did nothing, and too many prompts.
+second windows build of airglide, still an early beta for x64 pcs on windows 10 (2004 or later) and windows 11. this one fixes what people ran into with 0.1.0: the pie chart that came out as a donut, everyday requests that did nothing, and too many prompts. tested on windows server 2022.
 
 the mac app is in the [latest mac release](https://github.com/castor639/airglide/releases/latest).
 

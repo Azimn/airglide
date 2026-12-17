@@ -11,12 +11,13 @@ enum SelectionImport: String {
     case analytics = "use selected analytics"
 
     /// The phrase typed or spoken, in any case and with the punctuation a speech recognizer adds.
-    /// Whisper also writes "chart selected table" as "chart select a table".
+    /// Whisper also writes "chart selected table" as "chart select a table". People say "chart the selected table",
+    /// "please chart the selected table" or "make a chart of the selected table" too.
     init?(phrase: String) {
-        let words = CommandPhrase.normalized(phrase)
+        let words = CommandPhrase.normalized(CommandPhrase.droppingClosers(phrase))
         if let exact = SelectionImport(rawValue: words) {
             self = exact
-        } else if words.wholeMatch(of: #/chart select(?:ed)? (?:a |the )?tables?/#) != nil {
+        } else if words.wholeMatch(of: #/(?:(?:please|can you|could you) )?(?:chart|(?:make|draw|create) a (?:bar )?chart (?:of|from)) (?:the |this |my )?select(?:ed)? (?:a |the )?tables?/#) != nil {
             self = .chart
         } else {
             return nil

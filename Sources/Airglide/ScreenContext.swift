@@ -585,7 +585,9 @@ struct TargetQuery: Equatable, Sendable {
         }
 
         // 1. Locate / guidance queries (SD-66: "Where is the Subscribe button on the show's YouTube page?")
-        if let match = trimmed.wholeMatch(of: Self.locatePattern),
+        // "Where is the Save button please" asks for Save, as a click does. Labels such as "No thanks" keep their words.
+        let located = CommandPhrase.droppingClosers(trimmed, keeping: ["thanks", "thank you", "now"])
+        if let match = located.wholeMatch(of: Self.locatePattern),
            let rawTarget = match[1].substring {
             let cleaned = Self.stripQuotes(String(rawTarget))
             guard !cleaned.isEmpty, cleaned.count <= 80 else { return nil }

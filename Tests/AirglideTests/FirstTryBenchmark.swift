@@ -59,6 +59,14 @@ final class BenchRecorder {
     }
 
     func answer(_ step: PlannedStep) -> Action? {
+        if case .calculatorKeys = step, !BenchText.same(front, "Calculator") {
+            // Away from Calculator the app looks at the real front app, which in this test process is not Calculator.
+            return nil
+        }
+        if case .tool(.visual(.startLiveDiagram(let title))) = step {
+            // The stand-in draws nothing, so the diagram the start begins is begun here, without its window.
+            _ = session?.selected?.visual.startLiveDiagram(title: title)
+        }
         var effect = Self.effect(of: step, prompt: session?.selected?.title ?? "", front: front)
         if case .command(let command) = step, noEarlierChart, Self.chartKinds.contains(command.action.rawValue),
            command.labels == nil, command.values == nil {
@@ -73,6 +81,7 @@ final class BenchRecorder {
             return nil
         }
         effects.append(effect)
+        effects += Self.followingEffects(of: step, after: effect)
         if let opened = effect.openedApp {
             // What follows reaches the app that came forward.
             state?.markOpened()
@@ -189,6 +198,9 @@ final class BenchRecorder {
             } else {
                 effect.error = "Specify one recipient email address."
             }
+        case .draftPreview:
+            effect = BenchEffect("show the newest unsent draft in Finder")
+            effect.openedApp = "Finder"
         case .visual(let intent):
             effect = BenchEffect("drawing \(intent)")
             switch intent {
@@ -429,7 +441,15 @@ final class FirstTryBenchmark: XCTestCase {
             session.stop()
         }
         var run = BenchRun(form: form)
-        if let after = request.setup.after, let earlier = list[after] {
+        // A follow-up runs after every request before it in turn, as a diagram topic after the topics and the live
+        // diagram it builds on.
+        var chain: [BenchRequest] = []
+        var next = request.setup.after.flatMap { list[$0] }
+        while let earlier = next, chain.count < 8 {
+            chain.insert(earlier, at: 0)
+            next = earlier.setup.after.flatMap { list[$0] }
+        }
+        for earlier in chain {
             recorder.reset(noEarlierChart: false)
             server.state.begin(earlier, provider: path.provider, shape: .ideal)
             session.submit(earlier.say, spoken: true)

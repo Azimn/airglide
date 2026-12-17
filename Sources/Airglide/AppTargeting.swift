@@ -591,6 +591,14 @@ struct AppCatalog {
     @MainActor
     func resolve(_ prompt: String) -> AppResolution {
         guard let parsed = AppPromptParser.parse(prompt) else { return .notAnAppRequest }
+        let resolution = resolve(parsed: parsed)
+        // "Show me the weather in Paris" asks to see something, so it asks for an app only when it names one outright.
+        if parsed.verb == "show me", resolution.isUncertain { return .notAnAppRequest }
+        return resolution
+    }
+
+    @MainActor
+    private func resolve(parsed: AppPromptParser.Parsed) -> AppResolution {
         let query = parsed.query
         let lowerQuery = query.lowercased()
         let normalizedQuery = Self.normalize(query)

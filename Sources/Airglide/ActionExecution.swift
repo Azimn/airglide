@@ -543,13 +543,16 @@ final class HumanTakeoverMonitor {
             }
         }
         if let idleSeconds = probe.secondsSinceLastHardwareInput().flatMap(Self.inputAge) {
-            let withinSyntheticGrace: Bool
+            // Airglide posts its keys where a keyboard's go, so they count as hardware input too. Input is a person's
+            // only when it came after Airglide's own last input, not when it is that input.
+            let ownInput: Bool
             if let lastSyntheticInputAt {
-                withinSyntheticGrace = (current - lastSyntheticInputAt) <= syntheticGraceWindow
+                let since = current - lastSyntheticInputAt
+                ownInput = since <= syntheticGraceWindow || idleSeconds + Self.ownInputSlack >= since.inSeconds
             } else {
-                withinSyntheticGrace = false
+                ownInput = false
             }
-            if !withinSyntheticGrace && idleSeconds <= Self.hardwareInputWindow {
+            if !ownInput && idleSeconds <= Self.hardwareInputWindow {
                 let event = HumanTakeoverEvent(
                     kind: .hardwareInput,
                     detectedAt: current,
@@ -565,6 +568,8 @@ final class HumanTakeoverMonitor {
 
     /// Physical input younger than this, outside the synthetic grace window, means a person is acting.
     static let hardwareInputWindow = 0.12
+    /// How much later than Airglide's own record of its last input the system may date that same input, in seconds.
+    static let ownInputSlack = 0.025
 
     /// A usable age in seconds, or nil for a reading that cannot be an age. macOS reports
     /// event types it has never seen with very large values; scripted probes can say anything.
@@ -794,10 +799,22 @@ protocol DesktopDriver: Sendable {
     @MainActor func keyboardFocusPID() -> pid_t?
     /// Asks the app to come to the front and take the keyboard.
     @MainActor func bringToFront(pid: pid_t)
+    /// Makes Airglide's own window let go of the keyboard when it has it, or may still have it: a panel that took the
+    /// keyboard without bringing Airglide to the front can keep it after it is hidden, until an app comes forward.
+    /// Says which window had it, or nil when none did.
+    @MainActor func releaseOwnKeyboard() -> String?
+    /// Starts noticing a key Airglide posts with this code that comes back to Airglide itself instead of reaching the
+    /// app. Such a key is dropped there, so it does nothing in Airglide.
+    @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho
     /// The app's name, for what Airglide says.
     @MainActor func appName(pid: pid_t) -> String?
+    /// The app's bundle identifier, which tells a password dialog or Spotlight holding the keyboard.
+    @MainActor func appBundle(pid: pid_t) -> String?
     /// How many windows the app has, and its focused window's title and tabs, read over Accessibility.
     @MainActor func windowShape(pid: pid_t) -> WindowShape?
+    /// Finds the page the keyboard scrolls in the app's focused window and returns a reading of where it is scrolled,
+    /// which reads the same scroll bar and line each time. Nil when no page is found within the walk's bounds.
+    @MainActor func pageReader(pid: pid_t) -> PageReader?
     @MainActor func postMouseMove(to point: CGPoint) throws
     @MainActor func postMouseClick(at point: CGPoint, button: MouseButton, clicks: Int, modifiers: KeyModifiers) throws
     @MainActor func postMouseDown(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws
@@ -812,8 +829,12 @@ protocol DesktopDriver: Sendable {
 extension DesktopDriver {
     @MainActor func keyboardFocusPID() -> pid_t? { frontmostPID() }
     @MainActor func bringToFront(pid: pid_t) {}
+    @MainActor func releaseOwnKeyboard() -> String? { nil }
+    @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho { KeyEcho() }
     @MainActor func appName(pid: pid_t) -> String? { nil }
+    @MainActor func appBundle(pid: pid_t) -> String? { nil }
     @MainActor func windowShape(pid: pid_t) -> WindowShape? { nil }
+    @MainActor func pageReader(pid: pid_t) -> PageReader? { nil }
 
     /// A driver without a cheaper way samples with whole captures.
     func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler {
@@ -832,6 +853,72 @@ final class KeptLookup<Value>: @unchecked Sendable {
         let value = try await lookup()
         lock.withLock { kept = value }
         return value
+    }
+}
+
+/// Notices that a key Airglide posted came back to Airglide itself, as it does while one of Airglide's own windows
+/// still has the keyboard: then the key reached nothing else.
+final class KeyEcho: @unchecked Sendable {
+    private let lock = NSLock()
+    private var came = false
+    private var ending: (() -> Void)?
+
+    var cameBack: Bool { lock.withLock { came } }
+
+    func noticed() { lock.withLock { came = true } }
+
+    /// What stops the watch; it runs once, at `stop()`.
+    func onStop(_ body: @escaping () -> Void) { lock.withLock { ending = body } }
+
+    func stop() {
+        let body = lock.withLock { () -> (() -> Void)? in
+            defer { ending = nil }
+            return ending
+        }
+        body?()
+    }
+}
+
+/// When one of Airglide's own windows last took the keyboard, and when another app last came to the front. A panel
+/// takes the keyboard without bringing Airglide to the front, as when its mark, its field or "Allow once" is clicked,
+/// and the keyboard can stay with Airglide after the panel is hidden, until an app comes forward.
+@MainActor
+final class OwnKeyboard {
+    static let shared = OwnKeyboard()
+    private(set) var tookAt: ContinuousClock.Instant?
+    private(set) var tookBy = ""
+    private(set) var appCameForwardAt: ContinuousClock.Instant?
+    private var watching = false
+
+    func start() {
+        guard !watching else { return }
+        watching = true
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { note in
+            guard let window = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated { OwnKeyboard.shared.took(by: KeyReport.describe(window)) }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                          object: nil, queue: .main) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let app, app.processIdentifier != getpid() else { return }
+            MainActor.assumeIsolated { OwnKeyboard.shared.appCameForward() }
+        }
+    }
+
+    func took(by window: String, at now: ContinuousClock.Instant = .now) {
+        tookAt = now
+        tookBy = window
+    }
+
+    /// An app came to the front, or was asked to take the keyboard back.
+    func appCameForward(at now: ContinuousClock.Instant = .now) {
+        appCameForwardAt = now
+    }
+
+    /// Whether an Airglide window took the keyboard after the last time an app came to the front.
+    var mayHoldKeyboard: Bool {
+        guard let tookAt else { return false }
+        return appCameForwardAt.map { $0 < tookAt } ?? true
     }
 }
 
@@ -857,14 +944,35 @@ enum KeyStroke {
 }
 
 /// `--key-report`: lines on standard error around each key Airglide sends, saying which app is in front, which app
-/// and window have the keyboard, and Airglide's own state. Without the option nothing is read or written.
+/// and window have the keyboard, and Airglide's own state: its key window, each of its panels, when one of its windows
+/// last took the keyboard, and how long ago the previous request ended. Without the option nothing is read or written.
 enum KeyReport {
     static let enabled = CommandLine.arguments.contains("--key-report")
+    /// When the last request ended, with its reply or its error.
+    @MainActor private(set) static var lastRequestEnd: ContinuousClock.Instant?
+
+    @MainActor
+    static func requestEnded(at now: ContinuousClock.Instant = .now) {
+        lastRequestEnd = now
+    }
 
     /// A line about a route that sends keys, as where the Calculator route started and how it ended.
     static func route(_ text: @autoclosure () -> String) {
         guard enabled else { return }
         FileHandle.standardError.write(Data(("key report: " + text() + "\n").utf8))
+    }
+
+    /// A window as the report names it: its class and its title.
+    @MainActor
+    static func describe(_ window: NSWindow) -> String {
+        "\(type(of: window)) \"\(window.title)\""
+    }
+
+    /// How long ago something happened, as "312 ms ago", or what to say when it never did.
+    static func ago(_ instant: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now, never: String) -> String {
+        guard let instant else { return never }
+        let elapsed = (now - instant).components
+        return "\(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000) ms ago"
     }
 
     @MainActor
@@ -877,8 +985,12 @@ enum KeyReport {
         }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let keyboard = LiveDesktopDriver().keyboardFocusPID()
+        let own = NSApp?.keyWindow
         var focusedWindow = "unknown"
-        if let keyboard {
+        if keyboard == getpid() {
+            // Airglide never asks Accessibility about itself from its main thread: that waits for itself.
+            focusedWindow = own.map { describe($0) } ?? "none"
+        } else if let keyboard {
             let element = AXUIElementCreateApplication(keyboard)
             AXUIElementSetMessagingTimeout(element, 0.2)
             var window: CFTypeRef?
@@ -891,12 +1003,19 @@ enum KeyReport {
                 focusedWindow = "none"
             }
         }
-        let own = NSApp?.keyWindow
-        let ownName = own.map { $0.title.isEmpty ? String(describing: type(of: $0)) : "\"" + $0.title + "\"" } ?? "none"
-        let bar = NSApp?.windows.contains { $0.isVisible && $0.canBecomeKey && $0.styleMask.contains(.nonactivatingPanel) } ?? false
+        let ownName = own.map { describe($0) + ($0.isVisible ? " visible" : " hidden") } ?? "none"
+        let panels = (NSApp?.windows ?? []).filter { $0 is NSPanel || $0.canBecomeKey }.map { window in
+            describe(window) + " visible \(window.isVisible ? "yes" : "no") key \(window.isKeyWindow ? "yes" : "no")"
+        }
+        let keyboardMoments = OwnKeyboard.shared
         var line = "key report: \(moment) \(KeyStroke.name(code, modifiers)) flags \(KeyStroke.flags(code, modifiers).rawValue)"
         line += " tap \(tap) · target \(app(pid)) · front \(app(front)) · keyboard \(app(keyboard)) window \(focusedWindow)"
-        line += " · Airglide active \(NSApp?.isActive == true ? "yes" : "no"), key window \(ownName), bar visible \(bar ? "yes" : "no")"
+        line += " · Airglide active \(NSApp?.isActive == true ? "yes" : "no"), key window \(ownName)"
+        line += " · panels \(panels.isEmpty ? "none" : panels.joined(separator: ", "))"
+        line += " · an Airglide window last took the keyboard "
+            + (keyboardMoments.tookAt == nil ? "never" : "\(ago(keyboardMoments.tookAt, never: "")) (\(keyboardMoments.tookBy))")
+            + ", another app last came forward \(ago(keyboardMoments.appCameForwardAt, never: "never"))"
+        line += " · previous request ended \(ago(lastRequestEnd, never: "never"))"
         if let note { line += " · \(note)" }
         FileHandle.standardError.write(Data((line + "\n").utf8))
     }
@@ -907,8 +1026,54 @@ enum KeyReport {
 struct WindowShape: Equatable, Sendable {
     var windows: Int
     var title: String?
+    /// How many tabs the focused window's tab bar has, counted; nil when they were not counted.
     var tabs: Int?
+    /// Whether the keyboard goes to a text field, or nil when Accessibility gives no focused element.
+    var typing: Bool? = nil
+    /// Which tab is in front, by its place in the tab bar from 0, when the tabs were counted and one shows as chosen.
+    var selectedTab: Int? = nil
+    /// The walk through the window's controls looked at all of them and found no tab bar, as in a Safari window with
+    /// one tab.
+    var noTabBar = false
+    /// Why the tabs were not counted, for the key report.
+    var tabsMissing: String? = nil
+
+    /// The tabs as the key report gives them.
+    var tabsText: String {
+        if let tabs { return "\(tabs) counted" + (selectedTab.map { ", tab \($0 + 1) in front" } ?? "") }
+        if noTabBar { return "no tab bar" }
+        return "not counted: " + (tabsMissing ?? "not read")
+    }
+
+    /// The window as the key report gives it.
+    var text: String { "\(windows) window(s), title “\(title ?? "")”, tabs \(tabsText)" }
 }
+
+/// Where a page is scrolled, as Accessibility tells it: its vertical scroll bar's value, from 0 at the top to 1 at the
+/// bottom, and the top of its first line of text on the screen. Either can be unread.
+struct PagePosition: Equatable, Sendable {
+    var scrollBar: Double?
+    var firstLineTop: CGFloat?
+
+    /// Whether the page moved between `before` and this reading, and which reading says so; nil when neither the
+    /// scroll bar nor the first line was read both times. One reading that moved is enough.
+    func moved(since before: PagePosition) -> (moved: Bool, by: String)? {
+        var stayed: [String] = []
+        if let start = before.scrollBar, let end = scrollBar {
+            let text = { (value: Double) in String(format: "%.3f", value) }
+            if abs(end - start) > 0.0005 { return (true, "the scroll bar went from \(text(start)) to \(text(end))") }
+            stayed.append("the scroll bar stayed at \(text(start))")
+        }
+        if let start = before.firstLineTop, let end = firstLineTop {
+            if abs(end - start) >= 4 { return (true, "the first line went from y \(Int(start)) to y \(Int(end))") }
+            stayed.append("the first line stayed at y \(Int(start))")
+        }
+        return stayed.isEmpty ? nil : (false, stayed.joined(separator: " and "))
+    }
+}
+
+/// Reads where a page is scrolled now.
+typealias PageReader = @MainActor () -> PagePosition
 
 extension DesktopInput {
     /// Input that reaches the app as key presses, which go wherever the keyboard is.
@@ -960,8 +1125,8 @@ struct LiveDesktopDriver: DesktopDriver {
     }
 
     @MainActor func keyboardFocusPID() -> pid_t? {
-        // One of Airglide's own panels with the keyboard, told without asking Accessibility.
-        if let key = NSApp?.keyWindow, key.isVisible, key.styleMask.contains(.nonactivatingPanel) { return getpid() }
+        // One of Airglide's own windows with the keyboard, shown or hidden, told without asking Accessibility.
+        if NSApp?.keyWindow != nil { return getpid() }
         let system = AXUIElementCreateSystemWide()
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
@@ -975,10 +1140,46 @@ struct LiveDesktopDriver: DesktopDriver {
         // An Airglide window that has the keyboard gives it up, then the app is asked to take it.
         if let airglide = NSApp, airglide.isActive { airglide.deactivate() }
         NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+        OwnKeyboard.shared.appCameForward()
+    }
+
+    @MainActor func releaseOwnKeyboard() -> String? {
+        if let window = NSApp?.keyWindow {
+            let name = KeyReport.describe(window)
+            // The command field lets go of its focus, as when the bar folds, and a panel is hidden; the routes that
+            // send keys show the bar again when they end.
+            NotificationCenter.default.post(name: .releaseCommand, object: nil)
+            window.makeFirstResponder(nil)
+            if window.styleMask.contains(.nonactivatingPanel) { window.orderOut(nil) }
+            return name + " had the keyboard"
+        }
+        let moments = OwnKeyboard.shared
+        guard moments.mayHoldKeyboard else { return nil }
+        return "\(moments.tookBy) took the keyboard \(KeyReport.ago(moments.tookAt, never: "")) and no app has come forward since"
+    }
+
+    @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho {
+        let echo = KeyEcho()
+        let own = Int64(getpid())
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
+            guard event.keyCode == code, event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == own else {
+                return event
+            }
+            echo.noticed()
+            return nil
+        }
+        echo.onStop {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+        return echo
     }
 
     @MainActor func appName(pid: pid_t) -> String? {
         NSRunningApplication(processIdentifier: pid)?.localizedName
+    }
+
+    @MainActor func appBundle(pid: pid_t) -> String? {
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
     }
 
     @MainActor func windowShape(pid: pid_t) -> WindowShape? {
@@ -989,28 +1190,150 @@ struct LiveDesktopDriver: DesktopDriver {
         }
         let app = AXUIElementCreateApplication(pid)
         guard let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        let typing = read(app, kAXFocusedUIElementAttribute).map { element -> Bool in
+            guard CFGetTypeID(element) == AXUIElementGetTypeID() else { return false }
+            let role = read(element as! AXUIElement, kAXRoleAttribute) as? String ?? ""
+            return [kAXTextFieldRole as String, kAXComboBoxRole as String].contains(role)
+        }
         guard let focused = read(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else {
-            return WindowShape(windows: windows.count, title: nil, tabs: nil)
+            return WindowShape(windows: windows.count, title: nil, tabs: nil, typing: typing,
+                               tabsMissing: "Accessibility gave no focused window")
         }
         let window = focused as! AXUIElement
-        // The tab bar sits in the window's own controls, never inside a page, so pages are not searched.
-        // This runs on the main actor, so the search stops after a quarter second whatever it has found.
-        let deadline = ContinuousClock.now + .milliseconds(250)
+        var shape = WindowShape(windows: windows.count, title: read(window, kAXTitleAttribute) as? String, tabs: nil, typing: typing)
+        // The tab bar sits in the window's own controls, never inside a page or a list, so those are not searched.
+        // This runs on the main actor, so the search stops after 300 elements or 300 ms, whatever it has found.
+        let deadline = ContinuousClock.now + .milliseconds(300)
+        let skipped: Set<String> = ["AXWebArea", kAXTableRole as String, kAXOutlineRole as String, kAXListRole as String]
         var queue = [window]
-        var tabs: Int?
         var visited = 0
-        while !queue.isEmpty, visited < 150, tabs == nil, ContinuousClock.now < deadline {
+        var cut = false
+        var group: AXUIElement?
+        while !queue.isEmpty {
+            guard visited < 300 else { shape.tabsMissing = "the walk stopped at its 300-element limit"; break }
+            guard ContinuousClock.now < deadline else { shape.tabsMissing = "the walk stopped at its 300 ms limit"; break }
             let node = queue.removeFirst()
             visited += 1
-            let role = read(node, kAXRoleAttribute) as? String
+            let role = read(node, kAXRoleAttribute) as? String ?? ""
+            if role == kAXTabGroupRole as String { group = node; break }
+            guard !skipped.contains(role) else { continue }
             let children = read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
-            if role == kAXTabGroupRole as String {
-                tabs = children.filter { read($0, kAXRoleAttribute) as? String == kAXRadioButtonRole as String }.count
-            } else if role != "AXWebArea" && role != kAXScrollAreaRole as String {
-                queue.append(contentsOf: children.prefix(40))
+            cut = cut || children.count > 60
+            queue.append(contentsOf: children.prefix(60))
+        }
+        if let group {
+            let tabs = Self.tabs(in: group, read: read)
+            shape.tabs = tabs.count
+            shape.selectedTab = tabs.selected
+            shape.tabsMissing = tabs.count == nil ? "the tab bar gave no tabs to count" : nil
+        } else if shape.tabsMissing == nil {
+            if cut {
+                shape.tabsMissing = "no tab bar among the controls looked at, and some had more than 60 children"
+            } else {
+                shape.noTabBar = true
             }
         }
-        return WindowShape(windows: windows.count, title: read(window, kAXTitleAttribute) as? String, tabs: tabs)
+        return shape
+    }
+
+    /// The tabs in a tab bar: its own list of tabs where it gives one, otherwise the tab buttons under it, looking no
+    /// more than four levels down and at no more than 200 elements. Which one is in front, where one shows as chosen.
+    @MainActor
+    static func tabs(in group: AXUIElement, read: @escaping (AXUIElement, String) -> CFTypeRef?) -> (count: Int?, selected: Int?) {
+        func chosen(_ tabs: [AXUIElement]) -> Int? {
+            tabs.firstIndex { tab in
+                (read(tab, kAXValueAttribute) as? NSNumber)?.intValue == 1 || (read(tab, kAXSelectedAttribute) as? Bool) == true
+            }
+        }
+        if let listed = read(group, kAXTabsAttribute) as? [AXUIElement], !listed.isEmpty {
+            return (listed.count, chosen(listed))
+        }
+        var found: [AXUIElement] = []
+        var stack = (read(group, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(60).reversed().map { ($0, 1) }
+        var visited = 0
+        while let entry = stack.popLast(), visited < 200 {
+            let (node, depth) = entry
+            visited += 1
+            if read(node, kAXRoleAttribute) as? String == kAXRadioButtonRole as String
+                || read(node, kAXSubroleAttribute) as? String == "AXTabButton" {
+                found.append(node)
+            } else if depth < 4 {
+                let children = (read(node, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(60)
+                stack.append(contentsOf: children.reversed().map { ($0, depth + 1) })
+            }
+        }
+        return found.isEmpty ? (nil, nil) : (found.count, chosen(found))
+    }
+
+    @MainActor func pageReader(pid: pid_t) -> PageReader? {
+        func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        func element(_ value: CFTypeRef?) -> AXUIElement? {
+            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        func role(_ node: AXUIElement) -> String? { read(node, kAXRoleAttribute) as? String }
+        func top(_ node: AXUIElement) -> CGFloat? {
+            guard let value = read(node, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+            var point = CGPoint.zero
+            return AXValueGetValue(value as! AXValue, .cgPoint, &point) ? point.y : nil
+        }
+        func area(_ node: AXUIElement) -> CGFloat {
+            guard let value = read(node, kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return 0 }
+            var size = CGSize.zero
+            return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size.width * size.height : 0
+        }
+        // This runs on the main actor, so the whole walk stops after a quarter second whatever it has found.
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        let app = AXUIElementCreateApplication(pid)
+        guard let window = element(read(app, kAXFocusedWindowAttribute)) else { return nil }
+        // The scroll area around what has the keyboard, where a page down goes; else the window's largest one.
+        var scrollArea: AXUIElement?
+        var node = element(read(app, kAXFocusedUIElementAttribute))
+        for _ in 0..<12 {
+            guard let current = node, ContinuousClock.now < deadline else { break }
+            if role(current) == kAXScrollAreaRole as String { scrollArea = current; break }
+            if role(current) == kAXWindowRole as String { break }
+            node = element(read(current, kAXParentAttribute))
+        }
+        if scrollArea == nil {
+            var queue = [window]
+            var visited = 0
+            var largest: CGFloat = 0
+            while !queue.isEmpty, visited < 150, ContinuousClock.now < deadline {
+                let next = queue.removeFirst()
+                visited += 1
+                let kind = role(next)
+                if kind == kAXScrollAreaRole as String {
+                    let size = area(next)
+                    if size > largest { largest = size; scrollArea = next }
+                } else if kind != "AXWebArea" {
+                    queue.append(contentsOf: (read(next, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(40))
+                }
+            }
+        }
+        guard let scrollArea else { return nil }
+        let scrollBar = element(read(scrollArea, kAXVerticalScrollBarAttribute))
+        // The first line of text in the page, depth first in the order the page gives it.
+        var line: AXUIElement?
+        var stack = [(scrollArea, 0)]
+        var visited = 0
+        while let entry = stack.popLast(), visited < 150, ContinuousClock.now < deadline {
+            let (next, depth) = entry
+            visited += 1
+            if role(next) == kAXStaticTextRole as String, top(next) != nil { line = next; break }
+            guard depth < 12 else { continue }
+            let children = read(next, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            stack.append(contentsOf: children.prefix(40).reversed().map { ($0, depth + 1) })
+        }
+        guard scrollBar != nil || line != nil else { return nil }
+        return {
+            PagePosition(scrollBar: scrollBar.flatMap { (read($0, kAXValueAttribute) as? NSNumber)?.doubleValue },
+                         firstLineTop: line.flatMap { top($0) })
+        }
     }
 
     func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8]) {

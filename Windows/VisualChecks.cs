@@ -71,6 +71,26 @@ static class VisualChecks
     static ChartData Sample(string kind) =>
         new(new Step(kind, Title: "Visitors", Labels: new[] { "May", "June", "July" }, Values: new[] { 32d, 45d, 18d }), null);
 
+    /// A point on the middle line of one ring segment or pie wedge, at a distance from the centre.
+    internal static CGPoint InSegment(ChartArt art, int index, double radius)
+    {
+        var (from, to) = art.Segments()[index];
+        double angle = (from + to) * Math.PI - Math.PI / 2;
+        return new(ChartArt.Centre.X + radius * Math.Cos(angle), ChartArt.Centre.Y + radius * Math.Sin(angle));
+    }
+
+    /// Whether a chart window's picture has a colour at a point of the chart canvas.
+    internal static bool Shows(System.Windows.Media.Imaging.BitmapSource image, CGPoint at, string hex, int tolerance = 40)
+    {
+        double scale = Math.Min(image.PixelWidth / ChartArt.Canvas.Width, image.PixelHeight / ChartArt.Canvas.Height);
+        int x = (int)((image.PixelWidth - ChartArt.Canvas.Width * scale) / 2 + at.X * scale);
+        int y = (int)((image.PixelHeight - ChartArt.Canvas.Height * scale) / 2 + at.Y * scale);
+        var pixel = new byte[4];
+        new System.Windows.Media.Imaging.FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0).CopyPixels(new Int32Rect(x, y, 1, 1), pixel, 4, 0);
+        Hex.TryParse(hex, out var c);
+        return Math.Abs(pixel[2] - c.R) <= tolerance && Math.Abs(pixel[1] - c.G) <= tolerance && Math.Abs(pixel[0] - c.B) <= tolerance;
+    }
+
     [Check]
     static void EachChartKindRendersAtTheExpectedSize()
     {
@@ -99,6 +119,18 @@ static class VisualChecks
         var middle = VisualScene.ArcPoint(new(new(248, 356.5), 158, 0, 1, new("#000000", 1)), (first.From + first.To) / 2);
         Checks.Check(rendered.Size == new CGSize(1560, 930) && Near(image, middle.X * 1.5, middle.Y * 1.5, ChartArt.Colors[0]) &&
             Near(image, 248 * 1.5, 250 * 1.5, "#111B2D", 24), "Donut chart renders to a 1560 × 930 PNG with an open centre");
+
+        var pie = new ChartArt(Sample("pie"));
+        var hole = image;
+        rendered = ChartArtRenderer.RenderPNG(pie);
+        Keep("chart-pie.png", rendered.Data);
+        image = Png.Decode(rendered.Data);
+        var (centre, inner, rim) = (ChartArt.Centre, InSegment(pie, 0, 60), InSegment(pie, 0, 175));
+        Note($"Pie chart {rendered.Size.Width}x{rendered.Size.Height}, wedges {pie.Wedges().Count} from the centre, radius {ChartArt.PieRadius}");
+        Checks.Check(rendered.Size == new CGSize(1560, 930) && Near(image, centre.X * 1.5, centre.Y * 1.5, ChartArt.Colors[0], 60) &&
+            !Near(image, centre.X * 1.5, centre.Y * 1.5, "#111B2D", 60) && Near(image, inner.X * 1.5, inner.Y * 1.5, ChartArt.Colors[0]) &&
+            Near(image, rim.X * 1.5, rim.Y * 1.5, ChartArt.Colors[0]) && Near(hole, inner.X * 1.5, inner.Y * 1.5, "#111B2D", 24),
+            "Pie chart renders to a 1560 × 930 PNG filled to its centre, where the donut stays open");
 
         var profile = new ElevationPoint[] { new(0, 120), new(10, 540), new(22.5, 1160), new(35, 720), new(46.9, 180) };
         var bands = new OverlayBand[] { new("Day 1", "4h 30m", 0, 17), new("Day 2", "5h 10m", 17, 35), new("Day 3", "6h 00m", 35, 42) };
@@ -205,12 +237,16 @@ static class VisualChecks
             var second = await tools.Perform(Tools.Direct("make it a pie chart")!, desktop, default);
             await Task.Delay(150);
             var files = Directory.GetFiles(tools.Folder!, "*.png");
-            Checks.Check(Views().Count == 1 && Views()[0] == views[0] && tools.LastChart is { Action: "donut" } chart &&
+            var shown = tools.LastImage!;
+            var art = new ChartArt(tools.LastChart!);
+            Checks.Check(Views().Count == 1 && Views()[0] == views[0] && tools.LastChart is { Action: "pie" } chart &&
                 chart.Values.SequenceEqual(new[] { 32d, 45d }) && chart.Labels.SequenceEqual(new[] { "May", "June" }) &&
-                second.Message == first.Message && tools.Context.Contains("\"donut\""),
-                "“Make it a pie chart” replaces the bar chart in the same window and keeps its data");
+                second.Message == "Changed Overview to a pie chart" && tools.Context.Contains("\"pie\"") && Views()[0].Content is Image { Source: var source } &&
+                source == shown && !Shows(shown, ChartArt.Centre, "#111B2D", 40) && Shows(shown, InSegment(art, 0, 60), ChartArt.Colors[0]),
+                "“Make it a pie chart” replaces the bar chart in the same window with a filled pie and keeps its data");
             Checks.Check(files.Length == 2 && files.All(f => Png.Size(File.ReadAllBytes(f)) == (1560, 930)) &&
-                files.Count(f => Path.GetFileName(f).StartsWith("Bar chart")) == 1, "Each revision is saved as its own 1560 × 930 PNG");
+                files.Count(f => Path.GetFileName(f).StartsWith("Bar chart")) == 1 && files.Count(f => Path.GetFileName(f).StartsWith("Pie chart")) == 1,
+                "Each revision is saved as its own 1560 × 930 PNG");
 
             var draft = tools.DraftChart("reviewer@example.com");
             string mail = File.ReadAllText(draft.DraftURL);
@@ -226,7 +262,7 @@ static class VisualChecks
             var copy = tools.Fork();
             await copy.Perform(new Step("bar"), desktop, default);
             await Task.Delay(100);
-            Checks.Check(Views().Count == 2 && tools.LastChart?.Action == "donut" && copy.LastChart?.Action == "bar",
+            Checks.Check(Views().Count == 2 && tools.LastChart?.Action == "pie" && copy.LastChart?.Action == "bar",
                 "A parallel worker revises its own copy of the chart");
         }
         finally
@@ -337,6 +373,243 @@ static class VisualChecks
         {
             Calculator.CloseStartedSince(began);
             desktop.Clear();
+        }
+    }
+
+    // Diagrams and clocks on screen. Spoken requests go through a real bar, and what each window
+    // shows is read twice: from the picture it holds and from the display itself.
+
+    [System.Runtime.InteropServices.DllImport("user32")] static extern bool GetWindowRect(nint window, out Bounds rect);
+
+    static Window? DrawingWindow(string title)
+    {
+        var shown = Application.Current.Windows.Cast<Window>().Where(window => Equals(window.Tag, Tools.Content) && window.IsVisible && window.Title == title).ToList();
+        return shown.Count == 1 ? shown[0] : null;
+    }
+
+    static void CloseDrawingWindows()
+    {
+        foreach (var window in Application.Current.Windows.Cast<Window>().Where(window => Equals(window.Tag, Tools.Content) && window.Content is Image).ToList())
+            window.Close();
+    }
+
+    /// The picture a drawing window holds, as RGBA pixels.
+    static (byte[] Rgba, int Width, int Height) Held(Window window)
+    {
+        var picture = new System.Windows.Media.Imaging.FormatConvertedBitmap((System.Windows.Media.Imaging.BitmapSource)((Image)window.Content).Source,
+            PixelFormats.Bgra32, null, 0);
+        int width = picture.PixelWidth, height = picture.PixelHeight;
+        var pixels = new byte[width * height * 4];
+        picture.CopyPixels(pixels, width * 4, 0);
+        for (int i = 0; i < pixels.Length; i += 4) (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]);
+        return (pixels, width, height);
+    }
+
+    static int Count((byte[] Rgba, int Width, int Height) image, CGRect box, Func<int, int, int, bool> test)
+    {
+        int count = 0;
+        for (int y = Math.Max(0, (int)box.MinY); y < Math.Min(image.Height, (int)Math.Ceiling(box.MaxY)); y++)
+            for (int x = Math.Max(0, (int)box.MinX); x < Math.Min(image.Width, (int)Math.Ceiling(box.MaxX)); x++)
+            {
+                int at = (y * image.Width + x) * 4;
+                if (test(image.Rgba[at], image.Rgba[at + 1], image.Rgba[at + 2])) count++;
+            }
+        return count;
+    }
+
+    static bool Dark(int r, int g, int b) => r < 110 && g < 110 && b < 110;
+    static bool Red(int r, int g, int b) => r > 150 && g < 130 && b < 130 && r - g > 60;
+    static bool Marked(int r, int g, int b) => r < 235 || g < 235 || b < 235;
+    static CGRect Around(CGPoint point, double reach) => new(point.X - reach, point.Y - reach, reach * 2, reach * 2);
+
+    /// The display as it is now, with the bars and the pointer out of the way. `At` turns a point of the
+    /// drawing's scene into a pixel of the capture. The window, as the display shows it, is kept with the report.
+    static async Task<((byte[] Rgba, int Width, int Height) Screen, Func<CGPoint, CGPoint> At)> Look(Window window, CGSize scene, Desktop pointer, string name)
+    {
+        foreach (var bar in Application.Current.Windows.OfType<Bar>().Where(bar => bar.IsVisible).ToList()) bar.Hide();
+        pointer.Clear();
+        await Task.Delay(600);
+        nint handle = new WindowInteropHelper(window).Handle;
+        var screen = Forms.Screen.FromHandle(handle);
+        var (png, _) = await new LiveScreenCaptureProvider().CaptureRegion(new(0, 0, 1, 1), SystemDisplays.Display(screen), default);
+        var image = Png.Decode(png);
+        var picture = (Image)window.Content;
+        CGPoint At(CGPoint point)
+        {
+            var spot = picture.PointToScreen(new Point(point.X / scene.Width * picture.ActualWidth, point.Y / scene.Height * picture.ActualHeight));
+            return new(spot.X - screen.Bounds.Left, spot.Y - screen.Bounds.Top);
+        }
+        GetWindowRect(handle, out var edges);
+        var frame = new CGRect(edges.L - screen.Bounds.Left, edges.T - screen.Bounds.Top, edges.R - edges.L, edges.B - edges.T)
+            .Intersection(new(0, 0, image.Width, image.Height));
+        if (!frame.IsNull && frame.Width > 1 && frame.Height > 1)
+            Keep(name, Png.Encode(Png.Crop(image.Rgba, image.Width, (int)frame.X, (int)frame.Y, (int)frame.Width, (int)frame.Height), (int)frame.Width, (int)frame.Height));
+        return (image, At);
+    }
+
+    static async Task Settle(Session session) => await Checks.Until(() => session.Pending != null || !session.Running, 15000);
+
+    /// Runs a spoken request on a bar, allowing it once when the bar asks. Returns what the review said, if one was shown.
+    static async Task<string> Spoken(Session session, string request, Action? started = null)
+    {
+        session.Submit(request, true);
+        started?.Invoke();
+        await Settle(session);
+        string asked = session.Pending?.Message ?? "";
+        if (session.Pending != null)
+        {
+            session.Approve();
+            await Settle(session);
+        }
+        Note($"Drawing request “{request}”: {(asked.Length > 0 ? "review “" + asked + "”" : "no review")}, then “{session.Reply?.Text ?? session.Status}”");
+        return asked;
+    }
+
+    [Check]
+    static async Task AClockOpensInItsOwnWindowAndItsHandsMoveThere()
+    {
+        if (!new LiveScreenCaptureProvider().HasPermission())
+        {
+            Checks.Skip("Looking at the clock window needs an interactive desktop");
+            return;
+        }
+        string folder = Scratch();
+        var bar = new Bar(new());
+        var session = bar.Session;
+        bar.Display.Screen = Forms.Screen.PrimaryScreen!.Bounds;
+        void SaveHere() => session.Current.Editor.OutputDirectory = folder;
+        try
+        {
+            await Spoken(session, "Draw a clock.", SaveHere);
+            string reply = session.Reply?.Text ?? session.Status;
+            var view = DrawingWindow("Untitled.svg*");
+            Checks.Check(reply.StartsWith("Drew editable clock (17 objects, 12 numerals)") && view != null && !view.IsActive && !view.ShowActivated &&
+                view.WindowState == WindowState.Normal, $"“Draw a clock” opens one clock window that leaves the keyboard alone ({reply})");
+            nint handle = new WindowInteropHelper(view!).Handle;
+            await Look(view!, new(675, 675), bar.Display, "drawing-clock-drawn.png");
+
+            await Spoken(session, "Set the clock to 10:10.");
+            reply = session.Reply?.Text ?? session.Status;
+            var drawing = session.Current.Tools.Shown(LiveDrawingKind.Clock)!;
+            Checks.Check(reply == "Set clock hands (hour 305.0°, minute 60.0°, second 0.0°) · Untitled.svg*" && DrawingWindow("Untitled.svg*") == view &&
+                new WindowInteropHelper(view!).Handle == handle && drawing.Title == "Untitled.svg*",
+                $"“Set the clock to 10:10” changes the clock in the same window ({reply})");
+
+            // Points along each hand, and a point of the face no hand covers at 10:10.
+            CGPoint Along(string id, double share)
+            {
+                var hand = drawing.Scene.Items.OfType<SceneLine>().Single(line => line.Id == id).Points;
+                return new(hand[0].X + (hand[1].X - hand[0].X) * share, hand[0].Y + (hand[1].Y - hand[0].Y) * share);
+            }
+            var hands = new[] { Along("hour-hand", 0.4), Along("hour-hand", 0.8), Along("minute-hand", 0.4), Along("minute-hand", 0.8) };
+            var second = Along("second-hand", 0.6);
+            var empty = new CGPoint(337.5, 337.5 + 283.5 * 0.4);
+            Note($"Clock at 10:10 on a 675 × 675 scene: hour hand toward ({hands[1].X:0},{hands[1].Y:0}), minute hand toward ({hands[3].X:0},{hands[3].Y:0})");
+            var held = Held(view!);
+            CGPoint Scaled(CGPoint point) => new(point.X * 1.5, point.Y * 1.5);
+            Checks.Check((held.Width, held.Height) == (1012, 1012) && hands.All(point => Count(held, Around(Scaled(point), 3), Dark) > 10) &&
+                Count(held, Around(Scaled(second), 3), Red) > 5 && Count(held, Around(Scaled(empty), 6), Marked) == 0,
+                "The clock window's picture has the hour hand toward ten, the minute hand toward two and the seconds hand at twelve");
+            var (screen, at) = await Look(view!, drawing.Scene.Size, bar.Display, "drawing-clock-1010.png");
+            Checks.Check(hands.All(point => Count(screen, Around(at(point), 3), Dark) > 3) && Count(screen, Around(at(second), 3), Red) > 0 &&
+                Count(screen, Around(at(empty), 4), Dark) == 0, "On the display the window shows the clock at 10:10");
+
+            await Spoken(session, "Save the clock as meridian.");
+            reply = session.Reply?.Text ?? session.Status;
+            string saved = Path.Combine(folder, "Meridian.svg");
+            Checks.Check(reply.StartsWith("Saved Meridian.svg (675x675 pt, 17 objects, 12 numerals)") && File.Exists(saved) &&
+                DrawingWindow("Meridian.svg") == view && VectorDocument.ReopenAndVerify(saved).SecondHandRotation == 0,
+                $"Saving the clock writes its SVG and the same window takes the file's name ({reply})");
+        }
+        finally
+        {
+            CloseDrawingWindows();
+            bar.Display.Clear();
+            bar.Dispose();
+            bar.Hide();
+            try { Directory.Delete(folder, true); } catch (IOException) { }
+        }
+    }
+
+    [Check]
+    static async Task ADiagramOpensWhenStartedAndGainsANodeInTheSameWindow()
+    {
+        if (!new LiveScreenCaptureProvider().HasPermission())
+        {
+            Checks.Skip("Looking at the diagram window needs an interactive desktop");
+            return;
+        }
+        string folder = Scratch();
+        string? before = Tools.OutputFolder;
+        Tools.OutputFolder = folder;
+        var bar = new Bar(new());
+        var session = bar.Session;
+        bar.Display.Screen = Forms.Screen.PrimaryScreen!.Bounds;
+        try
+        {
+            await Spoken(session, "Draw what we talk about.");
+            string reply = session.Reply?.Text ?? session.Status;
+            var view = DrawingWindow("Live Discussion");
+            var worker = session.Current;
+            Checks.Check(reply == "Live diagram active (Live Discussion)." && view != null && !view.IsActive,
+                $"“Draw what we talk about” opens the diagram window at once, without taking the keyboard ({reply})");
+            // Where the first two nodes will go, worked out on a copy before they exist.
+            var planned = worker.Visual.Diagram with { };
+            planned.Ingest("speech", "voice control");
+            var places = planned.Nodes.Select(node => node.Frame).ToList();
+            var (blank, at) = await Look(view!, new(960, 560), bar.Display, "drawing-diagram-started.png");
+            // The window holds a new picture after each change, so each look brings its own way to place points.
+            static CGRect Mapped(Func<CGPoint, CGPoint> at, CGRect frame)
+            {
+                var (from, to) = (at(new(frame.MinX + 4, frame.MinY + 4)), at(new(frame.MaxX - 4, frame.MaxY - 4)));
+                return new(from.X, from.Y, to.X - from.X, to.Y - from.Y);
+            }
+            Checks.Check(places.All(frame => Count(blank, Mapped(at, frame), Marked) == 0), "The new diagram window is empty where its nodes will go");
+
+            await Spoken(session, "Add to diagram: speech under voice control.");
+            reply = session.Reply?.Text ?? session.Status;
+            var nodes = worker.Visual.Diagram.Nodes;
+            Checks.Check(reply == "Updated live diagram (rev 1, 2 nodes, 1 edges)." && DrawingWindow("Live Discussion") == view &&
+                nodes.Select(node => node.Frame).SequenceEqual(places), $"Adding to the diagram changes the same window ({reply})");
+            var held = Held(view!);
+            Checks.Check((held.Width, held.Height) == (1440, 840) && nodes.All(node =>
+                Near(held, node.Frame.MinX * 1.5, node.Frame.MidY * 1.5, node.ColorHex, 70) && Near(held, node.Frame.MaxX * 1.5 - 1, node.Frame.MidY * 1.5, node.ColorHex, 70)),
+                "The diagram window's picture draws both nodes in their colours");
+            var (grown, now) = await Look(view!, new(960, 560), bar.Display, "drawing-diagram-node.png");
+            var marks = places.Select(frame => Count(grown, Mapped(now, frame), Marked)).ToList();
+            Note($"Diagram window: {string.Join(" and ", marks)} marked pixels inside the two nodes on the display");
+            Checks.Check(marks.All(count => count > 20), "On the display the window now shows the parent node and the node under it");
+
+            await Spoken(session, "Export diagram as PNG.");
+            reply = session.Reply?.Text ?? session.Status;
+            var exported = Png.Decode(File.ReadAllBytes(worker.Visual.LastArtifactURL!));
+            int differing = 0;
+            for (int i = 0; i < exported.Rgba.Length && exported.Rgba.Length == held.Rgba.Length; i++)
+                if (Math.Abs(exported.Rgba[i] - held.Rgba[i]) > 2) differing++;
+            Checks.Check(reply.StartsWith("Exported diagram (2 nodes, rev 1) to Live-Diagram-") && (exported.Width, exported.Height) == (held.Width, held.Height) &&
+                differing <= exported.Rgba.Length / 1000 && DrawingWindow("Live Discussion") == view,
+                $"The exported PNG is the picture the window shows ({differing} differing values)");
+
+            var host = SystemDisplays.Host();
+            var resolution = DisplayRequest.ResolveSecondary(host, DisplayTopology.Current(), allowSingleDisplayFallback: true);
+            var side = new SideDesk(resolution.Display);
+            try
+            {
+                string moved = worker.Tools.ShowLast(side, null);
+                Checks.Check(moved == "Opened on the other screen" && side.IsOpen && side.LastContent is { Action: "drawing", Title: "Live Discussion" } &&
+                    side.LastImage is System.Windows.Media.Imaging.BitmapSource { PixelWidth: 1440, PixelHeight: 840 },
+                    "“Open that on the other screen” shows the diagram in the side panel" + (resolution.IsFallback ? " (on the main display, the only one here)" : ""));
+            }
+            finally { side.Close(); }
+        }
+        finally
+        {
+            CloseDrawingWindows();
+            bar.Display.Clear();
+            bar.Dispose();
+            bar.Hide();
+            Tools.OutputFolder = before;
+            try { Directory.Delete(folder, true); } catch (IOException) { }
         }
     }
 }

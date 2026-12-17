@@ -96,6 +96,14 @@ sealed record PermissionSnapshot(
     /// Open apps that run as administrator and refuse input from a standard process.
     public string ElevatedApps { get; init; } = "";
     public PermissionGrant Shortcut { get; init; } = PermissionGrant.Granted;
+    /// What Windows holds for the microphone, when it was read, and the build whose Settings words to use.
+    public MicrophoneAccess.Readings? MicrophoneReadings { get; init; }
+    public int Build { get; init; } = MicrophoneAccess.Windows11;
+
+    /// Whether a switch in Settings keeps the microphone off, which a person can turn on themselves.
+    public bool MicrophoneSwitchedOff => MicrophoneReadings is { } readings
+        ? MicrophoneAccess.SwitchedOff(MicrophoneAccess.Evaluate(readings))
+        : Microphone == PermissionGrant.Denied || Microphone == PermissionGrant.Restricted;
 
     public static readonly PermissionSnapshot Empty = new(
         ScreenRecording: false,
@@ -202,7 +210,10 @@ sealed record PermissionSnapshot(
         }
         else if (kind == PermissionKind.Microphone)
         {
-            if (grant == PermissionGrant.Denied)
+            // Read from Windows, every refusal names its exact switch. A microphone Windows allows but that did not open keeps its own hint.
+            if (MicrophoneReadings is { } readings && MicrophoneAccess.Evaluate(readings) != MicrophoneAccess.State.On)
+                hint = MicrophoneAccess.Message(readings, Build);
+            else if (grant == PermissionGrant.Denied)
                 hint = "Microphone access was denied. Open Settings to enable voice, or skip and use typed prompts.";
             else if (grant == PermissionGrant.Restricted)
                 hint = "Microphone access is restricted on this PC. Typed prompts remain available.";
@@ -253,16 +264,10 @@ interface PermissionClient
 sealed partial class LivePermissionClient
 {
     /// Reads the three microphone consent values Windows keeps for desktop apps:
-    /// the device-wide switch, this person's switch, and "Let desktop apps access your microphone".
-    /// A missing value means Windows has never been told to refuse.
-    public static PermissionGrant MapConsent(string? machine, string? user, string? desktopApps, bool inputDevice)
-    {
-        if (IsDeny(machine)) return PermissionGrant.Restricted;
-        if (IsDeny(user) || IsDeny(desktopApps)) return PermissionGrant.Denied;
-        return inputDevice ? PermissionGrant.Granted : PermissionGrant.NeedsSettings;
-    }
-
-    static bool IsDeny(string? value) => string.Equals(value?.Trim(), "Deny", StringComparison.OrdinalIgnoreCase);
+    /// the device-wide switch, this person's switch, and "Let desktop apps access your microphone",
+    /// and the App Privacy policy that can force them off. A missing value means Windows has never been told to refuse.
+    public static PermissionGrant MapConsent(string? machine, string? user, string? desktopApps, bool inputDevice, int? policy = null) =>
+        MicrophoneAccess.Grant(MicrophoneAccess.Evaluate(new MicrophoneAccess.Readings(machine, user, desktopApps, policy, inputDevice)));
 
     /// Speech needs both the transcriber and its model. Before anyone asks, a missing file is simply not set up yet.
     public static PermissionGrant MapSpeech(bool transcriber, bool model, bool requested = false) =>

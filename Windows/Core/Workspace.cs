@@ -19,6 +19,8 @@ sealed partial class Workspace
     public string? FrontBundle { get; }
     public IReadOnlyList<AppWindowState> Windows { get; }
     public string Summary { get; }
+    /// The window in front this was read for, or zero when not known. It gets the keyboard back after a review.
+    public nint Window { get; init; }
 
     public Workspace(int front, string frontName, string? frontBundle, IReadOnlyList<AppWindowState> windows,
         string summary = "")

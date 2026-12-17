@@ -1,4 +1,3 @@
-using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
@@ -9,30 +8,17 @@ namespace Airglide;
 sealed class WindowsMicrophone : LocalSpeechMicrophone
 {
     public const int Rate = 16000;
-    const string Consent = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
-    /// Whether Settings → Privacy & security → Microphone lets desktop apps listen.
-    public static bool Authorized()
-    {
-        try
-        {
-            foreach (var (hive, path) in new[] { (Registry.LocalMachine, Consent), (Registry.CurrentUser, Consent),
-                         (Registry.CurrentUser, Consent + @"\NonPackaged") })
-            {
-                using var key = hive.OpenSubKey(path);
-                if (key?.GetValue("Value") is string value && value.Equals("Deny", StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
-        }
-        catch (Exception error) when (error is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
-        return true;
-    }
+    /// Whether the privacy page of Settings and any App Privacy policy let desktop apps listen, as far as Windows
+    /// says: a switch never set counts by what opening the microphone said.
+    public static bool Authorized() =>
+        MicrophoneAccess.Current() is not (MicrophoneAccess.State.Policy or MicrophoneAccess.State.DeviceOff or
+            MicrophoneAccess.State.AppsOff or MicrophoneAccess.State.DesktopAppsOff);
 
-    public static bool Available()
-    {
-        try { return WaveInEvent.DeviceCount > 0; }
-        catch (Exception) { return false; }
-    }
+    public static bool Available() => MicrophoneAccess.Live.HasCaptureDevice();
+
+    /// Raised when Windows refuses to open the microphone, so the bar can show which switch to turn on.
+    public static event Action? Refused;
 
     public bool IsAuthorized() => Authorized();
     public bool HasMicrophone() => Available();
@@ -78,10 +64,19 @@ sealed class WindowsMicrophone : LocalSpeechMicrophone
                 if (e.Exception != null && !disposed) onChange?.Invoke();
             };
             try { device.StartRecording(); }
-            catch (Exception)
+            catch (Exception failure)
             {
                 device.Dispose();
-                throw;
+                // Never the raw code on screen: say what happened and what to do.
+                var readings = MicrophoneAccess.Readings.From(MicrophoneAccess.Live, probe: false);
+                var capture = MicrophoneAccess.Classify(failure, readings.HasDevice,
+                    readings.Settled && MicrophoneAccess.Evaluate(readings) == MicrophoneAccess.State.On);
+                MicrophoneAccess.Forget();
+                if (capture == MicrophoneAccess.Capture.Denied) Refused?.Invoke();
+                // Refused earlier in this run with the switch turned on since: Windows has not caught up, the input is not at fault.
+                if (capture is MicrophoneAccess.Capture.Denied or MicrophoneAccess.Capture.Failed && MicrophoneAccess.AfterRefusal(readings))
+                    throw new UserIssue(MicrophoneAccess.NotYet, failure);
+                throw new UserIssue(MicrophoneAccess.Failure(capture, MicrophoneAccess.Build), failure);
             }
             if (onChange == null) return;
             try

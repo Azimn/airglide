@@ -565,9 +565,15 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Whole commands that no longer request begins with, so the command pause cannot cut one in two.
+    private static let wholeCommands: Set<String> = [
+        "emergency stop", "listen in english", "listen in mandarin", "用英语听", "用中文听", "go ahead and take control"
+    ]
+
     /// True for a built-in command that is complete as said and that nothing natural goes on from, so it runs after the
     /// shorter command pause: the hearing check, showing files, the setup check, a chart restyle that names its kind,
-    /// and a shortcut phrase of two words or more that moves, views, copies, undoes or switches tabs. Everything else
+    /// the selected-data phrases such as "chart the selected table", a few whole session commands, and a shortcut
+    /// phrase of two words or more that moves, views, copies, undoes or switches tabs. Everything else
     /// keeps the usual pause: an app to open or switch to ("open Calculator" goes on with "and …"), free text to
     /// type, write, click or find, any number, a single word ("copy" can take what to copy), and shortcuts that
     /// close, quit, save, paste, cut, delete, press return or tab, since "close the tab" can go on "in Chrome".
@@ -576,7 +582,8 @@ final class Session: ObservableObject {
         // More numbers may follow any number: a chart of numbers, a sum, Calculator keys, a time.
         let words = TaskCompleteness.words(prompt)
         guard !words.isEmpty, !words.contains(where: SpokenNumbers.isNumberWord) else { return false }
-        if HearingCheck.matches(prompt, parallel: false) { return true }
+        if HearingCheck.matches(prompt, parallel: false) || Self.wholeCommands.contains(CommandPhrase.normalized(prompt))
+            || SelectionImport(phrase: prompt) != nil { return true }
         if let shortcut = ShortcutRequest(prompt), words.count >= 2 {
             switch shortcut.intent {
             case .keys(let key):
@@ -818,6 +825,13 @@ final class Session: ObservableObject {
                 owner.clearCursor()
                 owner.result = last.styled(edit.style ?? ReplyStyle())
             }
+            return
+        }
+        // "Make it way bigger" or "get rid of that" change the reply on screen. With none showing there is nothing to
+        // change, and the words are no desktop action for a model to guess at.
+        if !placement.secondary, !request.parallel, owner?.result == nil, Self.changesOnlyAReply(prompt) {
+            early("reply change with no reply")
+            status = "There’s no reply on screen to change."
             return
         }
         let check = CommandPhrase.normalized(prompt)
@@ -1127,6 +1141,22 @@ final class Session: ObservableObject {
     }
 
     static let stoppedEarly = "Stopped before it finished. Try again."
+
+    /// True for words that can only mean the reply on screen: a change of its size, colour or weight, or "get rid of
+    /// that" and the other words that clear a reply. "Close it", "hide that" or "move it left" can mean a window too.
+    static func changesOnlyAReply(_ words: String) -> Bool {
+        guard let followUp = Reply.parseFollowUp(words) else { return false }
+        let style = followUp.style
+        if style.scale != nil || style.color != nil || style.background != nil || style.bold != nil || style.italic != nil {
+            return true
+        }
+        let said = CommandPhrase.normalized(CommandPhrase.droppingClosers(words))
+            .replacingOccurrences(of: #"[,.!?;:]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:(?:okay|ok|nice|um|uh|so|please|actually|just|can you|could you)\s+)+"#,
+                                  with: "", options: .regularExpression)
+        return followUp.dismiss && ["get rid of that", "get rid of it", "dismiss", "dismiss that", "dismiss it",
+                                    "clear the reply", "clear reply"].contains(said)
+    }
 
     /// What the status line says about a waiting request that will not run: the rest of "open Calculator and …"
     /// when the open did not finish, or anything waiting on an assistant that was stopped or closed.
@@ -1614,6 +1644,10 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
+            // The bar lets go of the keyboard and stays out of the way while the keys go, as for a shortcut.
+            releaseBar()
+            setBarVisible(false)
+            defer { setBarVisible(true) }
             let seen = try await Calculator.enter(expression, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
@@ -1633,13 +1667,16 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Press \(keys) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
+            releaseBar()
+            setBarVisible(false)
+            defer { setBarVisible(true) }
             let seen = try await Calculator.press(keys, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
             }
             switch seen {
             case .confirmed: return Action(action: .done, message: "Pressed \(keys) in Calculator")
-            case .unchecked: return Action(action: .done, message: "Sent \(keys) to Calculator")
+            case .unchecked: return Action(action: .done, message: "Sent \(keys) to Calculator. Couldn’t tell from its display whether the keys took.")
             case .unseen: throw UserIssue("Sent \(keys) to Calculator, but its display didn’t change.")
             }
         }
@@ -1678,6 +1715,8 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(step, worker: worker, required: review || question != nil, question: question)
             try await ActionPace.current.beforeInput()
+            // A click on "Allow once" gives the bar the keyboard; it lets go before the bar hides.
+            releaseBar()
             setBarVisible(false)
             defer { setBarVisible(true) }
             await Task.yield()
@@ -1945,6 +1984,11 @@ final class Session: ObservableObject {
                     worker.fly(step, in: display.bounds.size, duration: 5)
                 }
                 return told(step)
+            }
+            // ⌘L reaches the address bar only in a web browser; anywhere else it does something unrelated.
+            if step.action == .key, KeyShortcut.named(step.text ?? "")?.browsersOnly == true,
+               !ShortcutRequest.isBrowser(state.frontBundle) {
+                throw UserIssue(ShortcutRequest.needsBrowser)
             }
             guard effective.allowActions && AXIsProcessTrusted() else {
                 if step.x != nil { worker.fly(step, in: display.bounds.size, duration: 5) }

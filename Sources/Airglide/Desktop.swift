@@ -14,6 +14,8 @@ struct Desktop {
         bounds = CGDisplayBounds(id)
         frame = screen.frame
         driver = LiveDesktopDriver()
+        // From the first screen on, Airglide notes when its own windows take the keyboard.
+        OwnKeyboard.shared.start()
     }
 
     init(
@@ -176,7 +178,7 @@ struct Desktop {
                 try Task.checkCancellation()
                 try validateTarget(pid: pid, takeover: takeover)
                 takeover?.recordSyntheticInput()
-                try await pressKey(code, modifiers: modifiers, for: pid)
+                try await pressKey(code, modifiers: modifiers, for: pid, takeover: takeover)
                 if count + 1 < repeatCount {
                     try await Task.sleep(for: .milliseconds(16))
                 }
@@ -479,27 +481,70 @@ struct Desktop {
     static let keyboardWait: Duration = .milliseconds(600)
 
     /// A posted key goes to the app that has the keyboard. With the app in front, keys are sent at once, except while
-    /// one of Airglide's own windows still holds the keyboard: then it gets a short while to let go. Only an app that
-    /// is not in front is asked to come forward, since asking the front app can move the keyboard elsewhere.
-    /// When the keyboard's owner cannot be told, nothing waits for it: the key is sent and the check after it decides
-    /// what is said. Every wait ends within `keyboardWait`.
+    /// one of Airglide's own windows holds the keyboard, or took it and may still have it, or another process holds
+    /// it: then the app is asked once to take the keyboard back, and it gets a short while to do so. An app that is not
+    /// in front is asked to come forward. The front app is not asked otherwise, since that can move the keyboard
+    /// elsewhere. A password dialog or Spotlight holding the keyboard is left alone, and nothing is pressed. When the
+    /// keyboard's owner cannot be told, nothing waits for it: the key is sent and the check after it decides what is
+    /// said. Every wait ends within `keyboardWait`.
     @MainActor
     func giveKeyboard(to pid: pid_t) async throws {
-        let deadline = ContinuousClock.now + Self.keyboardWait
+        let started = ContinuousClock.now
+        let deadline = started + Self.keyboardWait
         var asked = false
+        var holder: pid_t?
+        func waited() -> String { KeyReport.ago(started, never: "").replacingOccurrences(of: " ago", with: "") }
+        if let released = driver.releaseOwnKeyboard() {
+            KeyReport.write("\(released); asking the app to take the keyboard", code: 0, modifiers: [], pid: pid)
+            driver.bringToFront(pid: pid)
+            asked = true
+        }
         while true {
             let owner = driver.keyboardFocusPID()
             if driver.frontmostPID() == pid {
                 guard let owner else {
                     KeyReport.write("keyboard owner unknown, sending anyway; the check after the key decides", code: 0,
-                                    modifiers: [], pid: pid)
+                                    modifiers: [], pid: pid,
+                                    note: holder.map { "\(holderName($0)) held the keyboard until \(waited()) after asking" })
                     return
                 }
-                if owner == pid { return }
-                if owner != getpid() {
-                    KeyReport.write("keyboard reported with pid \(owner) while the app is in front, sending anyway; "
-                                    + "the check after the key decides", code: 0, modifiers: [], pid: pid)
+                if owner == pid {
+                    if let holder {
+                        KeyReport.write("\(holderName(holder)) held the keyboard; asking the app to take it worked after \(waited())",
+                                        code: 0, modifiers: [], pid: pid)
+                    }
                     return
+                }
+                if owner != getpid() {
+                    let bundle = driver.appBundle(pid: owner)
+                    // An input method's own window can show as the owner while its keys still reach the app.
+                    if Self.passesKeysOn(bundle) {
+                        KeyReport.write("keyboard reported with input method \(bundle ?? "") while the app is in front, sending",
+                                        code: 0, modifiers: [], pid: pid)
+                        return
+                    }
+                    // A password dialog or Spotlight is in use: keys would go into it, and asking the app forward would
+                    // close or fight it.
+                    if Self.mustBeLeftAlone(bundle) {
+                        KeyReport.write("\(holderName(owner)) holds the keyboard; left alone, nothing pressed", code: 0,
+                                        modifiers: [], pid: pid)
+                        throw UserIssue(Self.holding(holderName(owner), app: driver.appName(pid: pid)))
+                    }
+                    if holder == nil {
+                        KeyReport.write("\(holderName(owner)) pid \(owner) holds the keyboard while the app is in front; "
+                                        + "asking the app to take it", code: 0, modifiers: [], pid: pid)
+                    }
+                    holder = owner
+                    if !asked {
+                        driver.bringToFront(pid: pid)
+                        asked = true
+                    }
+                } else if !asked {
+                    // Airglide itself has the keyboard: only the app taking it back ends that.
+                    KeyReport.write("Airglide has the keyboard; asking the app to take it", code: 0, modifiers: [], pid: pid)
+                    _ = driver.releaseOwnKeyboard()
+                    driver.bringToFront(pid: pid)
+                    asked = true
                 }
             } else if !asked {
                 KeyReport.write("asking the app to come to the front", code: 0, modifiers: [], pid: pid)
@@ -507,6 +552,11 @@ struct Desktop {
                 asked = true
             }
             guard ContinuousClock.now < deadline else {
+                if let holder, driver.frontmostPID() == pid, driver.keyboardFocusPID() == holder {
+                    KeyReport.write("\(holderName(holder)) still held the keyboard after \(waited()); asking did not work, "
+                                    + "nothing pressed", code: 0, modifiers: [], pid: pid)
+                    throw UserIssue(Self.holding(holderName(holder), app: driver.appName(pid: pid)))
+                }
                 KeyReport.write("gave up", code: 0, modifiers: [], pid: pid, note: "the app never had the keyboard")
                 throw UserIssue("Couldn’t bring \(driver.appName(pid: pid) ?? "the app") to the front, so nothing was pressed.")
             }
@@ -514,65 +564,218 @@ struct Desktop {
         }
     }
 
+    /// What holds the keyboard, as the reply names it: the app's name, Screen Sharing for its menu agent, a password
+    /// dialog for the system's password prompts, or nil when it has no name.
+    @MainActor
+    private func holderName(_ pid: pid_t) -> String {
+        Self.holderName(name: driver.appName(pid: pid), bundle: driver.appBundle(pid: pid)) ?? "Another app"
+    }
+
+    nonisolated static func holderName(name: String?, bundle: String?) -> String? {
+        switch bundle?.lowercased() ?? "" {
+        case "com.apple.securityagent", "com.apple.localauthentication.uiagent", "com.apple.loginwindow":
+            return "A password dialog"
+        case "com.apple.spotlight": return "Spotlight"
+        default: break
+        }
+        if name == "SSMenuAgent" || bundle?.lowercased().hasSuffix("ssmenuagent") == true { return "Screen Sharing" }
+        guard let name, !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Processes that hold the keyboard because a person is using them, where keys would go into them: password
+    /// prompts and Spotlight. Assumed from their bundle identifiers.
+    nonisolated static func mustBeLeftAlone(_ bundle: String?) -> Bool {
+        ["com.apple.securityagent", "com.apple.localauthentication.uiagent", "com.apple.loginwindow", "com.apple.spotlight"]
+            .contains(bundle?.lowercased() ?? "")
+    }
+
+    /// Input methods, whose candidate windows can show as the keyboard's owner while keys still reach the app.
+    /// Assumed from their bundle identifiers.
+    nonisolated static func passesKeysOn(_ bundle: String?) -> Bool {
+        let id = bundle?.lowercased() ?? ""
+        return id.hasPrefix("com.apple.inputmethod.") || id.contains(".inputmethod.") || id == "com.apple.textinputmenuagent"
+    }
+
+    /// The reply when another process keeps the keyboard, as "Screen Sharing is holding the keyboard, so nothing was
+    /// pressed in Safari."
+    nonisolated static func holding(_ holder: String, app: String?) -> String {
+        "\(holder) is holding the keyboard, so nothing was pressed in \(app ?? "the app")."
+    }
+
     /// Presses a shortcut in the app and checks, where a cheap check exists, that it did what it is for: a tab or
-    /// window opened or closed, another tab came up, or the page moved.
+    /// window opened or closed, another tab came up, or the page moved. Each check says only what it saw, and
+    /// `--key-report` says which reading gave the verdict, or why none did.
     @MainActor
     func press(_ shortcut: KeyShortcut, for pid: pid_t, takeover: HumanTakeoverMonitor? = nil) async throws -> KeyOutcome {
         let effect = shortcut.effect
         let shapeBefore = effect.map { $0 != .pageMoved } == true ? driver.windowShape(pid: pid) : nil
-        var pixelsBefore: [UInt8] = []
-        var why = ""
-        if effect == .pageMoved {
-            if !driver.isScreenCaptureAuthorized() {
-                why = "no Screen Recording permission for this build"
-            } else {
-                do { pixelsBefore = try await thumbnail() } catch { why = "the screen thumbnail failed: \(error.localizedDescription)" }
-            }
-        }
+        var page = PageBefore()
+        if effect == .pageMoved { page = await pageBefore(pid: pid) }
         try await perform(shortcut.input, for: pid, takeover: takeover)
-        let outcome = try await check(effect, shapeBefore: shapeBefore, pixelsBefore: pixelsBefore, pid: pid, takeover: takeover)
-        if let code = DesktopKeyCode.code(for: shortcut.key) {
-            if outcome == .unchecked && why.isEmpty {
-                why = effect == nil ? "nothing checks this shortcut"
-                    : effect == .pageMoved ? "the screen could not be compared" : "Accessibility gave no window to compare"
-            }
-            KeyReport.write("checked", code: code, modifiers: shortcut.modifiers, pid: pid,
-                            note: "check \(effect.map { "\($0)" } ?? "none") saw \(outcome)" + (why.isEmpty ? "" : " because " + why))
+        let verdict: (outcome: KeyOutcome, by: String)
+        switch effect {
+        case nil: verdict = (.unchecked, "none: nothing checks this shortcut")
+        case .pageMoved?: verdict = try await pageMoved(since: page, pid: pid, takeover: takeover)
+        case let effect?: verdict = try await shapeCheck(effect, before: shapeBefore, pid: pid)
         }
-        return outcome
+        if let code = DesktopKeyCode.code(for: shortcut.key) {
+            KeyReport.write("checked", code: code, modifiers: shortcut.modifiers, pid: pid,
+                            note: "check \(effect.map { "\($0)" } ?? "none") saw \(verdict.outcome), verdict \(verdict.by)")
+        }
+        return verdict.outcome
     }
 
+    /// Whether the app's windows show the shortcut's effect within `keyboardWait`. It is said not to have happened only
+    /// when the last reading could prove it, as `ShortcutEffect.judge` sets out; otherwise the check cannot tell.
     @MainActor
-    private func check(_ effect: ShortcutEffect?, shapeBefore: WindowShape?, pixelsBefore: [UInt8], pid: pid_t,
-                       takeover: HumanTakeoverMonitor?) async throws -> KeyOutcome {
-        guard let effect else { return .unchecked }
-        if effect == .pageMoved {
-            guard !pixelsBefore.isEmpty else { return .unchecked }
-            let observation = try await observeChange(from: pixelsBefore, pid: pid, policy: .default, takeover: takeover)
-            switch observation.outcome {
-            case .changed: return .confirmed
-            case .stalled: return .unseen
-            default: return .unchecked
-            }
-        }
-        guard let before = shapeBefore else { return .unchecked }
+    private func shapeCheck(_ effect: ShortcutEffect, before: WindowShape?, pid: pid_t) async throws -> (outcome: KeyOutcome, by: String) {
+        guard let before else { return (.unchecked, "none: Accessibility gave no window to compare") }
+        guard effect.checkable(before) else { return (.unchecked, "none: Accessibility gave no focused element") }
         let deadline = ContinuousClock.now + Self.keyboardWait
+        var last = EffectJudgment.cannotTell("Accessibility gave no windows after the key")
+        var lastShape: WindowShape?
         while true {
             try await Task.sleep(for: .milliseconds(50))
-            if effect.seen(from: before, to: driver.windowShape(pid: pid)) { return .confirmed }
-            if ContinuousClock.now >= deadline { return .unseen }
+            let after = driver.windowShape(pid: pid)
+            let judgment = effect.judge(from: before, to: after)
+            let readings = "before: \(before.text); after: \(after?.text ?? lastShape?.text ?? "unread")"
+            if case .happened(let why) = judgment { return (.confirmed, "by the app's windows: \(why); \(readings)") }
+            last = judgment
+            lastShape = after ?? lastShape
+            if ContinuousClock.now >= deadline {
+                switch last {
+                case .didNotHappen(let why): return (.unseen, "by the app's windows: \(why); \(readings)")
+                case .cannotTell(let why), .happened(let why): return (.unchecked, "none: \(why); \(readings)")
+                }
+            }
+        }
+    }
+
+    /// What a page-moved check compares against: the screen's thumbnail and the page's position from before the key,
+    /// and why either is missing.
+    struct PageBefore {
+        var pixels: [UInt8] = []
+        var screenMissing = "not read"
+        var reader: PageReader?
+        var position: PagePosition?
+        var positionMissing = "not read"
+    }
+
+    /// Reads the screen and the page's position before a page key. The screen is read only where Screen Recording is
+    /// already allowed: Airglide never asks for it here.
+    @MainActor
+    private func pageBefore(pid: pid_t) async -> PageBefore {
+        var page = PageBefore()
+        if !driver.isScreenCaptureAuthorized() {
+            page.screenMissing = "no Screen Recording permission for this build"
+        } else {
+            do {
+                page.pixels = try await thumbnail()
+                page.screenMissing = ""
+            } catch {
+                page.screenMissing = "the screen thumbnail failed: \(error.localizedDescription)"
+            }
+        }
+        if let reader = driver.pageReader(pid: pid) {
+            let position = reader()
+            page.reader = reader
+            page.position = position
+            page.positionMissing = position.scrollBar == nil && position.firstLineTop == nil
+                ? "its scroll bar and first line gave no values" : ""
+        } else {
+            page.positionMissing = "Accessibility gave no page within its bounds"
+        }
+        return page
+    }
+
+    /// Whether the page moved after a page key, from two independent readings: the screen, compared the way every
+    /// action's result is, and the page's position over Accessibility. A reading that moved is enough. A page that
+    /// stayed is said to have stayed only when a reading saw it stay and none saw it move; the two disagreeing, a person
+    /// acting during the check, or no reading at all cannot tell. Every wait ends within `keyboardWait`, after the
+    /// screen's own watch.
+    @MainActor
+    private func pageMoved(since before: PageBefore, pid: pid_t,
+                           takeover: HumanTakeoverMonitor?) async throws -> (outcome: KeyOutcome, by: String) {
+        let start = before.reader == nil ? nil : before.position
+        /// Reads the page's position until it moves or `wait` ends; nil when it was never read both times.
+        func position(within wait: Duration) async throws -> (moved: Bool, by: String)? {
+            guard let reader = before.reader, let start, start.scrollBar != nil || start.firstLineTop != nil else { return nil }
+            let deadline = ContinuousClock.now + wait
+            var last: (moved: Bool, by: String)?
+            while true {
+                if let seen = reader().moved(since: start) {
+                    if seen.moved { return seen }
+                    last = seen
+                }
+                if ContinuousClock.now >= deadline { return last }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let positionMissing = before.positionMissing.isEmpty ? "it could not be read again after the key" : before.positionMissing
+        guard !before.pixels.isEmpty else {
+            guard let seen = try await position(within: Self.keyboardWait) else {
+                return (.unchecked, "none: the screen: \(before.screenMissing); the page's position: \(positionMissing)")
+            }
+            return (seen.moved ? .confirmed : .unseen, "by the page's position: \(seen.by); the screen: \(before.screenMissing)")
+        }
+        let observation = try await observeChange(from: before.pixels, pid: pid, policy: .default, takeover: takeover)
+        switch observation.outcome {
+        case .changed:
+            // The screen can change for other reasons; a page position that is read and stays says it did not move.
+            guard let seen = try await position(within: .milliseconds(300)) else { return (.confirmed, "by the screen, which changed") }
+            if seen.moved { return (.confirmed, "by the screen and the page's position: \(seen.by)") }
+            return (.unchecked, "none: the screen changed but the page's position did not (\(seen.by))")
+        case .stalled:
+            guard let seen = try await position(within: .zero) else {
+                return (.unseen, "by the screen, which stayed the same; the page's position: \(positionMissing)")
+            }
+            if seen.moved { return (.confirmed, "by the page's position: \(seen.by), though the screen looked the same") }
+            return (.unseen, "by the screen, which stayed the same, and the page's position: \(seen.by)")
+        case .humanTakeover:
+            return (.unchecked, "none: a person used the mouse or keyboard during the check (\(observation.takeover?.detail ?? "input"))")
+        case .frontAppChanged:
+            return (.unchecked, "none: another app came to the front during the check")
+        case .windowClosed:
+            return (.unchecked, "none: the window closed during the check")
         }
     }
 
     /// Presses a key: one key-down with the modifier flags, a short hold, one key-up with the same flags.
     /// A key that went down always comes up, even when the press is stopped during the hold.
+    /// A key that comes back to Airglide itself reached nothing else: the app is asked to take the keyboard and the key
+    /// is pressed once more. When it comes back again, nothing was pressed, and the error says so.
     @MainActor
-    private func pressKey(_ code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar] = [], for pid: pid_t) async throws {
-        KeyReport.write("before", code: code, modifiers: modifiers, pid: pid)
-        try driver.postKeyDown(code: code, modifiers: modifiers, units: units)
-        try? await Task.sleep(for: KeyStroke.hold)
-        try driver.postKeyUp(code: code, modifiers: modifiers, units: units)
-        KeyReport.write("after", code: code, modifiers: modifiers, pid: pid)
+    func pressKey(_ code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar] = [], for pid: pid_t,
+                  note: String? = nil, takeover: HumanTakeoverMonitor? = nil) async throws {
+        for attempt in 1...2 {
+            let echo = driver.watchOwnKeys(code: code)
+            defer { echo.stop() }
+            KeyReport.write("before", code: code, modifiers: modifiers, pid: pid, note: note)
+            try driver.postKeyDown(code: code, modifiers: modifiers, units: units)
+            // The system counts these keys as hardware input; the takeover watch learns they are Airglide's own.
+            takeover?.recordSyntheticInput()
+            try? await Task.sleep(for: KeyStroke.hold)
+            try driver.postKeyUp(code: code, modifiers: modifiers, units: units)
+            takeover?.recordSyntheticInput()
+            let cameBack = echo.cameBack
+            KeyReport.write("after", code: code, modifiers: modifiers, pid: pid,
+                            note: (note.map { $0 + ", " } ?? "") + "came back to Airglide \(cameBack ? "yes" : "no")")
+            guard cameBack else { return }
+            let name = driver.appName(pid: pid) ?? "the app"
+            guard attempt == 1 else {
+                throw UserIssue("The keyboard stayed with Airglide, so nothing was pressed in \(name). Click \(name), then try again.")
+            }
+            _ = driver.releaseOwnKeyboard()
+            driver.bringToFront(pid: pid)
+            let deadline = ContinuousClock.now + Self.keyboardWait
+            while driver.frontmostPID() != pid || driver.keyboardFocusPID() == getpid() {
+                guard ContinuousClock.now < deadline else {
+                    throw UserIssue("Couldn’t bring \(name) to the front, so nothing was pressed.")
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
     }
 
     /// Types text into the app: into its focused field over Accessibility, or else one character at a time as keys,
@@ -591,7 +794,7 @@ struct Desktop {
                 throw UserIssue("Stopped typing because the active app changed.")
             }
             takeover?.recordSyntheticInput()
-            try await pressKey(0, modifiers: [], units: Array(character.utf16), for: pid)
+            try await pressKey(0, modifiers: [], units: Array(character.utf16), for: pid, takeover: takeover)
         }
     }
 

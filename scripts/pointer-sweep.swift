@@ -4,14 +4,15 @@ import ApplicationServices
 // Drives the real pointer over the running app: a slow sweep across the display,
 // repeated passes over the mark, a hover, a click and a drag of the mark.
 // Exits 0 when the app is still running at the end, 1 when it died.
-// Modes: idle, tasks, setup (the first-run window's checks, then the idle sweep)
-// and setup-only (the first-run window's checks alone).
+// Modes: idle, tasks, setup (the first-run window's checks, then the idle sweep),
+// setup-only (the first-run window's checks alone), open-again (requests that open apps again)
+// and keys-land (keys sent to Safari opened again and to Calculator, which must all land).
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 2, let pid = pid_t(arguments[1]) else {
-    print("usage: pointer-sweep <pid> [screenshot-directory] [idle|tasks|setup|setup-only]")
+    print("usage: pointer-sweep <pid> [screenshot-directory] [idle|tasks|setup|setup-only|open-again|keys-land]")
     exit(2)
 }
 let shots = arguments.count >= 3 ? arguments[2] : nil
@@ -114,6 +115,12 @@ if mode == "setup" || mode == "setup-only" {
 if mode == "open-again" {
     runOpenAgain()
     check("the requests that open apps again")
+    finish()
+}
+
+if mode == "keys-land" {
+    runKeysLand()
+    check("the keys sent to Safari opened again and to Calculator")
     finish()
 }
 
@@ -939,7 +946,31 @@ func checkButtonClick(_ window: AXUIElement) {
 /// hardware state, 30 ms apart. The field is read back before Return; when the keys did not land, its value is set
 /// through accessibility. False when the request could not be typed.
 func typeRequest(_ text: String) -> Bool {
+    let markBefore = markLabel()
+    let fieldBefore = commandField() != nil
+    let center = markCenters().first
     openField()
+    // The field shows once the click has opened the bar. It gets two more seconds, and nothing is typed until it is
+    // there, so no request is typed into another app.
+    let waitStart = Date()
+    var shownField = commandField()
+    while shownField == nil && Date().timeIntervalSince(waitStart) < 2 {
+        usleep(100_000)
+        shownField = commandField()
+    }
+    guard shownField != nil else {
+        let point = center.map { "\(Int($0.x)),\(Int($0.y))" } ?? "none (the bar was hidden)"
+        print("sweep: no command field after a click on the mark at \(point): before the click the mark read "
+              + "\"\(markBefore)\" and a field was \(fieldBefore ? "shown" : "not shown"); 2.9 s after it the mark reads "
+              + "\"\(markLabel())\"; front app \(frontApp()); Airglide active \(NSRunningApplication(processIdentifier: pid)?.isActive == true)")
+        if fieldBefore { print("sweep: the bar was open before the click, so the click closed it") }
+        describePanels("the click that opened no field")
+        if let center { reportHits(center) }
+        print("sweep: the command field holds \"\" (no text field found)")
+        return false
+    }
+    let waited = Date().timeIntervalSince(waitStart)
+    if waited > 0.05 { print("sweep: the command field showed \(Int(waited * 1000)) ms after the usual wait of 900 ms") }
     let source = CGEventSource(stateID: .hidSystemState)
     for unit in text.utf16 {
         for down in [true, false] {
@@ -962,6 +993,24 @@ func typeRequest(_ text: String) -> Bool {
     guard typed.contains(text) else { return false }
     key(36)
     return true
+}
+
+/// The app's command field, when the bar shows it.
+func commandField() -> AXUIElement? {
+    axFind(application) { axString($0, kAXRoleAttribute) == kAXTextFieldRole }?.element
+}
+
+/// What the mark says it does when clicked: "Open Airglide" while the bar is folded, "Collapse Airglide" while open.
+func markLabel() -> String {
+    let labels = ["Open Airglide", "Collapse Airglide"]
+    var found: String?
+    _ = axFind(application) { node in
+        guard axString(node, kAXRoleAttribute) == kAXButtonRole else { return false }
+        let words = axText(node)
+        found = labels.first { words.contains($0) }
+        return found != nil
+    }
+    return found ?? "no mark found"
 }
 
 /// Waits, checking every quarter second that the app is still running. False as soon as it is gone.
@@ -1036,6 +1085,7 @@ func died(after request: String, since start: Date) -> Never {
 
 /// The requests that crashed builds made with the Command Line Tools on a Mac: opening an app that is already
 /// running, or opening apps again in the same session. Each is typed in the command field; the app must stay up.
+/// Last, with Calculator quit, a sum after its launch must show in Calculator and in Airglide.
 func runOpenAgain() {
     let start = Date()
     let steps: [(request: String, seconds: Double)] = [
@@ -1063,4 +1113,431 @@ func runOpenAgain() {
         guard up else { died(after: step.request, since: start) }
         previous = step.request
     }
+
+    // Two steps in one request, the first launching Calculator: the sum waits for that launch and must finish with it.
+    let sum = "open calculator and add 2 and 2"
+    guard alive() else { died(after: previous, since: start) }
+    quitCalculator()
+    guard typeRequest(sum) else { return fail("could not type the request \u{201C}\(sum)\u{201D}") }
+    print("sweep: sent \"\(sum)\"")
+    let answer = "2 plus 2 is 4"
+    let answered = { shownTexts(of: application, limit: 20).joined(separator: " ").contains(answer) }
+    let up = staysAlive(for: 12, until: { answered() && calculatorShows("4") }) && staysAlive(for: 1)
+    let texts = up ? shownTexts(of: application, limit: 20).joined(separator: " ") : "none"
+    let display = calculatorDisplay()
+    print("sweep: after \"\(sum)\": Airglide running \(alive()), front app \(frontApp()), Airglide shows \(texts), " +
+          "Calculator shows \(display)")
+    guard up else { died(after: sum, since: start) }
+    if !texts.contains(answer) || !calculatorShows("4") {
+        fail("after \u{201C}\(sum)\u{201D} Airglide showed \(texts.isEmpty ? "nothing readable" : texts) and Calculator showed \(display)")
+    }
+}
+
+/// Quits Calculator and waits up to five seconds for it to go, so the next request launches it afresh.
+func quitCalculator() {
+    func running() -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").filter { !$0.isTerminated }
+    }
+    running().forEach { $0.terminate() }
+    let end = Date().addingTimeInterval(5)
+    while Date() < end, !running().isEmpty {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+    }
+    running().forEach { $0.forceTerminate() }
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
+    print("sweep: Calculator quit: \(running().isEmpty)")
+}
+
+/// True when one of the texts Calculator shows is the value, leaving out spaces and the direction marks it adds.
+func calculatorShows(_ value: String) -> Bool {
+    guard let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first else {
+        return false
+    }
+    return axFind(AXUIElementCreateApplication(calculator.processIdentifier)) { node in
+        guard axString(node, kAXRoleAttribute) == kAXStaticTextRole, let text = axString(node, kAXValueAttribute) else { return false }
+        let bare = text.unicodeScalars.filter {
+            !CharacterSet.whitespacesAndNewlines.contains($0) && $0.properties.generalCategory != .format
+        }
+        return String(String.UnicodeScalarView(bare)) == value
+    } != nil
+}
+
+// MARK: - Keys that land in an app opened again, in one session
+
+/// Airglide's own words on screen, as Accessibility gives them.
+func airglideTexts() -> [String] {
+    var found: [String] = []
+    _ = axFind(application) { node in
+        if axString(node, kAXRoleAttribute) == kAXStaticTextRole, let value = axString(node, kAXValueAttribute), !value.isEmpty {
+            found.append(value)
+        }
+        return false
+    }
+    return found
+}
+
+/// Waits until Airglide shows one of the texts, for no longer than `seconds`. Returns what it shows then.
+func waitForReply(_ endings: [String], seconds: Double = 12) -> String {
+    let end = Date().addingTimeInterval(seconds)
+    var shown: [String] = []
+    while Date() < end, alive() {
+        shown = airglideTexts()
+        if shown.contains(where: { text in endings.contains { text.contains($0) } }) { break }
+        usleep(250_000)
+    }
+    return shown.map { "\"\($0.prefix(100))\"" }.joined(separator: " ")
+}
+
+/// What a reply that is not a press says, for a failed step: a reply that could not tell fails as surely as one that
+/// saw nothing happen.
+func notPressed(_ shown: String) -> String {
+    if shown.contains("Couldn’t check") || shown.contains("Couldn’t tell") { return "Airglide could not tell whether it landed" }
+    if shown.contains(", but ") { return "Airglide saw it not land" }
+    return "Airglide did not say it pressed it"
+}
+
+/// How much of the app's output the sweep has printed. Top-level values here are set only when the sweep reaches
+/// them, after the scenarios run, so this one lives in a type.
+enum AppLog {
+    static var offset = 0
+}
+
+/// The app's key report lines written since the last call, printed under the step that caused them.
+func printKeyReport() {
+    guard let shots, let data = FileManager.default.contents(atPath: "\(shots)/app.log"), data.count > AppLog.offset else { return }
+    let text = String(decoding: data.subdata(in: AppLog.offset..<data.count), as: UTF8.self)
+    AppLog.offset = data.count
+    for line in text.split(separator: "\n") where line.contains("key report:") {
+        print("    \(line.prefix(1400))")
+    }
+}
+
+/// The first element under `root`, depth first in the order the app gives its children, that matches, looking no
+/// deeper than `depth` and inside no element that `skip` rejects.
+func axFirst(_ root: AXUIElement, depth: Int = 12, skip: (AXUIElement) -> Bool = { _ in false },
+             _ match: (AXUIElement) -> Bool) -> (element: AXUIElement, ancestors: [AXUIElement])? {
+    var stack: [(AXUIElement, [AXUIElement])] = [(root, [])]
+    var visited = 0
+    while let entry = stack.popLast(), visited < 3000 {
+        let (element, ancestors) = entry
+        visited += 1
+        if match(element) { return (element, ancestors) }
+        guard ancestors.count < depth, !skip(element) else { continue }
+        // The first child comes off the stack first.
+        for child in axChildren(element).reversed() { stack.append((child, ancestors + [element])) }
+    }
+    return nil
+}
+
+var safariBundle: String { "com.apple.Safari" }
+
+func running(_ bundle: String) -> NSRunningApplication? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
+}
+
+/// Quits the app and waits until it is gone, forcing it after ten seconds.
+func quit(_ bundle: String) {
+    guard let app = running(bundle) else { return }
+    let appPid = app.processIdentifier
+    app.terminate()
+    let end = Date().addingTimeInterval(10)
+    while kill(appPid, 0) == 0 && Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2)) }
+    if kill(appPid, 0) == 0 {
+        app.forceTerminate()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
+    }
+}
+
+func openFile(_ path: String, in appName: String) {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-a", appName] + (path.isEmpty ? [] : [path])
+    try? task.run()
+    task.waitUntilExit()
+}
+
+/// A page of a few hundred lines, so a page down always has somewhere to go.
+func writeLongPage() -> String {
+    let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("airglide-long-page.html")
+    var lines = ["<!doctype html>", "<html><head><meta charset=\"utf-8\"><title>Long page</title></head><body>",
+                 "<h1>Long page</h1>"]
+    for number in 1...400 {
+        lines.append("<p>Line \(number): a long page for the keys Airglide sends, so that a page down always has somewhere to go.</p>")
+    }
+    lines.append("</body></html>")
+    try? lines.joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+    return path
+}
+
+/// What Safari's focused window shows over Accessibility: its windows, title and tabs, and where its page is scrolled.
+struct SafariState {
+    var windows = 0
+    var title = ""
+    var tabs: Int?
+    var scrollBar: Double?
+    var firstLineY: CGFloat?
+
+    var tabsText: String { tabs.map(String.init) ?? "none shown" }
+}
+
+func safariState() -> SafariState? {
+    guard let safari = running(safariBundle) else { return nil }
+    let app = AXUIElementCreateApplication(safari.processIdentifier)
+    _ = AXUIElementSetMessagingTimeout(app, 3)
+    let windows = (axValue(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    guard let window = axElement(axValue(app, kAXFocusedWindowAttribute)) ?? windows.first else { return nil }
+    var state = SafariState(windows: windows.count, title: axString(window, kAXTitleAttribute) ?? "")
+    // The tab bar is among the window's own controls, never inside the page.
+    let isPage = { (element: AXUIElement) in axString(element, kAXRoleAttribute) == "AXWebArea" }
+    if let bar = axFirst(window, depth: 6, skip: isPage, { axString($0, kAXRoleAttribute) == kAXTabGroupRole })?.element {
+        state.tabs = countTabs(bar)
+    }
+    if let page = axFirst(window, skip: isPage, isPage) {
+        if let area = page.ancestors.last(where: { axString($0, kAXRoleAttribute) == kAXScrollAreaRole }),
+           let scrollBar = axElement(axValue(area, kAXVerticalScrollBarAttribute)) {
+            state.scrollBar = (axValue(scrollBar, kAXValueAttribute) as? NSNumber)?.doubleValue
+        }
+        if let line = axFirst(page.element, { axString($0, kAXValueAttribute)?.hasPrefix("Line 1:") == true })?.element {
+            state.firstLineY = axFrame(line)?.minY
+        }
+    }
+    return state
+}
+
+/// The tabs in a tab bar: its own list of tabs, or else the tab buttons up to four levels under it. Nil, not none, when
+/// nothing reads as a tab.
+func countTabs(_ bar: AXUIElement) -> Int? {
+    if let listed = axValue(bar, kAXTabsAttribute) as? [AXUIElement], !listed.isEmpty { return listed.count }
+    var count = 0
+    var stack = axChildren(bar).map { ($0, 1) }
+    var visited = 0
+    while let entry = stack.popLast(), visited < 200 {
+        let (node, depth) = entry
+        visited += 1
+        if axString(node, kAXRoleAttribute) == kAXRadioButtonRole || axString(node, kAXSubroleAttribute) == "AXTabButton" {
+            count += 1
+        } else if depth < 4 {
+            stack.append(contentsOf: axChildren(node).map { ($0, depth + 1) })
+        }
+    }
+    return count == 0 ? nil : count
+}
+
+func describe(_ state: SafariState?) -> String {
+    guard let state else { return "Safari could not be read" }
+    return "\(state.windows) window(s), title \"\(state.title)\", tabs \(state.tabsText), scroll bar "
+        + (state.scrollBar.map { String(format: "%.3f", $0) } ?? "unread") + ", first line at y "
+        + (state.firstLineY.map { String(Int($0)) } ?? "unread")
+}
+
+/// Whether the page moved between two readings: the scroll bar went down, or the first line went up.
+func pageMoved(from before: SafariState?, to after: SafariState?) -> Bool? {
+    guard let before, let after else { return nil }
+    var signals: [Bool] = []
+    if let start = before.scrollBar, let end = after.scrollBar { signals.append(end > start + 0.001) }
+    if let start = before.firstLineY, let end = after.firstLineY { signals.append(end < start - 40) }
+    return signals.isEmpty ? nil : signals.contains(true)
+}
+
+/// Safari's front window as the window server draws it, saved in the sweep record.
+func safariWindowImage(_ name: String) -> Data? {
+    guard let safari = running(safariBundle),
+          let window = listedWindows().filter({ $0.pid == safari.processIdentifier && $0.layer == 0 })
+            .max(by: { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }) else { return nil }
+    return captureWindow(window.id, name)
+}
+
+/// Whether a tab or window opened between two readings, or the window's title changed as it does for a new tab.
+func tabOpened(from before: SafariState?, to after: SafariState?) -> Bool {
+    guard let before, let after else { return false }
+    return after.windows > before.windows || (after.tabs ?? 1) > (before.tabs ?? 1) || after.title != before.title
+}
+
+/// Quits Safari, opens it again on the long page and waits until that page's window is the focused one, steadily.
+/// Safari's windows are closed before it quits, so it has none to restore; any it restores all the same are left
+/// behind the long page's window, which is raised. Only the runner's own Safari is touched.
+func openSafariAgain(on page: String) -> Bool {
+    if let safari = running(safariBundle) {
+        let app = AXUIElementCreateApplication(safari.processIdentifier)
+        _ = AXUIElementSetMessagingTimeout(app, 3)
+        for window in (axValue(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+            if let close = axElement(axValue(window, kAXCloseButtonAttribute)) {
+                _ = AXUIElementPerformAction(close, kAXPressAction as CFString)
+            }
+        }
+        usleep(500_000)
+    }
+    quit(safariBundle)
+    openFile(page, in: "Safari")
+    let end = Date().addingTimeInterval(25)
+    var steady = 0
+    var raised = false
+    while Date() < end {
+        usleep(300_000)
+        guard frontApp() == "Safari", let safari = running(safariBundle) else { continue }
+        let app = AXUIElementCreateApplication(safari.processIdentifier)
+        _ = AXUIElementSetMessagingTimeout(app, 3)
+        let windows = (axValue(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        let focused = axElement(axValue(app, kAXFocusedWindowAttribute)).flatMap { axString($0, kAXTitleAttribute) } ?? ""
+        if focused.contains("Long page") {
+            steady += 1
+            // Two readings in a row, 300 ms apart, so a window Safari restores late is not missed.
+            if steady >= 2 {
+                print("sweep: Safari opened again with \(windows.count) window(s); the long page's window is the focused one"
+                      + (raised ? ", after it was raised" : ""))
+                usleep(500_000)
+                return true
+            }
+            continue
+        }
+        steady = 0
+        if let long = windows.first(where: { axString($0, kAXTitleAttribute)?.contains("Long page") == true }) {
+            print("sweep: Safari restored another window in front (\"\(focused)\"); raising the long page's window")
+            _ = AXUIElementPerformAction(long, kAXRaiseAction as CFString)
+            _ = AXUIElementSetAttributeValue(long, kAXMainAttribute as CFString, kCFBooleanTrue)
+            raised = true
+        }
+    }
+    print("sweep: Safari did not show the long page in front: front app \(frontApp()), \(describe(safariState()))")
+    return false
+}
+
+/// The digits Calculator's display shows, as Accessibility gives its texts.
+func calculatorNumbers() -> [String] {
+    guard let calculator = running("com.apple.calculator") else { return [] }
+    let app = AXUIElementCreateApplication(calculator.processIdentifier)
+    _ = AXUIElementSetMessagingTimeout(app, 3)
+    var found: [String] = []
+    _ = axFind(app) { node in
+        if axString(node, kAXRoleAttribute) == kAXStaticTextRole, let value = axString(node, kAXValueAttribute) {
+            let number = value.filter { $0.isNumber || $0 == "." }
+            if !number.isEmpty { found.append(number) }
+        }
+        return false
+    }
+    return found
+}
+
+/// Types a request to Calculator and checks both the reply and what the display then shows.
+func calculatorStep(_ request: String, reply expected: String, display number: String) {
+    guard typeRequest(request) else {
+        fail("could not type the request \u{201C}\(request)\u{201D}")
+        return
+    }
+    let shown = waitForReply([expected, "to Calculator", "Calculator to the front", "stayed with Airglide"])
+    usleep(400_000)
+    let display = calculatorNumbers()
+    let landed = shown.contains(expected) && display.contains(number)
+    print("sweep: \"\(request)\": Airglide says \(shown); Calculator shows \(display); "
+          + (landed ? "landed" : "did not land (expected \u{201C}\(expected)\u{201D} and \(number) on the display)"))
+    printKeyReport()
+    if !landed {
+        fail("\u{201C}\(request)\u{201D} did not land in Calculator (\(notPressed(shown))): Airglide says \(shown), the display shows \(display)")
+    }
+}
+
+/// In one session, three times: Safari quit and opened again on a long page, then "scroll down", "open a new tab" and
+/// "open a new tab" again from the Start Page it opened, typed as requests. Each key must reach Safari, as its page and its tabs show, and Airglide must say it pressed it.
+/// Then Calculator: "press 7" on a cleared display, a sum, and "press 7" again, each checked on the display.
+/// A reply that says Airglide could not check the key fails the step like one that saw the key not land.
+/// Requests are typed, so Airglide's bar has the keyboard while one is typed and lets go when it is sent; a spoken
+/// request never gives the bar the keyboard. Scrolling comes first, so the page it scrolls is the long page.
+func runKeysLand() {
+    let start = Date()
+    let page = writeLongPage()
+    for round in 1...3 {
+        guard alive() else { died(after: "round \(round)", since: start) }
+        guard openSafariAgain(on: page) else {
+            fail("round \(round): Safari did not open again on the long page")
+            continue
+        }
+        printKeyReport()
+
+        let beforeScroll = safariState()
+        let imageBefore = safariWindowImage("round-\(round)-before-scroll")
+        if typeRequest("scroll down") {
+            let shown = waitForReply(["Pressed page down in Safari", "Sent page down to Safari", "Safari to the front",
+                                      "stayed with Airglide"])
+            var afterScroll = safariState()
+            for _ in 0..<8 where pageMoved(from: beforeScroll, to: afterScroll) != true {
+                usleep(250_000)
+                afterScroll = safariState()
+            }
+            // Without a scroll bar or a line to read, the window's picture tells.
+            var moved = pageMoved(from: beforeScroll, to: afterScroll)
+            if moved == nil, let imageBefore, let imageAfter = safariWindowImage("round-\(round)-after-scroll") {
+                moved = imageAfter != imageBefore
+                print("sweep: round \(round): the page's position could not be read, so its window pictures were compared")
+            }
+            let landed = moved == true && shown.contains("Pressed page down in Safari")
+            print("sweep: round \(round) \"scroll down\": Airglide says \(shown); the page moved "
+                  + (moved.map { $0 ? "yes" : "no" } ?? "unknown") + " (before: \(describe(beforeScroll)); after: \(describe(afterScroll)))")
+            printKeyReport()
+            if !landed {
+                fail("round \(round): \u{201C}scroll down\u{201D} did not land (\(notPressed(shown))): Airglide says \(shown), "
+                     + "page moved \(moved.map { "\($0)" } ?? "unknown")")
+            }
+        } else {
+            fail("round \(round): could not type the request \u{201C}scroll down\u{201D}")
+        }
+
+        let beforeTab = safariState()
+        if typeRequest("open a new tab") {
+            let shown = waitForReply(["Pressed ⌘T in Safari", "Sent ⌘T to Safari", "Safari to the front", "stayed with Airglide"])
+            var afterTab = safariState()
+            for _ in 0..<8 where !tabOpened(from: beforeTab, to: afterTab) {
+                usleep(250_000)
+                afterTab = safariState()
+            }
+            let opened = tabOpened(from: beforeTab, to: afterTab)
+            let landed = opened && shown.contains("Pressed ⌘T in Safari")
+            print("sweep: round \(round) \"open a new tab\": Airglide says \(shown); a tab opened \(opened ? "yes" : "no") "
+                  + "(before: \(describe(beforeTab)); after: \(describe(afterTab)))")
+            printKeyReport()
+            if !landed {
+                fail("round \(round): \u{201C}open a new tab\u{201D} did not land (\(notPressed(shown))): Airglide says \(shown), tab opened \(opened)")
+            }
+        } else {
+            fail("round \(round): could not type the request \u{201C}open a new tab\u{201D}")
+        }
+
+        // A new tab from the Start Page now in front is titled Start Page too: only the tab count shows it opened.
+        let beforeStart = safariState()
+        if typeRequest("open a new tab") {
+            let shown = waitForReply(["Pressed ⌘T in Safari", "Sent ⌘T to Safari", "Safari to the front", "stayed with Airglide"])
+            var afterStart = safariState()
+            for _ in 0..<8 where !tabOpened(from: beforeStart, to: afterStart) {
+                usleep(250_000)
+                afterStart = safariState()
+            }
+            let opened = tabOpened(from: beforeStart, to: afterStart)
+            let counted = beforeStart?.tabs != nil && afterStart?.tabs != nil
+            let landed = opened && shown.contains("Pressed ⌘T in Safari")
+            print("sweep: round \(round) \"open a new tab\" from a Start Page: Airglide says \(shown); a tab opened \(opened ? "yes" : "no") "
+                  + "(before: \(describe(beforeStart)); after: \(describe(afterStart)))")
+            printKeyReport()
+            if !landed {
+                fail("round \(round): \u{201C}open a new tab\u{201D} from a Start Page did not land (\(notPressed(shown))): Airglide says "
+                     + "\(shown), tab opened \(opened)" + (counted ? "" : ", and the sweep could not count Safari's tabs"))
+            }
+        } else {
+            fail("round \(round): could not type the second request \u{201C}open a new tab\u{201D}")
+        }
+    }
+    quit(safariBundle)
+
+    // Calculator, opened afresh, starts on a cleared display; Escape clears it if it does not.
+    quit("com.apple.calculator")
+    openFile("", in: "Calculator")
+    let end = Date().addingTimeInterval(15)
+    while Date() < end && !(frontApp() == "Calculator" && !calculatorNumbers().isEmpty) { usleep(300_000) }
+    if calculatorNumbers() != ["0"] {
+        key(53)
+        usleep(400_000)
+    }
+    print("sweep: Calculator in front \(frontApp() == "Calculator"), its display shows \(calculatorNumbers())")
+    guard alive() else { died(after: "opening Calculator", since: start) }
+    calculatorStep("press 7", reply: "Pressed 7 in Calculator", display: "7")
+    calculatorStep("add 2 and 2", reply: "2 plus 2 is 4", display: "4")
+    calculatorStep("press 7", reply: "Pressed 7 in Calculator", display: "7")
 }

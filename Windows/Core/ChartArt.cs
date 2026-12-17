@@ -37,6 +37,9 @@ sealed record ChartArt(ChartData Data) : VisualArt
     public static readonly string[] Colors =
         { "#45D6C4", "#8C8CFF", "#FF9E5E", "#F5669E", "#0A84FF", "#FFD60A", "#30D158", "#BF5AF2" };
     internal const string BackgroundTop = "#172439", BackgroundBottom = "#0A0F1F";
+    /// Where the ring or pie sits. A pie reaches the outer edge of the donut's ring.
+    public static readonly CGPoint Centre = new(248, 356.5);
+    public const double PieRadius = 158 + 63 / 2.0;
 
     double Sum => Data.Values.Sum();
     double Maximum => Data.Values.Length == 0 ? 1 : Data.Values.Max();
@@ -64,6 +67,19 @@ sealed record ChartArt(ChartData Data) : VisualArt
             return (from, Math.Max(from, end - 0.004));
         }).ToList();
     }
+
+    /// The filled wedges of a pie, one per value: each starts at the centre and follows the rim of its segment.
+    public IReadOnlyList<IReadOnlyList<CGPoint>> Wedges() => Segments().Select(segment =>
+    {
+        int steps = Math.Max(2, (int)Math.Ceiling((segment.To - segment.From) * 360));
+        var points = new List<CGPoint> { Centre };
+        for (int i = 0; i <= steps; i++)
+        {
+            double angle = (segment.From + (segment.To - segment.From) * i / steps) * 2 * Math.PI - Math.PI / 2;
+            points.Add(new(Centre.X + PieRadius * Math.Cos(angle), Centre.Y + PieRadius * Math.Sin(angle)));
+        }
+        return (IReadOnlyList<CGPoint>)points;
+    }).ToList();
 
     /// A share with one decimal, in the person's own number format, as the Mac formats a percent.
     public static string Percent(double fraction) => fraction.ToString("P1", CultureInfo.CurrentCulture);
@@ -93,16 +109,22 @@ sealed record ChartArt(ChartData Data) : VisualArt
         }
         else
         {
-            var centre = new CGPoint(248, 356.5);
+            var centre = Centre;
             var segments = Segments();
+            bool pie = Data.Action == "pie";
+            var wedges = pie ? Wedges() : null;
             for (int i = 0; i < segments.Count; i++)
                 if (segments[i].To > segments[i].From)
-                    items.Add(new SceneArc(centre, 158, segments[i].From, segments[i].To, new(Colors[i], 63), Id: "segment-" + i));
-            items.Add(new SceneText("Total", new(centre.X - 112, centre.Y - 38, 224, 24), 17, Opacity: 0.7, Align: SceneAlign.Center));
-            items.Add(new SceneText(ChartData.Number(Sum), new(centre.X - 112, centre.Y - 14, 224, 52), 43, 600,
-                Align: SceneAlign.Center, MinimumScale: 0.4));
-            int count = Data.Labels.Length;
-            double top = centre.Y - (count * 27 + (count - 1) * 17) / 2.0;
+                    items.Add(wedges != null ? new SceneLine(wedges[i], true, new(Colors[i]), Id: "wedge-" + i)
+                        : new SceneArc(centre, 158, segments[i].From, segments[i].To, new(Colors[i], 63), Id: "segment-" + i));
+            if (!pie)
+            {
+                items.Add(new SceneText("Total", new(centre.X - 112, centre.Y - 38, 224, 24), 17, Opacity: 0.7, Align: SceneAlign.Center));
+                items.Add(new SceneText(ChartData.Number(Sum), new(centre.X - 112, centre.Y - 14, 224, 52), 43, 600,
+                    Align: SceneAlign.Center, MinimumScale: 0.4));
+            }
+            int count = Data.Labels.Length, rows = count + (pie ? 1 : 0);
+            double top = centre.Y - (rows * 27 + (rows - 1) * 17) / 2.0;
             for (int i = 0; i < count; i++)
             {
                 double y = top + i * 44;
@@ -111,6 +133,15 @@ sealed record ChartArt(ChartData Data) : VisualArt
                 items.Add(new SceneText(ChartData.Number(Data.Values[i]), new(745, y, 126, 27), 22, 700,
                     Align: SceneAlign.Trailing, MinimumScale: 0.5));
                 items.Add(new SceneText(Percent(Data.Values[i] / Sum), new(887, y, 95, 27), 22, Opacity: 0.72,
+                    Align: SceneAlign.Trailing, MinimumScale: 0.5));
+            }
+            if (pie)
+            {
+                // A pie has no centre to hold the total, so it closes the legend instead.
+                double y = top + count * 44;
+                items.Add(new SceneBox(new(520, y - 9, 462, 1), Fill: new("#FFFFFF", 0.18)));
+                items.Add(new SceneText("Total", new(551, y, 190, 27), 22, Opacity: 0.7, MinimumScale: 0.5));
+                items.Add(new SceneText(ChartData.Number(Sum), new(745, y, 126, 27), 22, 700,
                     Align: SceneAlign.Trailing, MinimumScale: 0.5));
             }
         }

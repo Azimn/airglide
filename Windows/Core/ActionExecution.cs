@@ -119,6 +119,9 @@ abstract record DesktopInput
 
     public bool IsConsequential => this is not Move;
 
+    /// True for input that puts the pointer somewhere: while it runs, the pointer moving away means the person took over.
+    public bool UsesPointer => this is Move or Click or Scroll or Drag;
+
     public CGPoint? FocusPoint => this switch
     {
         Move move => move.To,

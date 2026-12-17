@@ -59,25 +59,19 @@ enum Calculator {
                              y: (target.y - display.bounds.minY) / display.bounds.height))
                 try await Task.sleep(for: .milliseconds(95))
             }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                  let code = keys[key],
-                  let down = CGEvent(keyboardEventSource: KeyStroke.source, virtualKey: code, keyDown: true),
-                  let up = CGEvent(keyboardEventSource: KeyStroke.source, virtualKey: code, keyDown: false)
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let code = keys[key]
             else { throw UserIssue("Keep Calculator in front while entering a calculation.") }
-            // Posted where a keyboard's keys go, now that Calculator has the keyboard, and held down for a moment.
-            KeyReport.write("before", code: code, modifiers: [], pid: pid, note: "Calculator key \(key)")
-            down.flags = []
-            up.flags = []
-            down.post(tap: .cghidEventTap)
-            try? await Task.sleep(for: KeyStroke.hold)
-            up.post(tap: .cghidEventTap)
-            KeyReport.write("after", code: code, modifiers: [], pid: pid, note: "Calculator key \(key)")
+            // Posted where a keyboard's keys go, now that Calculator has the keyboard, and held down for a moment,
+            // as every key Airglide presses is.
+            try await display.pressKey(code, modifiers: [], for: pid, note: "Calculator key \(key)")
             try await Task.sleep(for: .milliseconds(55))
         }
         let seen = await displayCheck(after: presses, before: before) { readout(pid) }
-        KeyReport.write("checked", code: 0, modifiers: [], pid: pid,
-                        note: "Calculator display before \(before ?? []) saw \(seen)"
-                            + (seen == .unchecked && before == nil ? " (its display could not be read)" : ""))
+        if KeyReport.enabled {
+            KeyReport.write("checked", code: 0, modifiers: [], pid: pid,
+                            note: "Calculator display before \(before ?? []) after \(readout(pid) ?? []) saw \(seen)"
+                                + (seen == .unchecked && before == nil ? " (its display could not be read)" : ""))
+        }
         return seen
     }
 
@@ -128,13 +122,15 @@ enum Calculator {
 
     /// Whether Calculator's display shows the keys took: the result of a sum that ends in "=", or the digits last
     /// pressed at the end of the number shown. A display that did not change at all means the keys did not take.
-    /// A display that changed in some other way, or cannot be read, cannot tell.
+    /// A display that changed in some other way, or cannot be read, cannot tell; nor can a reading with no number in
+    /// it, as when the walk through Calculator's window ran out of time before it reached the display.
     nonisolated static func outcome(after presses: String, before: [String]?, now: [String]?) -> KeyOutcome {
         guard let now, !now.isEmpty else { return .unchecked }
         func plain(_ text: String) -> String {
             text.replacingOccurrences(of: "−", with: "-").filter { $0.isNumber || $0 == "." || $0 == "-" }
         }
         let shown = now.map(plain).filter { !$0.isEmpty }
+        guard shown.contains(where: { $0.contains(where: \.isNumber) }) else { return .unchecked }
         let changed = before.map { $0.map(plain).filter { !$0.isEmpty } != shown }
         let matches: Bool
         if presses.hasSuffix("=") {

@@ -56,6 +56,14 @@ private final class MockDesktopDriver: DesktopDriver, @unchecked Sendable {
     /// What Accessibility tells of the app's windows, one entry per read; the last one stays.
     var shapes: [WindowShape?] = []
     var shapeReads = 0
+    /// Airglide's own window that holds the keyboard, as the release names it; it lets go when asked.
+    var ownKeyWindow: String?
+    /// How many of the next keys come back to Airglide instead of reaching the app.
+    var keysComingBack = 0
+    /// Where the page is scrolled, one entry per read; the last one stays. No entries means no page is found.
+    var pagePositions: [PagePosition] = []
+    var pageReads = 0
+    private var watch: KeyEcho?
 
     func keyboardFocusPID() -> pid_t? { keyboardPID }
     func bringToFront(pid: pid_t) {
@@ -65,7 +73,27 @@ private final class MockDesktopDriver: DesktopDriver, @unchecked Sendable {
             frontPID = pid
         }
     }
-    func appName(pid: pid_t) -> String? { "Safari" }
+    func releaseOwnKeyboard() -> String? {
+        defer { ownKeyWindow = nil }
+        return ownKeyWindow
+    }
+    func pageReader(pid: pid_t) -> PageReader? {
+        guard !pagePositions.isEmpty else { return nil }
+        return { [self] in
+            defer { pageReads += 1 }
+            return pagePositions[min(pageReads, pagePositions.count - 1)]
+        }
+    }
+    func watchOwnKeys(code: CGKeyCode) -> KeyEcho {
+        let echo = KeyEcho()
+        watch = echo
+        return echo
+    }
+    /// Names and bundle identifiers of other processes; any other process is Safari.
+    var names: [pid_t: String] = [:]
+    var bundles: [pid_t: String] = [:]
+    func appName(pid: pid_t) -> String? { names[pid] ?? "Safari" }
+    func appBundle(pid: pid_t) -> String? { bundles[pid] }
     func windowShape(pid: pid_t) -> WindowShape? {
         defer { shapeReads += 1 }
         guard !shapes.isEmpty else { return nil }
@@ -162,6 +190,10 @@ private final class MockDesktopDriver: DesktopDriver, @unchecked Sendable {
 
     func postKeyDown(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws {
         record(.keyDown(code, modifiers, units))
+        if keysComingBack > 0 {
+            keysComingBack -= 1
+            watch?.noticed()
+        }
     }
 
     func postKeyUp(code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar]) throws {
@@ -955,29 +987,30 @@ final class ActionExecutionTests: XCTestCase {
         let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
         let newTab = DesktopInput.key(name: "t", modifiers: [.command])
 
-        // One of Airglide's own panels holds the keyboard and never lets go: nothing is pressed, and the reply says so.
+        // Airglide itself has the keyboard and the app never takes it back: nothing is pressed, and the reply says so.
+        // Only the app taking the keyboard back ends that, so the app in front is asked once.
         driver.keyboardPID = getpid()
+        driver.takesKeyboard = false
         let started = ContinuousClock.now
         do {
             try await desktop.perform(newTab, for: 4242)
-            XCTFail("A key was posted while Airglide's own panel had the keyboard")
+            XCTFail("A key was posted while Airglide had the keyboard")
         } catch {
             XCTAssertEqual(error.localizedDescription, "Couldn’t bring Safari to the front, so nothing was pressed.")
         }
         XCTAssertTrue(driver.events.isEmpty)
         XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, Desktop.keyboardWait)
         XCTAssertLessThan(ContinuousClock.now - started, Desktop.keyboardWait + .seconds(1))
-        // The app in front is never asked to come forward: that can move the keyboard elsewhere.
-        XCTAssertTrue(driver.broughtToFront.isEmpty)
+        XCTAssertEqual(driver.broughtToFront, [4242])
         // Typing that falls back to keys waits the same way.
         driver.axWritable = false
         do {
             try await desktop.perform(.type(text: "hello"), for: 4242)
-            XCTFail("Keys were typed while Airglide's own panel had the keyboard")
+            XCTFail("Keys were typed while Airglide had the keyboard")
         } catch {}
         XCTAssertTrue(driver.events.isEmpty)
 
-        // The panel lets go a moment later: the key follows.
+        // The keyboard comes back a moment later: the key follows.
         driver.keyboardPID = getpid()
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(100))
@@ -985,18 +1018,18 @@ final class ActionExecutionTests: XCTestCase {
         }
         try await desktop.perform(newTab, for: 4242)
         XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], [])])
-        XCTAssertTrue(driver.broughtToFront.isEmpty)
 
-        // Accessibility names some other app while Safari is in front, or cannot tell: the key goes at once and the
-        // check after it decides what is said.
-        for owner in [pid_t(1), nil] {
-            driver.events.removeAll()
-            driver.keyboardPID = owner
-            let sent = ContinuousClock.now
-            try await desktop.perform(newTab, for: 4242)
-            XCTAssertEqual(driver.events.count, 2)
-            XCTAssertLessThan(ContinuousClock.now - sent, .milliseconds(300))
-        }
+        // Accessibility cannot tell who has the keyboard while Safari is in front: the key goes at once and the check
+        // after it decides what is said. The app in front is not asked to come forward: that can move the keyboard
+        // elsewhere.
+        driver.broughtToFront.removeAll()
+        driver.takesKeyboard = true
+        driver.events.removeAll()
+        driver.keyboardPID = nil
+        let sent = ContinuousClock.now
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events.count, 2)
+        XCTAssertLessThan(ContinuousClock.now - sent, .milliseconds(300))
         XCTAssertTrue(driver.broughtToFront.isEmpty)
 
         // A click goes where the pointer is, so it needs no keyboard.
@@ -1005,7 +1038,7 @@ final class ActionExecutionTests: XCTestCase {
         try await desktop.perform(.click(at: CGPoint(x: 0.5, y: 0.5)), for: 4242)
         XCTAssertEqual(driver.events.count, 1)
 
-        // Only an app that is not in front is asked to come forward, and then it gets the same short while.
+        // An app that is not in front is asked to come forward, and then it gets the same short while.
         driver.frontPID = 9999
         driver.keyboardPID = 9999
         try await desktop.giveKeyboard(to: 4242)
@@ -1022,19 +1055,427 @@ final class ActionExecutionTests: XCTestCase {
     }
 
     @MainActor
+    func testTheAddressBarCountsAsFocusedOnlyWhenATextFieldTookTheKeyboard() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let address = try XCTUnwrap(KeyShortcut.named("cmd+l"))
+        let page = WindowShape(windows: 1, title: "Apple", tabs: nil, typing: false)
+        let field = WindowShape(windows: 1, title: "Apple", tabs: nil, typing: true)
+
+        driver.shapes = [page, page, field]
+        let focused = try await desktop.press(address, for: 4242)
+        XCTAssertEqual(focused, .confirmed)
+        XCTAssertEqual(try address.reply(in: "Safari", outcome: focused), "Pressed ⌘L in Safari")
+
+        // The keys went out, but no text field took the keyboard.
+        driver.shapes = [page]
+        driver.shapeReads = 0
+        let unseen = try await desktop.press(address, for: 4242)
+        XCTAssertEqual(unseen, .unseen)
+        XCTAssertThrowsError(try address.reply(in: "Safari", outcome: unseen)) { error in
+            XCTAssertEqual(error.localizedDescription, "Sent ⌘L to Safari, but the address bar didn’t take the keyboard.")
+        }
+
+        // Accessibility gives no focused element: the reply claims only what was done.
+        driver.shapes = [WindowShape(windows: 1, title: "Apple", tabs: nil)]
+        driver.shapeReads = 0
+        let unread = try await desktop.press(address, for: 4242)
+        XCTAssertEqual(unread, .unchecked)
+        XCTAssertEqual(try address.reply(in: "Safari", outcome: unread),
+                       "Sent ⌘L to Safari. Couldn’t check whether the address bar took the keyboard.")
+    }
+
+    @MainActor
+    func testAnotherProcessHoldingTheKeyboardIsAskedToLetGoOrNamedAndNothingIsPressed() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = DesktopInput.key(name: "t", modifiers: [.command])
+        driver.names = [777: "SSMenuAgent", 778: "", 779: "SecurityAgent", 780: "Spotlight", 781: "Japanese"]
+        driver.bundles = [777: "com.apple.SSMenuAgent", 779: "com.apple.SecurityAgent", 780: "com.apple.Spotlight",
+                          781: "com.apple.inputmethod.Kotoeri.RomajiTyping"]
+
+        // Screen Sharing's menu agent holds the keyboard while Safari is in front. Asked, Safari takes it back and the
+        // key goes.
+        driver.keyboardPID = 777
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.broughtToFront, [4242])
+        XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], [])])
+
+        // It keeps the keyboard: nothing is pressed, and the reply names it.
+        driver.events.removeAll()
+        driver.broughtToFront.removeAll()
+        driver.keyboardPID = 777
+        driver.takesKeyboard = false
+        let started = ContinuousClock.now
+        do {
+            try await desktop.perform(newTab, for: 4242)
+            XCTFail("A key was pressed while Screen Sharing held the keyboard")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Screen Sharing is holding the keyboard, so nothing was pressed in Safari.")
+        }
+        XCTAssertTrue(driver.events.isEmpty)
+        XCTAssertEqual(driver.broughtToFront, [4242], "Safari was asked more than once")
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, Desktop.keyboardWait)
+        XCTAssertLessThan(ContinuousClock.now - started, Desktop.keyboardWait + .milliseconds(400))
+
+        // A holder with no name.
+        driver.keyboardPID = 778
+        do {
+            try await desktop.perform(newTab, for: 4242)
+            XCTFail("A key was pressed while another app held the keyboard")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Another app is holding the keyboard, so nothing was pressed in Safari.")
+        }
+
+        // A password dialog and Spotlight are in use: they are left alone, not asked to give the keyboard up, and
+        // nothing is pressed, at once.
+        for (owner, name) in [(pid_t(779), "A password dialog"), (pid_t(780), "Spotlight")] {
+            driver.broughtToFront.removeAll()
+            driver.keyboardPID = owner
+            let at = ContinuousClock.now
+            do {
+                try await desktop.perform(newTab, for: 4242)
+                XCTFail("A key was pressed into \(name)")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, "\(name) is holding the keyboard, so nothing was pressed in Safari.")
+            }
+            XCTAssertTrue(driver.broughtToFront.isEmpty, name)
+            XCTAssertLessThan(ContinuousClock.now - at, .milliseconds(200), name)
+        }
+        XCTAssertTrue(driver.events.isEmpty)
+
+        // An input method's window passes its keys on to the app: the key goes at once.
+        driver.keyboardPID = 781
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events.count, 2)
+        XCTAssertTrue(driver.broughtToFront.isEmpty)
+
+        // The holder lets go and nobody that can be named has the keyboard: the key goes, as with an unknown owner.
+        driver.events.removeAll()
+        driver.keyboardPID = 777
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            driver.keyboardPID = nil
+        }
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events.count, 2)
+
+        XCTAssertEqual(Desktop.holderName(name: "SSMenuAgent", bundle: nil), "Screen Sharing")
+        XCTAssertEqual(Desktop.holderName(name: "Raycast", bundle: "com.raycast.macos"), "Raycast")
+        XCTAssertNil(Desktop.holderName(name: nil, bundle: nil))
+    }
+
+    @MainActor
+    func testAnAirglideWindowThatHasOrHadTheKeyboardLetsGoBeforeAnyKey() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = DesktopInput.key(name: "t", modifiers: [.command])
+
+        // Airglide's bar took the keyboard when it was clicked and is hidden now, so nothing else tells that it still
+        // has it: it lets go, and Safari, in front all along, is asked to take the keyboard back before the key.
+        driver.ownKeyWindow = "CommandPanel \"\" took the keyboard 40 ms ago and no app has come forward since"
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.broughtToFront, [4242])
+        XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], [])])
+        XCTAssertNil(driver.ownKeyWindow)
+
+        // With no Airglide window holding the keyboard, the app in front is left as it is.
+        driver.broughtToFront.removeAll()
+        driver.events.removeAll()
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertTrue(driver.broughtToFront.isEmpty)
+        XCTAssertEqual(driver.events.count, 2)
+
+        // The panel moments are noted as they happen: a window that took the keyboard after the last app came
+        // forward may still hold it; one that took it before does not.
+        let moments = OwnKeyboard()
+        XCTAssertFalse(moments.mayHoldKeyboard)
+        let start = ContinuousClock.now
+        moments.appCameForward(at: start)
+        moments.took(by: "CommandPanel \"\"", at: start + .milliseconds(10))
+        XCTAssertTrue(moments.mayHoldKeyboard)
+        moments.appCameForward(at: start + .milliseconds(20))
+        XCTAssertFalse(moments.mayHoldKeyboard)
+        XCTAssertEqual(KeyReport.ago(start, now: start + .milliseconds(312), never: "never"), "312 ms ago")
+        XCTAssertEqual(KeyReport.ago(nil, never: "never"), "never")
+    }
+
+    @MainActor
+    func testWindowsThatCannotBeReadAfterTheKeyCannotSayNothingHappened() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = try XCTUnwrap(KeyShortcut.named("cmd+t"))
+        // Safari's windows read before the key and never after it: that is no sign that no tab opened.
+        driver.shapes = [WindowShape(windows: 1, title: "Apple", tabs: nil), nil]
+        let started = ContinuousClock.now
+        let outcome = try await desktop.press(newTab, for: 4242)
+        XCTAssertEqual(outcome, .unchecked)
+        XCTAssertLessThan(ContinuousClock.now - started, Desktop.keyboardWait + .milliseconds(400))
+        // A shortcut that nothing checks claims only what was done, as before.
+        XCTAssertEqual(try XCTUnwrap(KeyShortcut.named("cmd+c")).reply(in: "Safari", outcome: .unchecked), "Sent ⌘C to Safari")
+        let replies = try ["cmd+w", "cmd+n", "ctrl+tab", "cmd+l"].map {
+            try XCTUnwrap(KeyShortcut.named($0)).reply(in: "Safari", outcome: .unchecked)
+        }
+        XCTAssertEqual(replies, ["Sent ⌘W to Safari. Couldn’t check whether anything closed.",
+                                 "Sent ⌘N to Safari. Couldn’t check whether a new window opened.",
+                                 "Sent ⌃⇥ to Safari. Couldn’t check whether the tab changed.",
+                                 "Sent ⌘L to Safari. Couldn’t check whether the address bar took the keyboard."])
+    }
+
+    func testEachShortcutSaysItDidNotHappenOnlyWhereAReadingCanProveIt() {
+        func judge(_ effect: ShortcutEffect, _ before: WindowShape, _ after: WindowShape?) -> String {
+            switch effect.judge(from: before, to: after) {
+            case .happened: return "happened"
+            case .didNotHappen: return "did not happen"
+            case .cannotTell: return "cannot tell"
+            }
+        }
+        // Safari opened again on a restored Start Page, its tabs not counted.
+        let start = WindowShape(windows: 2, title: "Start Page", tabs: nil, tabsMissing: "the tab bar gave no tabs to count")
+        let two = WindowShape(windows: 2, title: "Start Page", tabs: 2, selectedTab: 1)
+        let three = WindowShape(windows: 2, title: "Start Page", tabs: 3, selectedTab: 2)
+        let lone = WindowShape(windows: 1, title: "Long page", tabs: nil, noTabBar: true)
+
+        // A new tab. One opened from a Start Page is titled Start Page too: same title, same windows and the tabs
+        // uncounted cannot tell.
+        XCTAssertEqual(judge(.newTab, start, start), "cannot tell")
+        XCTAssertEqual(judge(.newTab, two, three), "happened", "tabs 2 to 3 with the same title")
+        XCTAssertEqual(judge(.newTab, two, two), "did not happen")
+        XCTAssertEqual(judge(.newTab, two, start), "cannot tell")
+        XCTAssertEqual(judge(.newTab, start, WindowShape(windows: 3, title: "Start Page", tabs: nil)), "happened")
+        XCTAssertEqual(judge(.newTab, WindowShape(windows: 1, title: "Long page", tabs: nil),
+                             WindowShape(windows: 1, title: "Start Page", tabs: nil)), "happened")
+        XCTAssertEqual(judge(.newTab, lone, WindowShape(windows: 1, title: "Long page", tabs: 2)), "happened")
+        XCTAssertEqual(judge(.newTab, lone, lone), "cannot tell", "no tab bar both times proves nothing")
+        XCTAssertEqual(judge(.newTab, two, nil), "cannot tell")
+
+        // A closed tab or window.
+        XCTAssertEqual(judge(.closed, three, two), "happened")
+        XCTAssertEqual(judge(.closed, two, WindowShape(windows: 2, title: "Start Page", tabs: nil, noTabBar: true)), "happened")
+        XCTAssertEqual(judge(.closed, two, WindowShape(windows: 1, title: "Start Page", tabs: nil)), "happened")
+        XCTAssertEqual(judge(.closed, two, two), "did not happen")
+        XCTAssertEqual(judge(.closed, start, start), "cannot tell")
+        XCTAssertEqual(judge(.closed, lone, lone), "cannot tell")
+        XCTAssertEqual(judge(.closed, two, nil), "cannot tell")
+
+        // The next or previous tab: another tab in front with the same title counts, by its place.
+        XCTAssertEqual(judge(.otherTab, three, WindowShape(windows: 2, title: "Start Page", tabs: 3, selectedTab: 0)), "happened")
+        XCTAssertEqual(judge(.otherTab, two, WindowShape(windows: 2, title: "Apple", tabs: 2)), "happened")
+        XCTAssertEqual(judge(.otherTab, three, three), "did not happen")
+        XCTAssertEqual(judge(.otherTab, WindowShape(windows: 1, title: "A", tabs: 1), WindowShape(windows: 1, title: "A", tabs: 1)),
+                       "did not happen")
+        XCTAssertEqual(judge(.otherTab, start, start), "cannot tell")
+        XCTAssertEqual(judge(.otherTab, two, WindowShape(windows: 2, title: "Start Page", tabs: 2)), "cannot tell")
+
+        // A new window: the window count is always read with the windows, so it can prove nothing opened.
+        XCTAssertEqual(judge(.newWindow, start, WindowShape(windows: 3, title: "Start Page", tabs: nil)), "happened")
+        XCTAssertEqual(judge(.newWindow, start, start), "did not happen")
+        XCTAssertEqual(judge(.newWindow, start, nil), "cannot tell")
+
+        // The address bar.
+        let page = WindowShape(windows: 1, title: "Apple", tabs: nil, typing: false)
+        XCTAssertEqual(judge(.addressBar, page, WindowShape(windows: 1, title: "Apple", tabs: nil, typing: true)), "happened")
+        XCTAssertEqual(judge(.addressBar, page, page), "did not happen")
+        XCTAssertEqual(judge(.addressBar, page, WindowShape(windows: 1, title: "Apple", tabs: nil)), "cannot tell")
+
+        XCTAssertEqual(start.tabsText, "not counted: the tab bar gave no tabs to count")
+        XCTAssertEqual(three.tabsText, "3 counted, tab 3 in front")
+        XCTAssertEqual(lone.tabsText, "no tab bar")
+        XCTAssertEqual(two.text, "2 window(s), title “Start Page”, tabs 2 counted, tab 2 in front")
+    }
+
+    @MainActor
+    func testANewTabFromAStartPageIsSeenByTheTabCountAndCannotBeDeniedWithoutIt() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = try XCTUnwrap(KeyShortcut.named("cmd+t"))
+        // The tabs counted: two Start Pages, then three.
+        driver.shapes = [WindowShape(windows: 2, title: "Start Page", tabs: 2), WindowShape(windows: 2, title: "Start Page", tabs: 3)]
+        let opened = try await desktop.press(newTab, for: 4242)
+        XCTAssertEqual(opened, .confirmed)
+        // The tabs not counted, the title and windows the same: the reply says it could not check, never that no tab opened.
+        driver.shapes = [WindowShape(windows: 2, title: "Start Page", tabs: nil, tabsMissing: "the tab bar gave no tabs to count")]
+        driver.shapeReads = 0
+        let unknown = try await desktop.press(newTab, for: 4242)
+        XCTAssertEqual(unknown, .unchecked)
+        XCTAssertEqual(try newTab.reply(in: "Safari", outcome: unknown), "Sent ⌘T to Safari. Couldn’t check whether a new tab opened.")
+    }
+
+    @MainActor
+    func testTabsAreCountedFromTheTabBarsListOrItsTabButtonsUnderIt() {
+        // Stand-in elements: each is told apart by its process number, and the reading answers from a table.
+        func element(_ number: pid_t) -> AXUIElement { AXUIElementCreateApplication(number) }
+        var table: [pid_t: [String: CFTypeRef]] = [:]
+        let read: (AXUIElement, String) -> CFTypeRef? = { node, name in
+            var number: pid_t = 0
+            _ = AXUIElementGetPid(node, &number)
+            return table[number]?[name]
+        }
+        // A tab bar that lists its tabs.
+        table[90_001] = [kAXTabsAttribute: [element(90_002), element(90_003), element(90_004)] as CFArray]
+        table[90_003] = [kAXValueAttribute: NSNumber(value: 1)]
+        var tabs = LiveDesktopDriver.tabs(in: element(90_001), read: read)
+        XCTAssertEqual(tabs.count, 3)
+        XCTAssertEqual(tabs.selected, 1)
+
+        // One that does not: its tab buttons sit a level down, each in a group of its own.
+        table[90_010] = [kAXChildrenAttribute: [element(90_011), element(90_012)] as CFArray]
+        table[90_011] = [kAXRoleAttribute: kAXGroupRole as CFString, kAXChildrenAttribute: [element(90_013)] as CFArray]
+        table[90_012] = [kAXRoleAttribute: kAXGroupRole as CFString, kAXChildrenAttribute: [element(90_014)] as CFArray]
+        table[90_013] = [kAXRoleAttribute: kAXRadioButtonRole as CFString, kAXValueAttribute: NSNumber(value: 0)]
+        table[90_014] = [kAXRoleAttribute: kAXButtonRole as CFString, kAXSubroleAttribute: "AXTabButton" as CFString,
+                         kAXSelectedAttribute: NSNumber(value: true)]
+        tabs = LiveDesktopDriver.tabs(in: element(90_010), read: read)
+        XCTAssertEqual(tabs.count, 2)
+        XCTAssertEqual(tabs.selected, 1)
+
+        // A tab bar with nothing that reads as a tab is no count: it is not taken for none.
+        table[90_020] = [kAXChildrenAttribute: [element(90_021)] as CFArray]
+        table[90_021] = [kAXRoleAttribute: kAXButtonRole as CFString]
+        tabs = LiveDesktopDriver.tabs(in: element(90_020), read: read)
+        XCTAssertNil(tabs.count)
+    }
+
+    func testAPagePositionSaysWhichReadingSawItMoveOrStay() {
+        let top = PagePosition(scrollBar: 0, firstLineTop: 120)
+        XCTAssertEqual(PagePosition(scrollBar: 0.067, firstLineTop: 120).moved(since: top)?.moved, true)
+        XCTAssertEqual(PagePosition(scrollBar: 0.067, firstLineTop: 120).moved(since: top)?.by,
+                       "the scroll bar went from 0.000 to 0.067")
+        // Without a scroll bar, as on a page whose scroll bars are hidden, the first line tells.
+        XCTAssertEqual(PagePosition(scrollBar: nil, firstLineTop: -480).moved(since: PagePosition(scrollBar: nil, firstLineTop: 120))?.by,
+                       "the first line went from y 120 to y -480")
+        XCTAssertEqual(top.moved(since: top)?.moved, false)
+        XCTAssertEqual(top.moved(since: top)?.by, "the scroll bar stayed at 0.000 and the first line stayed at y 120")
+        // One reading that moved is enough, whatever the other says.
+        XCTAssertEqual(PagePosition(scrollBar: 0, firstLineTop: -480).moved(since: top)?.moved, true)
+        // Nothing read both times cannot tell.
+        XCTAssertNil(PagePosition(scrollBar: nil, firstLineTop: nil).moved(since: top))
+        XCTAssertNil(top.moved(since: PagePosition()))
+    }
+
+    @MainActor
+    func testThePageMovedCheckIsDefiniteWhereAReadingTellsAndSaysSoWhereNoneDoes() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let pageDown = try XCTUnwrap(KeyShortcut.named("pagedown"))
+        let base = blankFrame(40)
+        var changed = base
+        paintRect(in: &changed, x: 10, y: 10, w: 100, h: 50, value: 200)
+        let top = PagePosition(scrollBar: 0, firstLineTop: 120)
+        let down = PagePosition(scrollBar: 0.067, firstLineTop: -480)
+        func press(screen frames: [[UInt8]]?, page positions: [PagePosition]) async throws -> KeyOutcome {
+            driver.screenCaptureAuthorized = frames != nil
+            driver.frames = frames ?? [base]
+            driver.frameIndex = 0
+            driver.pagePositions = positions
+            driver.pageReads = 0
+            return try await desktop.press(pageDown, for: 4242)
+        }
+
+        // The screen looks the same, as a page of like lines can after a page down, but the page's position moved.
+        var outcome = try await press(screen: [base], page: [top, down])
+        XCTAssertEqual(outcome, .confirmed)
+        // Both readings saw it stay.
+        outcome = try await press(screen: [base], page: [top])
+        XCTAssertEqual(outcome, .unseen)
+        // Both saw it move; the position is read once, right after the screen changed.
+        outcome = try await press(screen: [base, changed], page: [top, down])
+        XCTAssertEqual(outcome, .confirmed)
+        // The screen changed but the page's position did not: the two disagree, so the reply cannot tell.
+        outcome = try await press(screen: [base, changed], page: [top])
+        XCTAssertEqual(outcome, .unchecked)
+
+        // Without Screen Recording, which Airglide never asks for here, the page's position alone tells, both ways.
+        let started = ContinuousClock.now
+        outcome = try await press(screen: nil, page: [top, top, down])
+        XCTAssertEqual(outcome, .confirmed)
+        XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(400), "A page that moved waited for the whole check")
+        outcome = try await press(screen: nil, page: [top])
+        XCTAssertEqual(outcome, .unseen)
+        // No page found, or one whose position reads nothing: nothing can tell, and the reply says so.
+        outcome = try await press(screen: nil, page: [])
+        XCTAssertEqual(outcome, .unchecked)
+        outcome = try await press(screen: nil, page: [PagePosition()])
+        XCTAssertEqual(outcome, .unchecked)
+        XCTAssertEqual(try pageDown.reply(in: "Safari", outcome: outcome),
+                       "Sent page down to Safari. Couldn’t check whether the page moved.")
+        // The page could be read before the key and not after it.
+        outcome = try await press(screen: nil, page: [top, PagePosition()])
+        XCTAssertEqual(outcome, .unchecked)
+
+        // A person who takes control during the check leaves it unable to tell, whatever the screen shows.
+        let monitor = HumanTakeoverMonitor(probe: MockHumanInputProbe())
+        driver.onEvent = { event in
+            if case .keyUp = event { MainActor.assumeIsolated { monitor.markHumanControl(reason: "a person took the mouse") } }
+        }
+        driver.screenCaptureAuthorized = true
+        driver.frames = [base, changed]
+        driver.frameIndex = 0
+        driver.pagePositions = []
+        outcome = try await desktop.press(pageDown, for: 4242, takeover: monitor)
+        XCTAssertEqual(outcome, .unchecked)
+    }
+
+    @MainActor
+    func testAirglidesOwnKeyIsNotTakenForAPersonsInput() {
+        let probe = MockHumanInputProbe()
+        var clock = ContinuousClock.now
+        let monitor = HumanTakeoverMonitor(probe: probe, pointerTolerance: 16, syntheticGraceWindow: .milliseconds(45),
+                                           yieldCooldown: .milliseconds(500), now: { clock })
+        // Airglide's key goes up, and the check after it comes 80 ms later, past the grace window. The system dates its
+        // last hardware input at that key, since Airglide posts keys where a keyboard's go: that is not a person.
+        monitor.recordSyntheticInput()
+        clock += .milliseconds(80)
+        probe.idleSeconds = 0.079
+        XCTAssertNil(monitor.checkTakeover(expectedFrontPID: 4242, currentFrontPID: 4242))
+        // Input 70 ms after Airglide's own is a person's.
+        probe.idleSeconds = 0.01
+        XCTAssertEqual(monitor.checkTakeover(expectedFrontPID: 4242, currentFrontPID: 4242)?.kind, .hardwareInput)
+    }
+
+    @MainActor
+    func testAKeyThatCameBackToAirglideIsPressedOnceMoreAfterTheAppTakesTheKeyboard() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let newTab = DesktopInput.key(name: "t", modifiers: [.command])
+
+        // The first key reached Airglide itself, so it reached nothing else: Safari is asked to take the keyboard and
+        // the key goes once more.
+        driver.keysComingBack = 1
+        try await desktop.perform(newTab, for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], []),
+                                       .keyDown(17, [.command], []), .keyUp(17, [.command], [])])
+        XCTAssertEqual(driver.broughtToFront, [4242])
+
+        // It comes back again: nothing was pressed, and the error says so instead of claiming a press.
+        driver.events.removeAll()
+        driver.broughtToFront.removeAll()
+        driver.keysComingBack = 5
+        do {
+            try await desktop.perform(newTab, for: 4242)
+            XCTFail("A key that never left Airglide was taken as pressed")
+        } catch {
+            XCTAssertEqual(error.localizedDescription,
+                           "The keyboard stayed with Airglide, so nothing was pressed in Safari. Click Safari, then try again.")
+        }
+        XCTAssertEqual(driver.events.count, 4, "The key was sent more than twice")
+        XCTAssertEqual(driver.broughtToFront, [4242])
+    }
+
+    @MainActor
     func testAShortcutCountsAsPressedOnlyWhenItsEffectIsSeen() async throws {
         let driver = MockDesktopDriver()
         let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
         let newTab = try XCTUnwrap(KeyShortcut.named("cmd+t"))
-        let apple = WindowShape(windows: 1, title: "Apple", tabs: nil)
+        let apple = WindowShape(windows: 1, title: "Apple", tabs: 1)
 
-        // A second tab shows Safari's hidden tab bar with two tabs.
+        // A second tab shows two tabs.
         driver.shapes = [apple, apple, WindowShape(windows: 1, title: "Start Page", tabs: 2)]
         let opened = try await desktop.press(newTab, for: 4242)
         XCTAssertEqual(opened, .confirmed)
         XCTAssertEqual(try newTab.reply(in: "Safari", outcome: opened), "Pressed ⌘T in Safari")
 
-        // The keys went out, but the window stayed as it was.
+        // The keys went out, but the window stayed as it was, its one tab counted both times.
         driver.shapes = [apple]
         driver.shapeReads = 0
         let started = ContinuousClock.now
@@ -1045,11 +1486,12 @@ final class ActionExecutionTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "Sent ⌘T to Safari, but no new tab opened.")
         }
 
-        // Nothing can read Safari's windows: the reply claims only what was done.
+        // Nothing can read Safari's windows: the reply says the check could not tell.
         driver.shapes = []
         driver.shapeReads = 0
         let unread = try await desktop.press(newTab, for: 4242)
         XCTAssertEqual(unread, .unchecked)
+        XCTAssertEqual(try newTab.reply(in: "Safari", outcome: unread), "Sent ⌘T to Safari. Couldn’t check whether a new tab opened.")
         // Copy has no check at all.
         let copied = try await desktop.press(try XCTUnwrap(KeyShortcut.named("cmd+c")), for: 4242)
         XCTAssertEqual(copied, .unchecked)
@@ -1074,11 +1516,13 @@ final class ActionExecutionTests: XCTestCase {
         driver.screenCaptureAuthorized = false
         let unseenScreen = try await desktop.press(pageDown, for: 4242)
         XCTAssertEqual(unseenScreen, .unchecked)
-        XCTAssertEqual(try pageDown.reply(in: "Safari", outcome: .unchecked), "Sent page down to Safari")
+        XCTAssertEqual(try pageDown.reply(in: "Safari", outcome: .unchecked),
+                       "Sent page down to Safari. Couldn’t check whether the page moved.")
         XCTAssertEqual(try pageDown.reply(in: "Safari", outcome: .confirmed), "Pressed page down in Safari")
 
-        // No key is pressed at all while Airglide's own panel keeps the keyboard.
+        // No key is pressed at all while Airglide keeps the keyboard, even after Safari is asked to take it.
         driver.keyboardPID = getpid()
+        driver.takesKeyboard = false
         driver.events.removeAll()
         do {
             _ = try await desktop.press(newTab, for: 4242)
@@ -1100,15 +1544,17 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertNil(try effect("cmd+c"))
         XCTAssertNil(try effect("cmd+z"))
 
-        let one = WindowShape(windows: 1, title: "Apple", tabs: nil)
+        // A window whose controls were all looked at without finding a tab bar has one tab.
+        let one = WindowShape(windows: 1, title: "Apple", tabs: nil, noTabBar: true)
         XCTAssertTrue(ShortcutEffect.newTab.seen(from: one, to: WindowShape(windows: 1, title: "Apple", tabs: 2)))
         XCTAssertTrue(ShortcutEffect.newTab.seen(from: one, to: WindowShape(windows: 2, title: "Apple", tabs: nil)))
         XCTAssertFalse(ShortcutEffect.newTab.seen(from: one, to: one))
         XCTAssertFalse(ShortcutEffect.newTab.seen(from: one, to: nil))
         let two = WindowShape(windows: 1, title: "News", tabs: 2)
-        XCTAssertTrue(ShortcutEffect.closed.seen(from: two, to: WindowShape(windows: 1, title: "News", tabs: nil)))
+        XCTAssertTrue(ShortcutEffect.closed.seen(from: two, to: WindowShape(windows: 1, title: "News", tabs: nil, noTabBar: true)))
         XCTAssertTrue(ShortcutEffect.closed.seen(from: two, to: WindowShape(windows: 1, title: "Apple", tabs: 2)))
-        XCTAssertTrue(ShortcutEffect.closed.seen(from: one, to: nil))
+        // Windows that cannot be read after the key are no sign that anything closed.
+        XCTAssertFalse(ShortcutEffect.closed.seen(from: one, to: nil))
         XCTAssertFalse(ShortcutEffect.closed.seen(from: two, to: two))
         XCTAssertTrue(ShortcutEffect.otherTab.seen(from: two, to: WindowShape(windows: 1, title: "Apple", tabs: 2)))
         XCTAssertFalse(ShortcutEffect.otherTab.seen(from: two, to: two))
@@ -1185,6 +1631,11 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertEqual(Calculator.outcome(after: "C1/3=", before: ["0"], now: ["0.3333333333"]), .confirmed)
         // A display that changed some other way cannot tell, so it is never called a failure.
         XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["0"], now: ["5"]), .unchecked)
+        // Pressing 7 after a sum starts a new number.
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["2+2", "4"], now: ["2+2", "7"]), .confirmed)
+        // A reading with no number in it never reached the display, so it cannot say the display stayed.
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["Basic"], now: ["Basic"]), .unchecked)
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: [], now: ["Basic"]), .unchecked)
     }
 
     @MainActor

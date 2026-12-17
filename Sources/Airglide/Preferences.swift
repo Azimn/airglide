@@ -29,6 +29,8 @@ enum Vault {
     }
 
     static func write(_ key: String, account: String) throws {
+        // A key kept in memory for this account is read again after any change, whether or not it succeeds.
+        defer { KeyMemory.shared.forget(account: account) }
         let options = query(account)
         if key.isEmpty {
             let result = SecItemDelete(options as CFDictionary)
@@ -41,6 +43,68 @@ enum Vault {
             result = SecItemAdd(options.merging(data) { _, new in new } as CFDictionary, nil)
         }
         if result != errSecSuccess { throw UserIssue("Unable to save API key in Keychain.") }
+    }
+}
+
+/// Keys read from the Keychain, kept in memory for this run so a request does not wait on the Keychain each time.
+/// A key is kept by its account. It is read again after that account's key is saved or removed, and after the
+/// models change. Keys are never written anywhere else, and descriptions leave them out.
+final class KeyMemory: KeyStore, @unchecked Sendable {
+    static let shared = KeyMemory(store: VaultKeyStore())
+
+    private let store: KeyStore
+    private let lock = NSLock()
+    private var keys: [String: String] = [:]
+    /// Counts every change, so a read that a save or removal overtook is not kept.
+    private var generation = 0
+
+    init(store: KeyStore) {
+        self.store = store
+    }
+
+    /// The account's key: from memory after the first read that succeeded, or empty when none is saved.
+    func read(account: String) throws -> String {
+        let (kept, started) = lock.withLock { (keys[account], generation) }
+        if let kept { return kept }
+        let key = try store.read(account: account)
+        lock.withLock {
+            if generation == started { keys[account] = key }
+        }
+        return key
+    }
+
+    func write(_ key: String, account: String) throws {
+        defer { forget(account: account) }
+        try store.write(key, account: account)
+    }
+
+    /// Whether a read for the account is answered from memory.
+    func holds(account: String) -> Bool {
+        lock.withLock { keys[account] != nil }
+    }
+
+    func forget(account: String) {
+        lock.withLock {
+            keys[account] = nil
+            generation += 1
+        }
+    }
+
+    func forgetAll() {
+        lock.withLock {
+            keys = [:]
+            generation += 1
+        }
+    }
+}
+
+extension KeyMemory: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var description: String { "KeyMemory(keys: redacted)" }
+
+    var debugDescription: String { description }
+
+    var customMirror: Mirror {
+        Mirror(self, children: ["keys": "redacted"], displayStyle: .class)
     }
 }
 
@@ -389,6 +453,14 @@ struct Preferences: View {
             }
 
             TextField("Model ID", text: $model.draft.settings.model, prompt: Text("From your provider"))
+            if model.draft.settings.takesEffort {
+                Picker("Reasoning effort", selection: $model.draft.settings.effort) {
+                    Text("Provider default").tag(String?.none)
+                    ForEach(Settings.effortLevels, id: \.self) { level in
+                        Text(level.capitalized).tag(String?.some(level))
+                    }
+                }
+            }
         }
     }
 

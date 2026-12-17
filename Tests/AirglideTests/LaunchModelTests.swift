@@ -57,6 +57,10 @@ final class LaunchModelTests: XCTestCase {
         XCTAssertEqual(Set(LaunchModel.providers.map { $0.provider }), Set(Provider.allCases.filter { $0 != .demo }))
         XCTAssertEqual(LaunchModel.providers.map { $0.name }, ["openai", "tools", "messages", "gemini", "custom"])
         XCTAssertEqual(parse(["--provider", "OpenAI", "--model", "gpt-test"]).model?.settings.provider, .chat)
+        XCTAssertEqual(parse(["--provider", "Anthropic", "--model", "test-model"]).model?.settings.provider, messagesProvider)
+        XCTAssertNil(parse(["--provider", "anthropic", "--model", "test-model", "--effort", "low"]).issue)
+        XCTAssertEqual(parse(["--provider", "anthropic", "--model", "test-model", "--effort", "none"]).issue,
+                       "Use low, medium, high, xhigh or max after --effort.")
         for name in ["demo", "offline", "openai-compatible"] {
             XCTAssertEqual(parse(["--provider", name, "--model", "gpt-test"]).issue,
                            "Unknown provider. Use openai, tools, messages, gemini or custom.")
@@ -102,8 +106,9 @@ final class LaunchModelTests: XCTestCase {
             .model?.settings)
         XCTAssertTrue(both.usesScreen)
         XCTAssertTrue(both.allowActions)
-        XCTAssertEqual(parse(["--provider", "openai", "--model", "gpt-test", "--actions"]).issue,
-                       "Use --actions together with --screen.")
+        let blind = try XCTUnwrap(parse(["--provider", "openai", "--model", "gpt-test", "--actions"]).model?.settings)
+        XCTAssertFalse(blind.usesScreen)
+        XCTAssertTrue(blind.allowActions)
         XCTAssertEqual(parse(["--provider", "tools", "--model", "local", "--screen"]).issue,
                        "Mac tools do not use --screen or --actions.")
     }

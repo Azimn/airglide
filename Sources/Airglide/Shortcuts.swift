@@ -11,16 +11,19 @@ struct KeyShortcut: Equatable, Sendable {
     let key: String
     let command: Bool
     let shift: Bool
+    /// Control, for switching tabs with ⌃⇥.
+    let control: Bool
     /// Closing, quitting and saving change an app or a file, so their review is a file or app action.
     let changesFilesOrApps: Bool
 
     private init(_ text: String, _ name: String, key: String, command: Bool = true, shift: Bool = false,
-                 changesFilesOrApps: Bool = false) {
+                 control: Bool = false, changesFilesOrApps: Bool = false) {
         self.text = text
         self.name = name
         self.key = key
         self.command = command
         self.shift = shift
+        self.control = control
         self.changesFilesOrApps = changesFilesOrApps
     }
 
@@ -44,6 +47,8 @@ struct KeyShortcut: Equatable, Sendable {
         KeyShortcut("cmd+=", "Zoom in", key: "equal"),
         KeyShortcut("cmd+-", "Zoom out", key: "minus"),
         KeyShortcut("cmd+0", "Actual size", key: "0"),
+        KeyShortcut("ctrl+tab", "Next tab", key: "tab", command: false, control: true),
+        KeyShortcut("ctrl+shift+tab", "Previous tab", key: "tab", command: false, shift: true, control: true),
         KeyShortcut("pagedown", "page down", key: "pagedown", command: false),
         KeyShortcut("pageup", "page up", key: "pageup", command: false),
         KeyShortcut("home", "home", key: "home", command: false),
@@ -51,46 +56,54 @@ struct KeyShortcut: Equatable, Sendable {
     ] + Action.keys.map { KeyShortcut($0, $0, key: $0, command: false) }
 
     /// The list as models read it, such as "cmd+w (close tab or window), cmd+t (new tab)".
-    static let menu = all.filter(\.command).map { "\($0.text) (\($0.name.lowercased()))" }.joined(separator: ", ")
-        + ", " + all.filter { !$0.command }.map(\.text).joined(separator: ", ")
+    static let menu = all.filter(\.combination).map { "\($0.text) (\($0.name.lowercased()))" }.joined(separator: ", ")
+        + ", " + all.filter { !$0.combination }.map(\.text).joined(separator: ", ")
 
-    /// The keys as macOS menus show them, such as ⇧⌘W.
+    /// True when a modifier key is held with the key, as in ⌘W or ⌃⇥.
+    var combination: Bool { command || control }
+
+    /// The keys as macOS menus show them, such as ⇧⌘W or ⌃⇥.
     var symbols: String {
-        let glyphs = ["leftbracket": "[", "rightbracket": "]", "equal": "=", "minus": "-"]
-        return (shift ? "⇧" : "") + (command ? "⌘" : "") + (glyphs[key] ?? key.uppercased())
+        let glyphs = ["leftbracket": "[", "rightbracket": "]", "equal": "=", "minus": "-", "tab": "⇥"]
+        return (control ? "⌃" : "") + (shift ? "⇧" : "") + (command ? "⌘" : "") + (glyphs[key] ?? key.uppercased())
     }
 
     /// The words the review shows. Plain keys read as before, as in “Press return”.
-    var label: String { command ? "Press \(symbols) · \(name)" : "Press \(name)" }
+    var label: String { combination ? "Press \(symbols) · \(name)" : "Press \(name)" }
 
     private static let keyNames = [
         "[": "leftbracket", "]": "rightbracket", "=": "equal", "plus": "equal", "equals": "equal",
         "-": "minus", "enter": "return", "esc": "escape", "backspace": "delete",
         "uparrow": "up", "downarrow": "down", "leftarrow": "left", "rightarrow": "right",
-        "pgdn": "pagedown", "pgup": "pageup", "zero": "0"
+        "pgdn": "pagedown", "pgup": "pageup", "zero": "0", "⇥": "tab"
     ]
 
-    /// The shortcut a model or a person names, as in "cmd+w", "Command-W" or "⇧⌘Z", or nil when it is not on the list.
+    /// The shortcut a model or a person names, as in "cmd+w", "Command-W", "⇧⌘Z" or "ctrl+tab", or nil when it is not
+    /// on the list.
     static func named(_ raw: String) -> KeyShortcut? {
         var text = raw.lowercased()
             .replacingOccurrences(of: "⌘", with: "cmd+")
             .replacingOccurrences(of: "⇧", with: "shift+")
+            .replacingOccurrences(of: "⌃", with: "ctrl+")
             .replacingOccurrences(of: "command", with: "cmd")
+            .replacingOccurrences(of: "control", with: "ctrl")
             .filter { !$0.isWhitespace }
-        text = text.replacingOccurrences(of: #"(cmd|shift)-(?=.)"#, with: "$1+", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(cmd|shift|ctrl)-(?=.)"#, with: "$1+", options: .regularExpression)
         var parts = text.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
         guard let last = parts.popLast(), !last.isEmpty else { return nil }
         var command = false
         var shift = false
+        var control = false
         for part in parts {
             switch part {
             case "cmd": command = true
             case "shift": shift = true
+            case "ctrl": control = true
             default: return nil
             }
         }
         let key = keyNames[last] ?? last
-        return all.first { $0.key == key && $0.command == command && $0.shift == shift }
+        return all.first { $0.key == key && $0.command == command && $0.shift == shift && $0.control == control }
     }
 }
 
@@ -110,6 +123,8 @@ struct ShortcutRequest: Equatable {
         case back, forward
         /// ⌘Q.
         case quit
+        /// ⌃⇥ and ⌃⇧⇥, which switch tabs for certain in a web browser or Finder.
+        case nextTab, previousTab
     }
 
     /// What the request needs from the front app before anything is pressed.
@@ -124,6 +139,8 @@ struct ShortcutRequest: Equatable {
     let intent: Intent
     /// The app a “quit Safari” or “close the Chrome tab” names. It comes to the front first.
     let app: String?
+    /// Words typed once the shortcut has run, as Find's search for “find invoice on this page”.
+    private(set) var typing: String?
 
     private static func keys(_ text: String) -> Intent {
         guard let shortcut = KeyShortcut.named(text) else { preconditionFailure("Unknown shortcut \(text)") }
@@ -140,6 +157,11 @@ struct ShortcutRequest: Equatable {
                            "close the current window", "close that window"])
         add(keys("cmd+t"), ["new tab", "newtab", "a new tab", "open a new tab", "open new tab", "open another tab",
                             "open a tab", "make a new tab", "create a new tab"])
+        add(.nextTab, ["next tab", "the next tab", "switch to the next tab", "switch to next tab", "go to the next tab",
+                       "go to next tab", "move to the next tab", "move to next tab", "show the next tab", "show next tab"])
+        add(.previousTab, ["previous tab", "the previous tab", "switch to the previous tab", "switch to previous tab",
+                           "go to the previous tab", "go to previous tab", "move to the previous tab", "move to previous tab",
+                           "show the previous tab", "show previous tab", "go back a tab", "go back one tab"])
         add(keys("cmd+n"), ["new window", "a new window", "open a new window", "open new window", "open another window",
                             "make a new window", "create a new window"])
         add(.quit, ["quit this app", "quit the app", "quit app", "quit this application", "quit the application",
@@ -194,11 +216,12 @@ struct ShortcutRequest: Equatable {
     private static let notApps: Set<String> = ["it", "this", "that", "the", "current", "everything", "all", "now"]
 
     /// The words as compared: the command normalisation the other built-in commands use, inner punctuation
-    /// read as spaces, and polite lead-ins and endings dropped.
+    /// read as spaces, and polite lead-ins and endings dropped. A recognizer writes "new tab" as "newtab" too.
     static func comparable(_ prompt: String) -> String {
         var text = CommandPhrase.normalized(prompt)
             .replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: #"[,.!?;:+\-]"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\bnewtab\b"#, with: "new tab", options: .regularExpression)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         var changed = true
         while changed {
@@ -231,6 +254,12 @@ struct ShortcutRequest: Equatable {
             app = nil
             return
         }
+        if let words = Self.findWords(prompt) {
+            intent = Self.keys("cmd+f")
+            app = nil
+            typing = words
+            return
+        }
         // "press command w", "hit command shift z": only shortcuts on the list.
         if let match = Self.groups(text, #"^(?:press|hit|push) (?:the )?((?:command|cmd|shift)(?: (?:command|cmd|shift))*) (\w+)(?: key)?$"#) {
             let modifiers = match[0].split(separator: " ").joined(separator: "+")
@@ -254,6 +283,26 @@ struct ShortcutRequest: Equatable {
             self.intent = intent
             app = name
             return
+        }
+        return nil
+    }
+
+    /// The words “find invoice on this page” or “search this page for invoice” looks for, as said. Words such as
+    /// “it” or two searches joined by “and” are no search.
+    private static func findWords(_ prompt: String) -> String? {
+        let request = CommandPhrase.droppingClosers(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
+        let lead = #"(?i)^(?:(?:please|can you|could you) +)?"#
+        let patterns = [
+            lead + #"(?:find|search for|look for|search) +(?:the words? +)?(.+?) +(?:on|in) +(?:this|the) +(?:web +)?page[.!?]*$"#,
+            lead + #"(?:search|find on) +(?:this|the) +page +for +(?:the words? +)?(.+?)[.!?]*$"#
+        ]
+        for pattern in patterns {
+            guard let match = groups(request, pattern)?.first else { continue }
+            let words = match.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'‘’ "))
+            let lower = words.lowercased()
+            guard !words.isEmpty, words.count <= 60, !lower.contains(" and "),
+                  !["it", "this", "that", "them", "something", "text", "words", "find", "on", "in"].contains(lower) else { return nil }
+            return words
         }
         return nil
     }
@@ -292,6 +341,13 @@ struct ShortcutRequest: Equatable {
     func plan(frontBundle: String?, frontName: String) throws -> (shortcut: KeyShortcut, question: String?) {
         let browser = Self.isBrowser(frontBundle)
         func named(_ text: String) -> KeyShortcut { KeyShortcut.named(text)! }
+        if let typing {
+            // In Finder ⌘F searches files, not a page.
+            guard frontBundle?.lowercased() != "com.apple.finder" else {
+                throw UserIssue("Finder has no page to search. Bring a browser or document to the front, then try again.")
+            }
+            return (named("cmd+f"), "Find “\(typing)” in \(frontName)?")
+        }
         switch intent {
         case .keys(let shortcut): return (shortcut, nil)
         case .quit: return (named("cmd+q"), nil)
@@ -307,6 +363,11 @@ struct ShortcutRequest: Equatable {
                 throw UserIssue("Back and forward work in a web browser or Finder. Bring one to the front, then try again.")
             }
             return (named(intent == .back ? "cmd+[" : "cmd+]"), nil)
+        case .nextTab, .previousTab:
+            let shortcut = named(intent == .nextTab ? "ctrl+tab" : "ctrl+shift+tab")
+            // Elsewhere ⌃⇥ may move between fields instead, so ask first.
+            let tabs = browser || frontBundle?.lowercased() == "com.apple.finder"
+            return (shortcut, tabs ? nil : "\(shortcut.name) in \(frontName)? (\(shortcut.symbols))")
         }
     }
 

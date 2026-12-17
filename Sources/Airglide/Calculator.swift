@@ -30,15 +30,22 @@ enum Calculator {
         return "\(expression) = \(total + term)"
     }
 
+    static let bundle = "com.apple.calculator"
+
     static func enter(_ expression: String, display: Desktop, point: (Action) -> Void) async throws {
-        let app = try await AppTarget(name: "Calculator", bundle: "com.apple.calculator").open(display: display)
+        try await press("C" + expression + "=", display: display, point: point)
+    }
+
+    /// Presses Calculator's keys in order, as "press 7, 8, 9" asks: digits, + − × ÷ and =, with nothing cleared first.
+    static func press(_ presses: String, display: Desktop, point: (Action) -> Void) async throws {
+        let app = try await AppTarget(name: "Calculator", bundle: bundle).open(display: display)
         for _ in 0..<40 {
             if app.isActive && app.isFinishedLaunching && Workspace(display).windows.contains(where: { $0.pid == app.processIdentifier }) { break }
             try await Task.sleep(for: .milliseconds(30))
         }
         let pid = app.processIdentifier
         let buttons = findButtons(AXUIElementCreateApplication(pid))
-        for key in "C" + expression + "=" {
+        for key in presses {
             try Task.checkCancellation()
             let label = String(key)
             let target = buttons[label] ?? buttons[["*": "×", "/": "÷", "-": "−"][label] ?? label]

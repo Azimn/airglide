@@ -40,6 +40,12 @@ private final class MockDesktopDriver: DesktopDriver, @unchecked Sendable {
     var axWritable = true
     var frames: [[UInt8]] = [Array(repeating: 40, count: 128 * 80)]
     var frameIndex = 0
+    /// Whole captures, each with a picture encoded, and thumbnail-only observation samples.
+    var fullCaptures = 0
+    var thumbnailSamples = 0
+    private let samplerLock = OSAllocatedUnfairLock(initialState: 0)
+    /// How many observations asked for a sampler.
+    nonisolated var samplerRequests: Int { samplerLock.withLock { $0 } }
     var events: [RecordedEvent] = []
     var onEvent: ((RecordedEvent) -> Void)?
 
@@ -71,12 +77,30 @@ private final class MockDesktopDriver: DesktopDriver, @unchecked Sendable {
             guard bounds == expectedBounds else {
                 throw UserIssue("Display changed. Reopen Airglide.")
             }
-            let pixels = frames[min(frameIndex, frames.count - 1)]
-            if frameIndex + 1 < frames.count {
-                frameIndex += 1
-            }
-            return (Data([0xFF, 0xD8, 0xFF, 0xD9]), pixels)
+            fullCaptures += 1
+            return (Data([0xFF, 0xD8, 0xFF, 0xD9]), nextFrame())
         }
+    }
+
+    nonisolated func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler {
+        samplerLock.withLock { $0 += 1 }
+        return { [self] in
+            try await MainActor.run {
+                guard bounds == expectedBounds else {
+                    throw UserIssue("Display changed. Reopen Airglide.")
+                }
+                thumbnailSamples += 1
+                return nextFrame()
+            }
+        }
+    }
+
+    private func nextFrame() -> [UInt8] {
+        let pixels = frames[min(frameIndex, frames.count - 1)]
+        if frameIndex + 1 < frames.count {
+            frameIndex += 1
+        }
+        return pixels
     }
 
     private func record(_ event: RecordedEvent) {
@@ -798,5 +822,105 @@ final class ActionExecutionTests: XCTestCase {
             try await desktop.perform(KeyShortcut.named("cmd+q")!.input, for: 4242)
             XCTFail("A shortcut ran without Accessibility")
         } catch {}
+    }
+
+    // MARK: Observation samples take only the thumbnail
+
+    @MainActor
+    func testObservationSamplesTakeOnlyTheThumbnail() async throws {
+        let driver = MockDesktopDriver()
+        let base = blankFrame(40)
+        var changed = base
+        paintRect(in: &changed, x: 54, y: 30, w: 20, h: 20, value: 200)
+        driver.frames = [base]
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        let baseline = try await desktop.screenshot().pixels
+        XCTAssertEqual(driver.fullCaptures, 1)
+        let policy = ObservationPolicy(timeout: .milliseconds(400), pollInterval: .milliseconds(5), pixelThreshold: 12,
+                                       minChangedFraction: 0.005, focusRegion: nil, minRegionChangedFraction: 0.02,
+                                       expectWindowDisappearance: false, targetWindowID: nil)
+
+        // The screen changes at the third sample, as it did when every sample was a whole capture.
+        driver.frames = [base, base, changed]
+        driver.frameIndex = 0
+        let click = try await desktop.executeAndObserve(.click(at: CGPoint(x: 0.5, y: 0.5)), for: 4242,
+                                                        baseline: baseline, policy: policy)
+        XCTAssertEqual(click.observation.outcome, .changed)
+        XCTAssertTrue(click.observation.changed)
+        XCTAssertEqual(click.observation.samples, 3)
+        XCTAssertEqual(click.observation.pixels, changed)
+        XCTAssertNil(click.observation.jpeg)
+        XCTAssertEqual(driver.thumbnailSamples, 3)
+        XCTAssertEqual(driver.samplerRequests, 1)
+        XCTAssertEqual(driver.fullCaptures, 1, "An observation sample encoded a picture")
+
+        // Nothing changes before the timeout.
+        driver.frames = [base]
+        driver.frameIndex = 0
+        let short = ObservationPolicy(timeout: .milliseconds(40), pollInterval: .milliseconds(5), pixelThreshold: 12,
+                                      minChangedFraction: 0.005, focusRegion: nil, minRegionChangedFraction: 0.02,
+                                      expectWindowDisappearance: false, targetWindowID: nil)
+        let key = try await desktop.executeAndObserve(.key(name: "return"), for: 4242, baseline: baseline, policy: short)
+        XCTAssertEqual(key.observation.outcome, .stalled)
+        XCTAssertFalse(key.observation.changed)
+        XCTAssertGreaterThan(key.observation.samples, 1)
+        XCTAssertEqual(key.observation.pixels, base)
+        XCTAssertEqual(driver.samplerRequests, 2)
+        XCTAssertEqual(driver.fullCaptures, 1, "An observation sample encoded a picture")
+
+        // The person takes control: no sample is taken.
+        let monitor = HumanTakeoverMonitor(probe: MockHumanInputProbe())
+        monitor.markHumanControl(reason: "I'm controlling it right now")
+        let samplesBefore = driver.thumbnailSamples
+        let taken = try await desktop.observeChange(from: baseline, pid: 4242, policy: short, takeover: monitor)
+        XCTAssertEqual(taken.outcome, .humanTakeover)
+        XCTAssertEqual(taken.samples, 0)
+
+        // Another app comes to the front.
+        driver.frontPID = 9999
+        let switched = try await desktop.observeChange(from: baseline, pid: 4242, policy: short)
+        XCTAssertEqual(switched.outcome, .frontAppChanged)
+        XCTAssertTrue(switched.changed)
+        XCTAssertEqual(driver.thumbnailSamples, samplesBefore)
+        XCTAssertEqual(driver.fullCaptures, 1)
+        driver.frontPID = 4242
+
+        // Samples still stop at a changed display and at a missing Screen Recording permission.
+        driver.bounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        do {
+            _ = try await desktop.observeChange(from: baseline, pid: 4242, policy: short)
+            XCTFail("A sample of a changed display was compared")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Display changed. Reopen Airglide.")
+        }
+        driver.bounds = testBounds
+        driver.screenCaptureAuthorized = false
+        do {
+            _ = try await desktop.observeChange(from: baseline, pid: 4242, policy: short)
+            XCTFail("A sample was taken without Screen Recording")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "Allow Screen Recording in System Settings, then reopen Airglide.")
+        }
+    }
+
+    func testAnObservationLooksUpItsCaptureFilterOnce() async throws {
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            var current: Int { lock.withLock { value } }
+            func add() -> Int { lock.withLock { value += 1; return value } }
+        }
+        let lookups = Count()
+        let kept = KeptLookup<Int>()
+        struct Unavailable: Error {}
+        do {
+            _ = try await kept.value { _ = lookups.add(); throw Unavailable() }
+            XCTFail("A failed lookup returned a value")
+        } catch is Unavailable {}
+        for _ in 0..<3 {
+            let value = try await kept.value { lookups.add() }
+            XCTAssertEqual(value, 2)
+        }
+        XCTAssertEqual(lookups.current, 2)
     }
 }

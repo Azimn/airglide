@@ -76,6 +76,14 @@ Use a Windows x64 machine with the .NET 8 SDK and PowerShell. From the Windows d
 .\dist\Airglide.exe
 ```
 
+To build the zip of a release, clone the repository fresh, check out the release's commit and run
+
+```powershell
+.\release.ps1
+```
+
+It needs the .NET SDK version named in `global.json`, builds the app, adds Whisper, its model and the Visual C++ runtime with each download's SHA-256 checked, and writes `release\Airglide-Windows.zip` with its SHA-256. The same commit gives the same zip, byte for byte, on any x64 Windows, so the SHA-256 it prints can be compared with the one in the release notes.
+
 For the debug integration checks, quit any running instance. The base suite opens temporary windows, checks display capture in memory and creates then removes an isolated fixture credential. The optional flags exercise the four-command WAV and a test movie longer than four seconds, and write an export under Downloads.
 
 ```powershell

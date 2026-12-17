@@ -6,33 +6,108 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to publish, such as windows-v0.1.1, created at this run's commit if it does not exist yet
-        required: true
+        description: Tag to publish, such as windows-v0.1.1, created at this run's commit if it does not exist yet. Leave it empty to only build the zip and print its SHA-256, publishing nothing.
+        required: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-windows
   cancel-in-progress: false
 
 jobs:
-  windows:
-    name: Build and publish the Windows app
-    runs-on: windows-2022
+  build:
+    # Two machines build the zip in different folders, one with PowerShell 7 and one with Windows PowerShell.
+    # The zips must be the same, byte for byte, which is what lets anyone check a release by building it.
+    name: Build the zip on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            shell: pwsh
+            path: airglide
+          - os: windows-2025
+            shell: powershell
+            path: another/folder
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          path: ${{ matrix.path }}
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          global-json-file: ${{ matrix.path }}/Windows/global.json
+      # release.ps1 builds the app, adds Whisper and its model with each download's SHA-256 checked, and writes the zip.
+      - name: Build the zip with PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./${{ matrix.path }}/Windows/release.ps1
+      - name: Build the zip with Windows PowerShell
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: ./${{ matrix.path }}/Windows/release.ps1
+      - name: Keep the SHA-256 and the list of files
+        uses: actions/upload-artifact@v4
+        with:
+          name: sums-${{ matrix.os }}
+          path: |
+            ${{ matrix.path }}/Windows/release/SHA256SUMS-windows.txt
+            ${{ matrix.path }}/Windows/release/Airglide-Windows-files.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Keep the zip for publishing
+        if: matrix.os == 'windows-2022' && (github.event_name == 'push' || inputs.tag != '')
+        uses: actions/upload-artifact@v4
+        with:
+          name: zip
+          path: ${{ matrix.path }}/Windows/release/Airglide-Windows.zip
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  compare:
+    name: Compare the two builds
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sums-*
+      - name: Compare
+        run: |
+          cat sums-windows-2022/SHA256SUMS-windows.txt sums-windows-2025/SHA256SUMS-windows.txt
+          if ! cmp -s sums-windows-2022/SHA256SUMS-windows.txt sums-windows-2025/SHA256SUMS-windows.txt; then
+            echo "::error::The two builds gave different zips. The files that differ:"
+            diff sums-windows-2022/Airglide-Windows-files.txt sums-windows-2025/Airglide-Windows-files.txt || true
+            exit 1
+          fi
+          {
+            echo "Both builds gave the same Airglide-Windows.zip."
+            echo
+            echo '```'
+            cat sums-windows-2022/SHA256SUMS-windows.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish the release
+    needs: compare
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check the tag
         run: |
           case "$TAG" in windows-v*) ;; *) echo "::error::$TAG is not a windows-v tag."; exit 1 ;; esac
@@ -45,25 +120,25 @@ jobs:
           if [ "${TAG#windows-v}" != "$version" ]; then
             echo "::warning::$TAG does not match the app's version $version in Windows/Airglide.csproj."
           fi
-      - name: Build the app
-        shell: pwsh
-        run: ./Windows/build.ps1
-      - name: Add Whisper and its model
-        shell: pwsh
-        # Get-Media.ps1 checks each download's SHA-256 and installs into dist\runtime beside it.
-        run: ./Windows/dist/Get-Media.ps1 -Whisper
-      - name: Make the zip
-        shell: pwsh
+      - uses: actions/download-artifact@v4
+        with:
+          name: zip
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: sums-windows-2022
+          path: release
+      - name: Check the zip against its SHA-256 and the release notes
+        working-directory: release
         run: |
-          $dist = 'Windows/dist'
-          $missing = 'Airglide.exe', 'runtime/whisper-cli.exe', 'runtime/ggml-base.en.bin', 'runtime/vcruntime140.dll' |
-            Where-Object { !(Test-Path (Join-Path $dist $_)) }
-          if ($missing) { throw "The build lacks $($missing -join ', ')" }
-          New-Item -ItemType Directory -Path release -Force | Out-Null
-          Compress-Archive -Path "$dist/*" -DestinationPath release/Airglide-Windows.zip -CompressionLevel Optimal
-          $hash = (Get-FileHash release/Airglide-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  Airglide-Windows.zip" | Set-Content -NoNewline -Encoding ascii release/SHA256SUMS-windows.txt
-          Get-Content release/SHA256SUMS-windows.txt
+          sha256sum -c SHA256SUMS-windows.txt
+          hash=$(cut -d ' ' -f 1 SHA256SUMS-windows.txt)
+          notes=../.github/release-notes/$TAG.md
+          # The notes name the zip that was tested, so a zip with another SHA-256 is not that zip.
+          if [ -f "$notes" ] && ! grep -q "$hash" "$notes"; then
+            echo "::error::$notes does not give this zip's SHA-256, $hash."
+            exit 1
+          fi
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

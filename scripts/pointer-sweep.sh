@@ -23,6 +23,9 @@ run() {
     defaults write io.github.castor639.airglide finishedAccessSetup -bool "$finished"
     # Every scenario starts with desktop actions reviewed, whatever a click in the one before changed.
     defaults delete io.github.castor639.airglide automaticDesktopActions 2>/dev/null
+    if [ "${auto:-false}" = true ]; then
+        defaults write io.github.castor639.airglide automaticDesktopActions -bool true
+    fi
     mkdir -p "$out/$name"
     local pid=
     if [ "$via" = open ]; then
@@ -72,6 +75,14 @@ run first-launch-opened false setup-only --window-report
 via=exec
 # The first-run checks put Calculator in front with its window minimised.
 pkill -x Calculator 2>/dev/null
+# Typed requests that open apps again in one session, desktop actions run without review.
+auto=true
+run open-again true open-again
+auto=false
+pkill -x Calculator 2>/dev/null
+pkill -x Safari 2>/dev/null
+pkill -x Mail 2>/dev/null
+sleep 1
 # Work in progress while the pointer moves: previews, replies, two assistants,
 # an app opening, coaching, a pending review and listening without a microphone.
 run tasks true tasks

@@ -130,6 +130,65 @@ static class ChartChecks
         }
     }
     [Check]
+    static async Task ASecondAssistantChartsATableAfterAllowOnceOnItsOwnBar()
+    {
+        var started = new List<Process>();
+        var bar = new Bar(new());
+        string folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "airglide-table-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        string? output = Tools.OutputFolder;
+        Tools.OutputFolder = folder;
+        try
+        {
+            // The person last opened the composer while another window was in front.
+            if (await ActionExecutionChecks.OpenNotepad(started) is not var (_, other))
+            {
+                Checks.Skip("No classic Notepad opened a window in front");
+                return;
+            }
+            var session = bar.Session;
+            bar.Display.Screen = Forms.Screen.FromHandle(other).Bounds;
+            bar.Open();
+            await Checks.Until(() => bar.IsActive);
+            session.Fold();
+            // Then selected a table in a second window and asked for it on the side.
+            if (await ActionExecutionChecks.OpenNotepad(started) is not var (_, window))
+            {
+                Checks.Skip("Notepad did not open a second window in front");
+                return;
+            }
+            nint field = FindWindowExW(window, 0, "Edit", null);
+            SendMessageW(field, WM_SETTEXT, 0, "Live\t2\r\nFixture\t44\r\nPartial\t20");
+            SendMessageW(field, EM_SETSEL, 0, -1);
+            bar.Submit("Meanwhile, chart selected table.", true);
+            await Checks.Until(() => session.Pending != null || !session.Running, 15000);
+            await Checks.Until(() => bar.Team.Count > 1 && Find(bar.Team[1], "Allow once") != null);
+            string asked = Aim(bar);
+            await Task.Delay(1000);
+            var allow = bar.Team.Count > 1 ? Find(bar.Team[1], "Allow once") : null;
+            if (allow == null)
+            {
+                Checks.Check(false, "The second assistant's bar shows the review (" + session.Status + ")");
+                return;
+            }
+            var centre = allow.PointToScreen(new Point(allow.ActualWidth / 2, allow.ActualHeight / 2));
+            new LiveDesktopDriver().PostMouseClick(new CGPoint(centre.X, centre.Y), PointerButton.Left, 1, KeyModifiers.None);
+            await Checks.Until(() => !session.Running, 15000);
+            await Task.Delay(200);
+            Checks.Check(session.Reply?.Text == "Opened Selected table in Airglide" && Charts().Count == 1 &&
+                session.Current.Tools.LastChart is { } chart && chart.Labels.SequenceEqual(new[] { "Live", "Fixture", "Partial" }),
+                $"Allow once on a second assistant's bar charts the table selected in the window in front ({session.Reply?.Text ?? session.Status} · asked at {asked} · now {Aim(bar)})");
+        }
+        finally
+        {
+            foreach (var view in Charts()) view.Close();
+            bar.Dispose();
+            ActionExecutionChecks.CloseNotepads(started);
+            Tools.OutputFolder = output;
+            try { Directory.Delete(folder, true); } catch (IOException) { }
+        }
+    }
+
+    [Check]
     static async Task SpokenNumbersMakeAChartWhoseKindChangesInTheSameWindow()
     {
         var bar = new Bar(new());

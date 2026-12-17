@@ -569,6 +569,84 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertEqual(CountPhrase.of(2, "person", plural: "people"), "2 people")
     }
 
+    // MARK: - Diagram layout
+
+    func testDiagramTopicsSitUnderTheirParentAndKeepTheirOrder() throws {
+        var diagram = LiveDiagram()
+        diagram.start()
+        func frame(_ label: String) throws -> CGRect {
+            try XCTUnwrap(diagram.nodes.first { $0.label == label }, label).frame
+        }
+
+        // The topics of the diagram clip, in the order they were spoken.
+        try diagram.ingest(label: "speech", parentLabel: "voice control")
+        XCTAssertEqual(try frame("speech").midX, try frame("voice control").midX, accuracy: 0.001)
+        try diagram.ingest(label: "actions", parentLabel: "voice control")
+        XCTAssertLessThan(try frame("speech").midX, try frame("actions").midX)
+        XCTAssertEqual(try frame("voice control").midX, try (frame("speech").midX + frame("actions").midX) / 2, accuracy: 0.001)
+        // A lone child sits straight under its parent, not in the middle of its row.
+        try diagram.ingest(label: "audio", parentLabel: "speech")
+        XCTAssertEqual(try frame("audio").midX, try frame("speech").midX, accuracy: 0.001)
+        XCTAssertNotEqual(try frame("audio").midX, try frame("voice control").midX, accuracy: 1)
+        try diagram.ingest(label: "review", parentLabel: "actions")
+        XCTAssertEqual(try frame("review").midX, try frame("actions").midX, accuracy: 0.001)
+        XCTAssertEqual(try frame("audio").minY, try frame("review").minY)
+
+        // Another child widens its row without reordering it, and every child stays under its own parent.
+        let rootCentre = try frame("voice control").midX
+        try diagram.ingest(label: "replies", parentLabel: "voice control")
+        let centres = try ["speech", "actions", "replies"].map { try frame($0).midX }
+        XCTAssertEqual(centres, centres.sorted())
+        XCTAssertEqual(try frame("voice control").midX, rootCentre, accuracy: 0.001)
+        XCTAssertEqual(rootCentre, (centres[0] + centres[2]) / 2, accuracy: 0.001)
+        XCTAssertEqual(try frame("audio").midX, try frame("speech").midX, accuracy: 0.001)
+        XCTAssertEqual(try frame("review").midX, try frame("actions").midX, accuracy: 0.001)
+
+        // Summaries take a row of their own below the deepest topic.
+        try diagram.ingest(label: "Latency budget", isSummary: true)
+        XCTAssertGreaterThan(try frame("Latency budget").minY, try frame("audio").maxY)
+        XCTAssertEqual(diagram.viewport.height, try frame("Latency budget").maxY + 64, accuracy: 0.001)
+
+        // Every edge runs down from its parent, no two topics overlap and all stay inside the canvas margins.
+        let byID = Dictionary(uniqueKeysWithValues: diagram.nodes.map { ($0.id, $0) })
+        for edge in diagram.edges {
+            let parent = try XCTUnwrap(byID[edge.fromID]), child = try XCTUnwrap(byID[edge.toID])
+            XCTAssertGreaterThan(child.frame.minY, parent.frame.maxY, edge.id)
+            XCTAssertEqual(child.tier, parent.tier + 1, edge.id)
+        }
+        for (position, node) in diagram.nodes.enumerated() {
+            XCTAssertGreaterThanOrEqual(node.frame.minX, 48, node.label)
+            XCTAssertLessThanOrEqual(node.frame.maxX, diagram.viewport.width - 48, node.label)
+            for other in diagram.nodes[(position + 1)...] {
+                XCTAssertFalse(node.frame.intersects(other.frame), "\(node.label) overlaps \(other.label)")
+            }
+        }
+    }
+
+    func testWideDiagramsGrowTheCanvasAndMovedTopicsBringTheirChildren() throws {
+        var wide = LiveDiagram()
+        wide.start()
+        for step in 1...6 { try wide.ingest(label: "Step \(step)", parentLabel: "Plan") }
+        XCTAssertEqual(wide.viewport.width, 6 * 196 + 5 * 32 + 2 * 48, accuracy: 0.001)
+        let steps = wide.nodes.filter { $0.parentID != nil }
+        XCTAssertEqual(steps.map(\.label), (1...6).map { "Step \($0)" })
+        XCTAssertEqual(steps.map(\.frame.minX), steps.map(\.frame.minX).sorted())
+        XCTAssertEqual(steps.first?.frame.minX ?? 0, 48, accuracy: 0.001)
+
+        // A topic that gets a parent later moves under it, and the topics under it come along.
+        var moved = LiveDiagram()
+        moved.start()
+        try moved.ingest(label: "audio", parentLabel: "speech")
+        try moved.ingest(label: "speech", parentLabel: "voice")
+        let node = Dictionary(uniqueKeysWithValues: moved.nodes.map { ($0.label, $0) })
+        XCTAssertEqual(node["voice"]?.tier, 0)
+        XCTAssertEqual(node["speech"]?.tier, 1)
+        XCTAssertEqual(node["audio"]?.tier, 2)
+        XCTAssertEqual(node["audio"]?.frame.midX, node["speech"]?.frame.midX)
+        XCTAssertEqual(node["speech"]?.frame.midX, node["voice"]?.frame.midX)
+        XCTAssertGreaterThan(node["audio"]?.frame.minY ?? 0, node["speech"]?.frame.maxY ?? .infinity)
+    }
+
     func testShowMyFilesOpensTheFolderOfTheNewestDiagramOrClock() async throws {
         let display = try testDesktop()
         let worker = Worker()

@@ -76,7 +76,9 @@ partial class Tools
                 return new("bar");
         }
         string expression = (request.StartsWith("calculate ", StringComparison.Ordinal) ? request[10..] : request).Replace(" ", "");
-        return IsExpression(expression) ? new("calculate", Text: expression) : null;
+        if (IsExpression(expression)) return new("calculate", Text: expression);
+        // The same sum as it is said: "add 2 and 2", "84 times 36", "open Calculator and add 2 and 2".
+        return SpokenSum.Expression(request) is { } sum ? new("calculate", Text: sum) : null;
     }
 
     static bool IsExpression(string expression) =>

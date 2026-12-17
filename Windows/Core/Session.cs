@@ -1096,9 +1096,12 @@ sealed class Session
                 else if (locate && await LocateControl(worker, display, placement.Prompt, token) is { } guidance) step = guidance;
                 else if (locate && config == null)
                     throw new UserIssue("Couldn’t identify a unique visible control. Try the exact label.");
-                else if (!local && direct is { Action: "calculate" } sum) step = new("done", Calculator.Evaluate(sum.Text));
+                // A sum is answered in the bar. One that asks for the Calculator by name is entered there.
+                else if (!local && direct is { Action: "calculate" } sum && !SpokenSum.NamesCalculator(prompt))
+                    step = new("done", Calculator.Evaluate(sum.Text));
                 else if (local) step = await RunTool(worker, config, display, token);
-                else if (direct != null && nativeActions) step = new("done", await Execute(direct, worker, display, token));
+                else if (direct != null && (nativeActions || direct.Action == "calculate"))
+                    step = new("done", await Execute(direct, worker, display, token));
                 else step = await RunVision(worker, config!, display, last, token);
                 token.ThrowIfCancellationRequested();
                 if (!worker.IsCurrent(generation)) return;

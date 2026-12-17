@@ -134,6 +134,13 @@ sealed record DataBoundaryNotice(string Label, bool IsTransientBanner, bool HasA
     public static DataBoundaryNotice Blocked(string label = "Blocked by review policy", string provider = ReviewPolicy.Demo) =>
         new(label, false, false, false, false, RetentionSummary(provider));
 
+    /// The data line of a step the offline grammar planned from the person's own words while a model is chosen.
+    public const string NothingSent = "This step sends nothing to a model.";
+
+    /// The same notice with the data line that is true for a step: only a step a model chose involves its provider.
+    public DataBoundaryNotice For(Chooser chooser, string provider) =>
+        chooser == Chooser.Model || provider is null or "" or ReviewPolicy.Demo ? this : this with { LocalRetentionNote = NothingSent };
+
     static string RetentionSummary(string provider) => provider switch
     {
         null or "" or ReviewPolicy.Demo =>
@@ -530,6 +537,7 @@ static partial class ReviewPolicy
             : $"Asks because {verdict.Reason}.";
         return request with
         {
+            DataBoundary = request.DataBoundary.For(context.Chooser, context.Provider),
             Options = grant
                 ? new ReviewOption[] { new ReviewOption.ApproveOnce(), new ReviewOption.AllowForApp(), new ReviewOption.Dismiss() }
                 : request.Options,
@@ -624,7 +632,7 @@ static partial class ReviewPolicy
         // Writing a file into Airglide's folders or opening one of its windows shows a passing safety check.
         if (verdict.Need == ReviewNeed.Proceed)
             return new ReviewDecision.Allow(command.Action is "calculate" or "answer" ? null
-                : DataBoundaryNotice.TransientShield("Safety check", context.Provider));
+                : DataBoundaryNotice.TransientShield("Safety check", context.Provider).For(context.Chooser, context.Provider));
         // An action this policy does not know is never run unseen.
         return new ReviewDecision.RequireReview(Shaped(MakeRequest(ConsequenceCategory.SystemOrExportEffect,
             Progress(command.Action), context, null, requiresExplicitAffirmation: verdict.Need == ReviewNeed.AskEveryTime),

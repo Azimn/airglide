@@ -31,6 +31,8 @@ class Program
         try
         {
             Timings.Active = Timings.Open(Args);
+            // A microphone switch never set is checked by opening the microphone once, while the window is built.
+            MicrophoneAccess.Prefetch();
             var launch = Args.Contains("--local") ? Profile.Local : null;
             var prefs = Preferences.Load();
             StartupTimer.Mark("profiles read");
@@ -119,16 +121,6 @@ sealed partial class Bar : Window, IDisposable
 
     public Bar(Preferences prefs, Profile? launch = null) : this(null,null,prefs,launch) { }
 
-#if DEBUG
-    /// The recognizer the session of a new bar listens with, for checks that play a recording to it. The app never sets it.
-    internal static Func<SoundMonitor,Dictation>? Hearing;
-    static Dictation Hear(SoundMonitor sounds) => Hearing?.Invoke(sounds) ?? new Speech(sounds);
-    static Func<string?> SpeechFile => Hearing != null ? () => null : LocalSpeech.Model;
-#else
-    static Dictation Hear(SoundMonitor sounds) => new Speech(sounds);
-    static Func<string?> SpeechFile => LocalSpeech.Model;
-#endif
-
     Bar(Bar? source, Airglide.Worker? forked, Preferences prefs, Profile? launch = null, bool reserve = false)
     {
         this.prefs = prefs;
@@ -140,8 +132,8 @@ sealed partial class Bar : Window, IDisposable
         else
         {
             var sounds = new SoundMonitor();
-            session = new Session(new Host(this),Hear(sounds),prefs,sounds: sounds,
-                inputLane: Desktop.Lane,takeover: Desktop.Takeover) { LaunchSettings = launch, SpeechModel = SpeechFile };
+            session = new Session(new Host(this),new Speech(sounds,new WindowsSpeechBackend(Recording)),prefs,sounds: sounds,
+                inputLane: Desktop.Lane,takeover: Desktop.Takeover) { LaunchSettings = launch, SpeechModel = Recording == null ? LocalSpeech.Model : () => null };
             StartupTimer.Mark("session built");
         }
         assistant = forked ?? session.Current;
@@ -193,7 +185,7 @@ sealed partial class Bar : Window, IDisposable
         header.Children.Add(composer);
         header.Children.Add(launcher);
         stop = Glyph("\uE71A",StopSelected,"Stop");
-        status = Pill(Row(badge,stop));
+        status = Pill(Row(StatusLines(),stop));
         status.Padding = new(7,0,4,0);
         status.Margin = new(0,4,0,0);
         root.Children.Add(header);
@@ -322,13 +314,14 @@ sealed partial class Bar : Window, IDisposable
             items.Add("Rules…",null,(_,_)=>ShowRules());
             items.Add("Permissions…",null,(_,_)=>Permissions());
             items.Add("Settings…",null,(_,_)=>Configure());
+            items.Add("Copy Last Status",null,(_,_)=>CopyStatus());
             items.Add(new Forms.ToolStripSeparator());
             items.Add("Quit Airglide",null,(_,_)=>{ tray.Visible = false; Application.Current.Shutdown(); });
         };
         voice.Failure = msg => notice = msg;
         if (Application.Current is { } app)
         {
-            EventHandler returned = (_,_) => RecheckMicrophone();
+            EventHandler returned = (_,_) => _ = RecheckMicrophone();
             app.Activated += returned;
             Closed += (_,_) => app.Activated -= returned;
         }
@@ -371,9 +364,9 @@ sealed partial class Bar : Window, IDisposable
         }
         Open(expand:false);
         // The microphone is read once the mark is on screen, so the launch never waits for the audio devices.
-        if (!plain) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,() =>
+        if (!plain) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,async () =>
         {
-            var readings = MicrophoneAccess.Read();
+            var readings = await Task.Run(() => MicrophoneAccess.Read());
             if (FirstRun.AtLaunch(true,MicrophoneAccess.SwitchedOff(MicrophoneAccess.Evaluate(readings)),
                     store.Bool(FirstRun.RemindersOffKey)) == FirstRun.Launch.Microphone)
                 ShowMicrophone(readings,store);
@@ -401,7 +394,11 @@ sealed partial class Bar : Window, IDisposable
     public void Open(bool expand = true)
     {
         desktop.Remember();
-        if (!IsVisible) desktop.Screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
+        if (!IsVisible)
+        {
+            desktop.Screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
+            RestorePlace();
+        }
         if (this == primary) session.Display = SystemDisplays.Display(Forms.Screen.FromRectangle(desktop.Screen));
         ArrangeAgents();
         Show();
@@ -529,12 +526,7 @@ sealed partial class Bar : Window, IDisposable
 
     void ToggleVoice() => session.ToggleOutput();
 
-    void Listen()
-    {
-        if (!session.Listening && MicrophoneOff()) return;
-        session.Select(assistant);
-        session.ToggleMic();
-    }
+    void Listen() => ListenWhenAllowed();
 
     // Stops this bar's task. When it is idle, stops listening, and when it is not
     // listening either, dismisses its reply or closes its bar.
@@ -548,6 +540,7 @@ sealed partial class Bar : Window, IDisposable
             session.DismissReply(assistant);
             assistant.Error = null;
             assistant.Progress = "";
+            if (heardLine.Visibility == Visibility.Visible) session.LastHeard = null;
             session.Status = "";
             desktop.Clear();
         }

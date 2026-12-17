@@ -92,11 +92,13 @@ public class HeardInAppTests
         var (session, desktop, controls) = Make("notepad", "Save|Close");
         session.LaunchSettings = Profile.Local;
         var model = session.Answering();
-        // An answer the local tools accept, so the model is asked once.
+        // An answer is only words for a request to act, so the model is asked once more for an action.
+        model.Replies.Enqueue("""{"action":"answer","text":"Save, then close."}""");
         model.Replies.Enqueue("""{"action":"answer","text":"Save, then close."}""");
         session.Submit("click Save and close the window");
         await session.Current.Settled(desktop.Clock);
-        Assert.Single(model.Asked);
+        Assert.Equal(2, model.Asked.Count);
+        Assert.Contains(ActionReply.NotDone, model.Asked[1]);
         Assert.Equal(0, controls.Sum(control => control.Presses));
         Assert.Equal("click Save and close the window", session.Current.Title);
     });

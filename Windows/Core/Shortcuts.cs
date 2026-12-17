@@ -197,7 +197,10 @@ sealed record Shortcut(string Name, string Keys, string Purpose, ActionRisk Risk
         @"close (?:this|the|that|my|all|every|other)?\s*(?:\w+\s+)?(?:tab|tabs|window|windows)|(?:open|switch to) (?:a |the )?(?:new |next |previous |last )?(?:tab|window)|" +
         @"reopen|refresh|reload|minimi[sz]e|maximi[sz]e|restore the window|go (?:back|forward)|undo|redo|select (?:all|everything|the)|" +
         @"(?:copy|paste|cut)(?:\z|\s+(?:that|this|it|the|here|into|to)\b)|save (?:this|it|the|my)\b|save\z|drag|zoom (?:in|out)|" +
-        @"move (?:the|my) (?:mouse|pointer|cursor)|fill (?:in|out)|check the box|uncheck|switch tabs?)\b", RegexOptions.CultureInvariant);
+        @"move (?:the|my) (?:mouse|pointer|cursor)|fill (?:in|out)|check the box|uncheck|switch tabs?|" +
+        // Opening, closing or switching to anything, and the media keys.
+        @"(?:open|launch|close|quit|exit|switch to|bring up|delete|rename) (?!source\b)\w+|(?:un)?mute|play|pause|turn (?:the )?(?:volume|sound) (?:up|down)|" +
+        @"turn (?:up|down) the (?:volume|sound))\b", RegexOptions.CultureInvariant);
 
     /// True when a request plainly asks for input on the desktop rather than for an answer.
     public static bool NeedsDesktop(string prompt) => desktop.IsMatch(Spaced(prompt));

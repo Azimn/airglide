@@ -227,7 +227,8 @@ static class ChartChecks
                         VisualChecks.Shows(image, VisualChecks.InSegment(art, 1, 158), ChartArt.Colors[1]),
                     _ => ShowsBars(tools, 5)
                 };
-                Checks.Check(session.Pending == null && Charts() is [var same] && same == window && same.Content is Image { Source: var shown } &&
+                Checks.Check(session.Pending == null && session.Reply?.Text == $"Changed Overview to a {kind} chart" &&
+                    Charts() is [var same] && same == window && same.Content is Image { Source: var shown } &&
                     shown == image && tools.LastChart is { } changed && changed.Action == kind && changed.Values.SequenceEqual(values) && drawn,
                     $"“{words}” redraws the same window as a {kind} chart with the same numbers ({session.Reply?.Text ?? session.Status})");
             }

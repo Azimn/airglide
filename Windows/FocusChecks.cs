@@ -446,9 +446,9 @@ static class FocusChecks
             else
             {
                 stage.Close();
-                Bar.Hearing = sounds => new Speech(sounds, new WindowsSpeechBackend(recording));
+                Bar.Recording = recording;
                 try { await stage.Show(new Bar(new())); }
-                finally { Bar.Hearing = null; }
+                finally { Bar.Recording = null; }
                 var session = stage.Bar.Session;
                 Reset(notepad, "", 0, 0);
                 var (ok, line) = await Request(stage, Ask.Heard, "Type hello world.", Allow.Click,

@@ -1,5 +1,4 @@
 using System.Windows.Automation;
-using System.Windows.Interop;
 
 namespace Airglide;
 
@@ -49,9 +48,12 @@ sealed partial class AccessSetup : Window
         Grid.SetRow(footer,1);
         page.Children.Add(footer);
         Content = page;
-        SourceInitialized += (_,_) => Desktop.Exclude(new WindowInteropHelper(this).Handle);
-        // Coming back from Settings or from an installer is the moment to look again.
-        Activated += (_,_) => this.coordinator.Refresh();
+        // Coming back from Settings or from an installer is the moment to look again, opening the microphone afresh.
+        Activated += (_,_) =>
+        {
+            MicrophoneAccess.Forget();
+            this.coordinator.Refresh();
+        };
         Action refreshed = () => this.coordinator.Refresh();
         LivePermissionClient.Updated += refreshed;
         Closed += (_,_) => LivePermissionClient.Updated -= refreshed;
@@ -80,6 +82,9 @@ sealed partial class AccessSetup : Window
         window.Activate();
         return window;
     }
+
+    /// Reads the gates again for an open window, when Airglide comes back to the front.
+    public static void Recheck() => presented?.coordinator.Refresh();
 
     static TextBlock Words(string text,double size = 14,string color = "#171A20",FontWeight? weight = null) =>
         new() { Text = text, FontSize = size, Foreground = Ink(color), FontWeight = weight ?? FontWeights.Normal,

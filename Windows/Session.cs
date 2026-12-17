@@ -126,6 +126,32 @@ partial class Bar
 
         public bool SetFullScreen(bool enabled) => Desktop.SetFullScreen(enabled);
 
+        // A Tab control with tab items in the app's front window. A window too slow to read counts as having none.
+        public async Task<bool> HasTabs(int pid, Desktop display, CancellationToken token)
+        {
+            nint window = display.FrontWindow;
+            if (window == 0) return false;
+            var read = Task.Run(() =>
+            {
+                try
+                {
+                    var root = System.Windows.Automation.AutomationElement.FromHandle(window);
+                    if (root.Current.ProcessId != pid) return false;
+                    var type = System.Windows.Automation.AutomationElement.ControlTypeProperty;
+                    var strips = root.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                        new System.Windows.Automation.PropertyCondition(type, System.Windows.Automation.ControlType.Tab));
+                    foreach (System.Windows.Automation.AutomationElement strip in strips)
+                        if (strip.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                            new System.Windows.Automation.PropertyCondition(type, System.Windows.Automation.ControlType.TabItem)) != null) return true;
+                    return false;
+                }
+                catch (Exception e) when (e is System.Windows.Automation.ElementNotAvailableException or InvalidOperationException or
+                    COMException or ArgumentException) { return false; }
+            });
+            try { return await read.WaitAsync(TimeSpan.FromMilliseconds(900), token); }
+            catch (TimeoutException) { return false; }
+        }
+
         // The window that takes the keyboard, checked against the app that was reviewed, right before it changes.
         public Task ShowWindow(int pid, Desktop display, string command, CancellationToken token)
         {
@@ -670,7 +696,7 @@ static class SessionDesktopChecks
 static class SessionPictures
 {
     // Draws the bars as they sit on the display, over a plain backdrop, at twice the size.
-    static void Picture(string name, IEnumerable<Window> windows)
+    internal static void Picture(string name, IEnumerable<Window> windows)
     {
         var shown = windows.Where(window => window.IsVisible && window.Content is FrameworkElement { ActualWidth: > 0 }).ToList();
         if (shown.Count == 0) { Checks.Skip("No bar was on screen for " + name); return; }

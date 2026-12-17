@@ -143,6 +143,8 @@ sealed partial class LocalSpeech
 
     public Action<VoiceChannelState>? OnStateChange { get; set; }
     public TimeSpan TypedSwitchGuard = TimeSpan.FromMilliseconds(350);
+    /// Marks the end of each utterance and its transcript when Airglide runs with --timings.
+    public Timings? Timing { get; set; } = Timings.Active;
 
     readonly Transcriber transcriber;
     readonly bool realtimeFilePlayback;
@@ -230,9 +232,10 @@ sealed partial class LocalSpeech
         State = new VoiceChannelState.Idle();
     }
 
+    /// Listens. Utterances heard before `ready` completes wait for it, so speech while the model loads is kept.
     public async Task Start(string model, string? file, SoundMonitor sounds, Action<string> onText,
                             Action<double> onLevel, Action<string> onError, Action onEnd,
-                            CancellationToken cancel = default)
+                            CancellationToken cancel = default, Task? ready = null)
     {
         Stop();
         cancel.ThrowIfCancellationRequested();
@@ -258,17 +261,24 @@ sealed partial class LocalSpeech
             onLevel(level);
             if (detector.Append(chunk, rate, level) is not { } samples) return;
             double voicedSeconds = detector.LastVoicedSeconds, loudest = detector.LastLoudest;
+            var heard = Timings.Heard(Timing, Timings.Recogniser(model), TimeSpan.FromSeconds(detector.SilenceSeconds), onText);
             string? language = SpeechLocale.WhisperLanguageCode(Locale);
             var pending = decode;
             decode = Next();
 
             async Task Next()
             {
-                // Utterances decode one at a time, in the order they were spoken.
+                // Utterances decode one at a time, in the order they were spoken, once the model is ready.
                 if (pending != null) await pending;
                 else await Task.Yield();
+                if (ready != null)
+                {
+                    try { await ready; }
+                    catch (Exception) { return; }
+                }
                 if (token != generation || stopped.IsCancellationRequested) return;
-                await DecodeUtterance(samples, rate, voicedSeconds, loudest, model, language, token, stopped, onText, onError);
+                await DecodeUtterance(samples, rate, voicedSeconds, loudest, model, language, token, stopped, heard, onError);
+                Timing?.Decoded(model);
             }
         }
 
@@ -338,6 +348,7 @@ sealed partial class LocalSpeech
             {
                 string raw = await transcriber(samples, rate, model, language, stopped);
                 if (token != generation || stopped.IsCancellationRequested) return;
+                Timing?.Recognised(raw);
                 errorPolicy.RecordSuccess();
                 string trimmed = WhisperArtefacts.Clean(raw, voicedSeconds, loudest) ?? "";
                 if (trimmed.Length == 0) return;

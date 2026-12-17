@@ -74,9 +74,15 @@ sealed class FakeDesktop : ISessionDesktop
     public bool InFront(AppTarget target, Desktop display) => false;
     public Task<Result> Open(AppTarget target, Desktop display, CancellationToken token) =>
         Work("open " + target.Name)(new Worker(), token);
-    public Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token) =>
-        Task.FromResult<IReadOnlyList<ISessionControl>>(Controls
+    /// How many searches still come back empty, as a window does that could not be read in time.
+    public int EmptyScans;
+    public int Scans;
+    public Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token)
+    {
+        Scans++;
+        return Task.FromResult<IReadOnlyList<ISessionControl>>(EmptyScans-- > 0 ? new List<ISessionControl>() : Controls
             .Where(control => label == null || control.Name.Equals(label, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
     public Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
         Task.FromResult<ISessionControl?>(Controls.FirstOrDefault(control => prompt.Contains(control.Name)));
     public string Context(IReadOnlyList<ISessionControl> controls, CGRect display) =>
@@ -373,7 +379,7 @@ public class SessionTests
         int opened = 0;
         session.OpenSettings = () => opened++;
         session.Submit("what is on screen", true);
-        Assert.Equal("Choose a model in Settings to continue.", session.Status);
+        Assert.Equal(Session.NeedsModel, session.Status);
         Assert.Equal(0, opened);
         Assert.Empty(session.Workers);
         session.Submit("what is on screen");
@@ -971,8 +977,8 @@ public class SessionTests
             label.Contains("export", StringComparison.OrdinalIgnoreCase));
         Assert.True(reviews.Count <= 1, string.Join(" / ", reviews));
         Assert.IsType(kind, ConversationTool.From(worker.Title, worker, true));
-        Assert.NotEqual("Choose a model in Settings to continue.", session.Status);
-        Assert.NotEqual("Choose a model in Settings to continue.", worker.Error);
+        Assert.NotEqual(Session.NeedsModel, session.Status);
+        Assert.NotEqual(Session.NeedsModel, worker.Error);
         Assert.False(worker.Editing);
         Assert.DoesNotContain(desktop.Calls, call => call.Contains("export", StringComparison.OrdinalIgnoreCase) && call.Contains("movie"));
         session.StopVoice();

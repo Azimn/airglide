@@ -23,16 +23,21 @@ public class ToolsTests
         Assert.Equal("Bring lunch", Tools.Direct("write a note that says Bring lunch")!.Text);
         foreach (string words in new[] { "Show my files.", "show the files", "Show in Explorer!", "show my files in File Explorer" })
             Assert.Equal("reveal", Tools.Direct(words)?.Action);
-        foreach (string words in new[] { "Make it a donut chart.", "change it to a donut chart", "make it a pie chart" })
+        foreach (string words in new[] { "Make it a donut chart.", "change it to a donut chart" })
             Assert.Equal(new Step("donut"), Tools.Direct(words));
+        foreach (string words in new[] { "make it a pie chart", "Change it to a pie chart." })
+            Assert.Equal(new Step("pie"), Tools.Direct(words));
         foreach (string words in new[] { "make it a bar chart", "Change it to a bar chart?" })
             Assert.Equal(new Step("bar"), Tools.Direct(words));
         Assert.Equal("45*9", Tools.Direct("calculate 45 * 9")?.Text);
         Assert.Equal("84*36", Tools.Direct("Calculate 84 * 36.")?.Text);
         Assert.Equal("7+8", Tools.Direct("7 + 8")?.Text);
-        // Anything the Mac's direct grammar does not know goes to the model.
+        // A sum as it is said needs no model either.
+        Assert.Equal("6*7", Tools.Direct("what is 6 times 7")?.Text);
+        Assert.Equal("84*36", Tools.Direct("Calculate 84 × 36")?.Text);
+        // Anything else the Mac's direct grammar does not know goes to the model.
         foreach (string words in new[] { "open Notes", "can you hear me?", "stop", "calculate 4.5*2", "make it bigger", "1+2=3",
-            "write a note about the launch plan", "create a note: buy milk", "what is 6 times 7", "Calculate 84 × 36",
+            "write a note about the launch plan", "create a note: buy milk",
             "write a summary in Notepad", "Make a bar chart with May 32, June 45", "make a bar chart", "open file explorer" })
             Assert.Null(Tools.Direct(words));
     }
@@ -40,7 +45,7 @@ public class ToolsTests
     [Fact]
     public void InstructionsNameEveryToolForWindows()
     {
-        foreach (string action in new[] { "bar", "donut", "document", "reveal", "calculate", "answer" })
+        foreach (string action in new[] { "bar", "pie", "donut", "document", "reveal", "calculate", "answer" })
             Assert.Contains($"\"action\":\"{action}\"", Tools.Instructions);
         Assert.Contains("Notepad", Tools.Instructions);
         Assert.Contains("File Explorer", Tools.Instructions);
@@ -103,8 +108,8 @@ public class ToolsTests
     public void ChartDataKeepsItsLimitsAndFillsInFromThePreviousChart() => InEnglish(() =>
     {
         var first = new ChartData(Bars(), null);
-        var pie = new ChartData(new Step("donut"), first);
-        Assert.Equal(("donut", "Visitors"), (pie.Action, pie.Title));
+        var pie = new ChartData(new Step("pie"), first);
+        Assert.Equal(("pie", "Visitors"), (pie.Action, pie.Title));
         Assert.Equal(first.Labels, pie.Labels);
         Assert.Equal(first.Values, pie.Values);
         Assert.Equal(new[] { 1d, 2d }, new ChartData(new Step("bar", Values: new[] { 1d, 2d }), first).Values);
@@ -166,13 +171,13 @@ public class ToolsTests
         var pie = tools.Chart(command);
         string second = tools.KeepChart(command, pie, ChartArtRenderer.RenderPNG(new ChartArt(pie)).Data);
 
-        Assert.Equal("donut", tools.LastChart?.Action);
+        Assert.Equal("pie", tools.LastChart?.Action);
         Assert.Equal(new[] { 40d, 90d }, tools.LastChart?.Values);
-        Assert.Equal(("donut", "Visitors"), (tools.LastOutput?.Action, tools.LastOutput?.Title));
+        Assert.Equal(("pie", "Visitors"), (tools.LastOutput?.Action, tools.LastOutput?.Title));
         Assert.Equal(new[] { "Mon", "Tue" }, tools.LastOutput?.Labels);
-        Assert.Equal("""{"action":"donut","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]}""", tools.Context);
+        Assert.Equal("""{"action":"pie","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]}""", tools.Context);
         Assert.StartsWith("Bar chart ", Path.GetFileName(first));
-        Assert.StartsWith("Donut chart ", Path.GetFileName(second));
+        Assert.StartsWith("Pie chart ", Path.GetFileName(second));
         Assert.Equal(second, tools.ChartFile);
         Assert.Equal(tools.Folder, Path.GetDirectoryName(second));
         Assert.Equal((1560, 930), Png.Size(File.ReadAllBytes(second)));
@@ -187,9 +192,9 @@ public class ToolsTests
 
         var copy = tools.Fork();
         Assert.Null(copy.LastChartDraft);
-        Assert.Equal("donut", copy.LastChart?.Action);
+        Assert.Equal("pie", copy.LastChart?.Action);
         copy.KeepChart(new Step("bar"), copy.Chart(new Step("bar")), new byte[] { 1, 2, 3 });
-        Assert.Equal("donut", tools.LastChart?.Action);
+        Assert.Equal("pie", tools.LastChart?.Action);
 
         File.AppendAllText(second, "changed");
         Assert.Equal("Create a chart first, or render it again if the file changed.",

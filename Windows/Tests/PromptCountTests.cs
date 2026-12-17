@@ -27,7 +27,7 @@ sealed class PromptCounter
     // A chart keeps a real picture, so that a draft can attach it. The other tools only report.
     static Result Perform(Step command, Worker worker)
     {
-        if (command.Action is not ("bar" or "donut")) return new(command.Action);
+        if (!Tools.Charts.Contains(command.Action)) return new(command.Action);
         var chart = worker.Tools.Chart(command);
         worker.Tools.KeepChart(command, chart, ChartArtRenderer.RenderPNG(new ChartArt(chart)).Data);
         return new($"Opened {chart.Title} in Airglide");

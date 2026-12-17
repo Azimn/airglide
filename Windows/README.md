@@ -6,9 +6,10 @@ A native WPF tray assistant for x64 Windows 10 (2004 or later) and Windows 11. B
 
 Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigned portable release includes .NET 8, NAudio, and the whisper.cpp 1.7.6 runtime with the English base model in the `runtime` folder. On an English Windows, voice uses the bundled Whisper model; other languages use the Windows speech recognizer when one is installed. The `runtime` folder also carries the Visual C++ runtime DLLs Whisper needs, so nothing else has to be installed. Start Airglide with `--whisper <model>` to choose a model yourself. Windows SmartScreen warns about the unsigned app the first time: choose **More info**, then **Run anyway**. Smart App Control, when it is on, blocks unsigned apps without an override.
 
+- The first launch opens one window: requests to try with no model or key, what Windows allows with a button to its Settings page, and an optional model. **Start** closes it. Open it again from the tray → **Permissions…**. Later launches open no window.
 - Airglide starts as two floating strokes at the top center of the screen. Click the mark or press **Enter** or **Space** when focused to open the composer. **Esc** folds it away and keeps your draft. **Enter** sends a typed request and folds the composer back into the mark. Click again to start another task.
 - **Ctrl+Alt+G** hides the visible assistant and clears the session or reopens the composer on the pointer's display. Double-click the tray icon to toggle. Right-click it for profiles, settings, preview and quit.
-- **Ctrl+D** with Airglide focused or the microphone button starts listening. Allow desktop microphone access in Windows privacy settings. Wait for **Listening** and pause about half a second between commands. Say “stop listening” to disconnect. The square stops work or listening. With the composer folded, **Esc** stops work, dismisses a reply or hides an idle assistant.
+- **Ctrl+D** with Airglide focused or the microphone button starts listening. Allow desktop microphone access in Windows privacy settings. While Windows keeps it off, the bar names the exact switch, with a button to its Settings page, instead of listening. Whisper loads in the background once Airglide is on screen. Until it is ready the status counts “Preparing speech · loading the model”, and what you say meanwhile is kept. Wait for **Listening** and pause about half a second between commands. Say “stop listening” to disconnect. The square stops work or listening. With the composer folded, **Esc** stops work, dismisses a reply or hides an idle assistant.
 - Try `/demo` for a simulated highlight. In voice mode try “Can you hear me?”, “Write that in red”, “Make it way bigger”, “Get rid of that”. Other local styles include bold, underline, italic, smaller, blue, green and reset.
 - A request made while a task runs waits its turn on that assistant (up to three wait; the status shows what is next). Say “Meanwhile…”, “While you are doing that, can u … too?”, “in parallel”, “on the side”, “separately”, “in the background” or use `/parallel` to run it alongside in a separate floating Airglide, up to three at once. Each has its own animated mark, drawn pointer, draft, reply, and copy of recent context and chart data. Click that mark for a follow-up. Its square stops just that task. A finished extra assistant closes itself after a few seconds; hover over it or click its mark to keep it open. The global shortcut clears the whole session.
 - Several agents can plan and show guidance at once. Their visual pointers move independently. Windows has one physical cursor, so approved input and desktop changes run one at a time. Agents also share the movie timeline and a single microphone.
@@ -16,13 +17,15 @@ Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigne
 
 ## Try it offline
 
-Try “calculate 84 * 36”, “write a note saying Hello”, “make it a donut chart” after a chart, and “show my files”. Other requests, such as a new chart or a summary, go to the selected model. Charts and calculations use native Airglide windows. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
+Try “calculate 84 * 36”, “what is 84 times 36”, “open Calculator and add 2 and 2”, “write a note saying Hello”, “make it a pie chart” or “make it a donut chart” after a chart, and “show my files”. Other requests, such as a new chart or a summary, go to the selected model. Charts, calculations, live diagrams and clocks use native Airglide windows, and a diagram or clock changes in its window as you add to it or edit it. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. “Show my files” selects the newest file Airglide saved in File Explorer, and “show my charts”, “show my diagrams”, “show my clocks”, “show my drafts”, “show my movies”, “show my notes” or “show that file” the newest of one kind. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
+
+Exact commands such as “close this tab”, “open a new tab”, “reopen closed tab”, “next tab”, “go back”, “refresh the page”, “scroll down”, “scroll to the top”, “press enter”, “press escape”, “copy that”, “paste”, “cut”, “select all”, “undo”, “redo”, “save”, “delete the last word”, “close this window”, “minimize this window” and “type hello world” work with every profile and without a model. Each one goes to the app you were using. One that only moves around, such as scrolling, a new or next tab, copy, select all or minimize, runs at once; one that changes or can lose your work, such as paste, press enter, typing, undo, cut or closing a tab or window, shows a review that names the keys and the app, for example “Press Ctrl+W in Google Chrome to close this tab”. With a model whose desktop actions are off, every one asks. Undo and go back stay movie edits while a movie is open. Other wording goes to the model.
 
 ### Point and click by name
 
 Focus a window, click the Airglide mark and ask “point to Edit in Notepad” or “click File in Notepad”. A click that names the control and the app runs without a review when that app is in front and exactly one control has that name. “Click File” with no app, words heard only after a fix such as “and Notepad” for “in Notepad”, and Send, Delete or similar controls show a review first: choose **Allow once** or **Decline**. These commands resolve locally using Windows UI Automation and skip screen capture and model requests. Spoken replies still use ElevenLabs when enabled.
 
-Use the visible label and the app name or executable stem. “Click File” uses the current app. Airglide checks a named app against the foreground process remembered when the composer opened. It stops on missing or ambiguous controls, mismatched apps, or changed targets. Custom-drawn surfaces and some hosted apps may lack a matching control or process name.
+Use the visible label and the app name or executable stem. “Click File” uses the current app. Whisper often writes “in” as “and”, so “Click 7 and Calculator” presses 7 in Calculator, unless a control is labelled “7 and Calculator”. A label with “and” in it, such as “Find and Replace”, works when that control is there. Airglide checks a named app against the foreground process remembered when the composer opened. It stops on missing or ambiguous controls, mismatched apps, or changed targets. Custom-drawn surfaces and some hosted apps may lack a matching control or process name.
 
 ### Work on a second monitor
 
@@ -45,13 +48,17 @@ Replay a mono 16 kHz 16-bit PCM WAV through the same pause detector and Whisper 
 .\Airglide.exe --voice-file "C:\Media\commands.wav"
 ```
 
+### Measure speed and cost
+
+Start Airglide with `--timings` to write one line per step of every request to %LOCALAPPDATA%\Airglide\timings.log, or `--timings <file>` to choose the file. Each launch appends. It records in milliseconds when speech ended, the transcript and its recogniser, the plan and its route, the first review, your wait for **Allow once**, the first action and the reply, and for each model request its HTTP round trip, bytes and JPEG sent, and the tokens the provider reports, or “not reported”. Every request ends with a summary line, the one without `mark=`, that you can paste into a report. Keys and headers are never written, and words, what you typed or said, what the recognizer heard, even when it ran nothing, and the reply, are written only when you add `--timings-text`; otherwise only their lengths are. Without the flag nothing is measured and no file is written.
+
 ## Connect a model
 
 Use the grid button or tray → **Models and voice**. Choose a provider and complete POST URL, enter a model ID and optional key, then **Save and use**. Switch profiles from the grid or tray. Switching clears conversations and cancels tasks. Profile metadata is in %LOCALAPPDATA%\Airglide\profiles.json. Keys are stored separately in Windows Credential Manager per profile and resolved URL. Leave the field blank to retain the key for that destination. Supply credentials through the key field. HTTPS is required outside loopback. Redirects are disabled.
 
 - **OpenAI compatible** uses chat completions with JSON object responses and image URLs. For local vision models, set the complete URL such as `http://127.0.0.1:11434/v1/chat/completions`.
 - **Anthropic Messages** uses Messages and **Gemini** uses generateContent with a {model} substitution.
-- **Windows tools** uses a text-only Chat Completions endpoint. The planner can request chart, document, reveal, calculation and answer operations. Those tools execute directly. Use `--local` for the loopback profile on port 8080 with model ID local.
+- **Windows tools** uses a text-only Chat Completions endpoint. The planner can request chart, document, reveal, calculation and answer operations, which execute directly, and the reviewed actions below. Use `--local` for the loopback profile on port 8080 with model ID local.
 - **Custom JSON** supports a header, optional Bearer prefix, nested template and dot-separated response path such as results.0.text. Whole-string placeholders are $model, $prompt, $jpeg and $dataURL. A blank path reads the root. Return an action object or a string containing it.
 
 Vision requests send the selected display as JPEG, app names, up to 48 visible front-window control labels and roles when available, recent context and this turn’s actions to the endpoint. Airglide requests Windows capture exclusion for its controls, settings and pointer unless recordable. Windows capture support varies. A model returns one JSON action at a time.
@@ -64,6 +71,8 @@ Vision requests send the selected display as JPEG, app names, up to 48 visible f
 - Point or click also accepts normalized x and y. For coordinate clicks inside a recognized control Airglide uses the center of the smallest matching control. Other coordinate clicks rely on window and position checks. Highlight adds width and height. Scroll adds signed pixels up to 1200 in magnitude, positive up.
 - Use type with single-line text up to 240 UTF-16 units or key with text equal to return, tab, escape, left, right, up, down or delete.
 - Use done with message and optional style fields color (#RRGGBB), scale (0.75–4), bold, italic and underline.
+- Every provider, with or without screen context, may also return a listed shortcut such as `{"action":"shortcut","text":"close tab"}`, type into the focused field, click a control by its visible name with `{"action":"click","text":"Save"}`, open an app with `{"action":"open","text":"Notepad"}`, or a chart, note, files or calculation action. These need no screenshot and each one is reviewed as described below. A model without screen context returns `{"action":"screen"}` when a request needs the screen, and Airglide names the setting to turn on.
+- A reply in words, or an action Airglide doesn't know, is asked for once more with the contract stated strictly. An action inside a code fence or a sentence is used when it is the only one. If the model answers in words again, Airglide says it couldn't act and shows what the model said.
 - Enable **Allow desktop actions with individual approval** in a vision profile to let the model click, type, scroll and press keys. The first step of a request shows a review; **Allow once** also covers that request’s next clicks, typing, keys and scrolls in the same app. When the request named the app, **Allow for this app until I quit** covers the same kind of step there until Airglide quits or you switch models; the tray lists them under **Apps allowed until you quit**, where a click takes one back. Sending, deleting, terminals, the Run dialog, sign-in windows, password fields, Settings and system tools ask every time. The app rechecks foreground window, process, focused control, geometry and pointer destination before each step. Repeated unchanged attempts pause and a turn has a ten-step limit. Apps can reject synthetic input. A scroll amount is a Windows wheel delta, 120 for one notch of the wheel; how far a notch moves is up to each app.
 
 ## Build from source
@@ -75,6 +84,14 @@ Use a Windows x64 machine with the .NET 8 SDK and PowerShell. From the Windows d
 .\dist\Get-Media.ps1 -Whisper -Movie
 .\dist\Airglide.exe
 ```
+
+To build the zip of a release, clone the repository fresh, check out the release's commit and run
+
+```powershell
+.\release.ps1
+```
+
+It needs the .NET SDK version named in `global.json`, builds the app, adds Whisper, its model and the Visual C++ runtime with each download's SHA-256 checked, and writes `release\Airglide-Windows.zip` with its SHA-256. The same commit gives the same zip, byte for byte, on any x64 Windows, so the SHA-256 it prints can be compared with the one in the release notes.
 
 For the debug integration checks, quit any running instance. The base suite opens temporary windows, checks display capture in memory and creates then removes an isolated fixture credential. The optional flags exercise the four-command WAV and a test movie longer than four seconds, and write an export under Downloads.
 

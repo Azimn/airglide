@@ -28,7 +28,7 @@ sealed record StepOrigin(Chooser Chooser, bool NamedApp = false, string? Label =
 
 /// Everything the decision looks at. Kind is the action (click, type, key, scroll, bar, draft, selection,
 /// canvas …) and Text the key chord or the typed text. Risk is what the review policy already read from the
-/// words: a send chord, a delete chord, a send button.
+/// words: a send chord, a delete chord, a send button. ActionsOff: the model in use has desktop actions switched off.
 sealed record ReviewFacts(
     Chooser Chooser,
     string Kind,
@@ -43,7 +43,8 @@ sealed record ReviewFacts(
     ConsequenceCategory? Risk = null,
     IReadOnlyCollection<AppGrant>? Grants = null,
     bool RequestApproved = false,
-    bool Automatic = false);
+    bool Automatic = false,
+    bool ActionsOff = false);
 
 /// The line between what asks and what does not. Every review in the app is decided by Decide.
 static class ReviewLine
@@ -56,7 +57,8 @@ static class ReviewLine
         // Airglide's own windows, and files it writes into its own folders
         ["bar"] = (ActionEffect.OwnFiles, null), ["donut"] = (ActionEffect.OwnFiles, null), ["pie"] = (ActionEffect.OwnFiles, null),
         ["document"] = (ActionEffect.OwnFiles, null), ["summary"] = (ActionEffect.OwnFiles, null),
-        ["reveal"] = (ActionEffect.OwnFiles, null), ["calculate"] = (ActionEffect.OwnFiles, null),
+        ["reveal"] = (ActionEffect.OwnFiles, null),
+        ["calculate"] = (ActionEffect.OwnFiles, "only a sum is worked out, in Calculator when the words name it"),
         ["draft"] = (ActionEffect.OwnFiles, null), ["canvas"] = (ActionEffect.OwnFiles, null), ["export"] = (ActionEffect.OwnFiles, null),
         ["selection"] = (ActionEffect.ReadsSelection, null),
         // input in another app
@@ -64,6 +66,7 @@ static class ReviewLine
         ["zoom"] = (ActionEffect.Harmless, null), ["find"] = (ActionEffect.Harmless, null), ["nextTab"] = (ActionEffect.Harmless, null),
         ["newTab"] = (ActionEffect.Harmless, null), ["minimize"] = (ActionEffect.Harmless, null),
         ["maximize"] = (ActionEffect.Harmless, null), ["restore"] = (ActionEffect.Harmless, null),
+        ["open"] = (ActionEffect.Harmless, null),
         ["click"] = (ActionEffect.ChangesContent, null), ["type"] = (ActionEffect.ChangesContent, null),
         ["paste"] = (ActionEffect.ChangesContent, null), ["enter"] = (ActionEffect.ChangesContent, null),
         ["closeTab"] = (ActionEffect.CanLoseWork, null), ["closeWindow"] = (ActionEffect.CanLoseWork, null),
@@ -82,6 +85,9 @@ static class ReviewLine
         ["productivity"] = (ActionEffect.Risky, "it changes your calendar, prepares an order or opens a link")
     };
 
+    // Local tools that press keys in another app: a sum entered in Calculator.
+    static readonly HashSet<string> entersApps = new(StringComparer.OrdinalIgnoreCase) { "calculate" };
+
     // Key chords, written with their modifiers in the order ctrl, alt, shift, win.
     static readonly Dictionary<string, ActionEffect> chords = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -92,9 +98,12 @@ static class ReviewLine
         ["ctrl+c"] = ActionEffect.Harmless, ["ctrl+a"] = ActionEffect.Harmless, ["ctrl+f"] = ActionEffect.Harmless,
         ["ctrl+t"] = ActionEffect.Harmless, ["ctrl+tab"] = ActionEffect.Harmless, ["ctrl+shift+tab"] = ActionEffect.Harmless,
         ["ctrl+pagedown"] = ActionEffect.Harmless, ["ctrl+pageup"] = ActionEffect.Harmless,
-        ["ctrl+plus"] = ActionEffect.Harmless, ["ctrl+minus"] = ActionEffect.Harmless, ["ctrl+0"] = ActionEffect.Harmless,
+        ["ctrl+plus"] = ActionEffect.Harmless, ["ctrl+equal"] = ActionEffect.Harmless, ["ctrl+minus"] = ActionEffect.Harmless,
+        ["ctrl+0"] = ActionEffect.Harmless, ["ctrl+n"] = ActionEffect.Harmless, ["ctrl+shift+t"] = ActionEffect.Harmless,
+        ["alt+left"] = ActionEffect.Harmless, ["alt+right"] = ActionEffect.Harmless, ["f5"] = ActionEffect.Harmless,
+        ["ctrl+home"] = ActionEffect.Harmless, ["ctrl+end"] = ActionEffect.Harmless,
         ["return"] = ActionEffect.ChangesContent, ["shift+return"] = ActionEffect.ChangesContent,
-        ["ctrl+v"] = ActionEffect.ChangesContent, ["shift+insert"] = ActionEffect.ChangesContent,
+        ["ctrl+v"] = ActionEffect.ChangesContent, ["shift+insert"] = ActionEffect.ChangesContent, ["ctrl+s"] = ActionEffect.ChangesContent,
         ["delete"] = ActionEffect.CanLoseWork, ["backspace"] = ActionEffect.CanLoseWork,
         ["ctrl+w"] = ActionEffect.CanLoseWork, ["ctrl+f4"] = ActionEffect.CanLoseWork, ["alt+f4"] = ActionEffect.CanLoseWork,
         ["ctrl+shift+w"] = ActionEffect.CanLoseWork, ["ctrl+x"] = ActionEffect.CanLoseWork, ["ctrl+z"] = ActionEffect.CanLoseWork,
@@ -204,7 +213,13 @@ static class ReviewLine
     /// What an action can do, from its kind, its chord or text, the words on its control and the app it lands in.
     public static ActionEffect EffectOf(ReviewFacts facts)
     {
-        var effect = facts.Kind is "key" or "shortcut" ? KeyEffect(facts.Text, facts.AppKind)
+        // A listed shortcut is a window command, a wheel scroll or the key chord it presses.
+        if (facts.Kind == "shortcut")
+            return Shortcut.Find(facts.Text) is { } shortcut
+                ? EffectOf(facts with { Kind = shortcut.Window.Length > 0 ? shortcut.Window : shortcut.Wheel != 0 ? "scroll" : "key",
+                    Text = shortcut.Chord ?? "" })
+                : ActionEffect.Unknown;
+        var effect = facts.Kind == "key" ? KeyEffect(facts.Text, facts.AppKind)
             : facts.Kind == "type" && (facts.Text.Contains('\n') || facts.Text.Contains('\r')) &&
               facts.AppKind is AppKind.Browser or AppKind.Messaging ? ActionEffect.Sends
             : kinds.TryGetValue(facts.Kind, out var row) ? row.Effect : ActionEffect.Unknown;
@@ -269,7 +284,9 @@ static class ReviewLine
 
         // Nothing changes, or only Airglide's own windows and folders do.
         if (effect == ActionEffect.None) return Go("nothing changes");
-        if (effect == ActionEffect.OwnFiles) return Go("only Airglide's own windows and folders change");
+        if (effect == ActionEffect.OwnFiles)
+            return facts.ActionsOff && entersApps.Contains(facts.Kind) ? Ask("desktop actions are off for this model")
+                : Go(Override() ?? "only Airglide's own windows and folders change");
         if (effect == ActionEffect.Unknown) return Always("Airglide doesn't know this action");
 
         // Where input could do harm, it asks every time.
@@ -293,6 +310,8 @@ static class ReviewLine
         if (effect == ActionEffect.ReadsSelection)
             return facts.Chooser == Chooser.Person ? Go("it reads the selection you asked for")
                 : Ask(facts.Chooser == Chooser.Rule ? "a rule started it" : "it was heard only after a fix");
+        // A model profile with desktop actions switched off asks before every action, whoever chose it.
+        if (facts.ActionsOff) return Ask("desktop actions are off for this model");
         if (facts.Chooser == Chooser.PersonAfterFix) return Ask("it was heard only after a fix");
         if (facts.Chooser == Chooser.Rule && !facts.Automatic) return Ask("a rule started it");
         if (facts.Automatic) return Go("automatic actions are on");
@@ -310,8 +329,9 @@ static class ReviewLine
             return effect == ActionEffect.Harmless ? Go("nothing changes in the app") : Ask("you didn't name the app");
         }
 
-        // A model chose the step.
+        // A model chose the step. The app a model opens is not the app in front, so it is never allowed for longer.
         if (facts.RequestApproved) return Go("you allowed this request");
+        if (facts.Kind == "open") return Ask("a model chose which app to open");
         if (granted) return Go("it is allowed for this app until you quit");
         return facts.NamedApp ? Ask("a model chose this step", true) : Ask("a model chose this step in an app you didn't name");
     }

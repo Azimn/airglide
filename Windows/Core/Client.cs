@@ -42,10 +42,11 @@ sealed partial class Provider
             return new Provider(settings);
         }, token);
 
+    /// One step for a request. Without a screenshot, act offers the actions that need none; handoffs leave it off.
     public async Task<Step> Next(string prompt, byte[] jpeg, IReadOnlyList<string> previous, IReadOnlyList<Step> history,
-        object? reply = null, string workspace = "", CancellationToken token = default)
+        object? reply = null, string workspace = "", CancellationToken token = default, bool act = false)
     {
-        string instruction = Instruction(prompt, previous, history, Settings.Control, reply, workspace, jpeg.Length > 0);
+        string instruction = Instruction(prompt, previous, history, Settings.Control, reply, workspace, jpeg.Length > 0, act);
         using var request = Request(instruction, jpeg);
         return Decode(await Send(request, token));
     }
@@ -64,6 +65,7 @@ sealed partial class Provider
         byte[] data;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(60));
+        var started = Timings.Started();
         try
         {
             response = await session.SendAsync(request, limit.Token);
@@ -80,6 +82,7 @@ sealed partial class Provider
         using (response)
         {
             int status = (int)response.StatusCode;
+            Timings.Exchange(Settings, request, data, status, started);
             bool success = status is >= 200 and <= 299;
             if (OnUsage != null)
             {
@@ -193,7 +196,7 @@ sealed partial class Provider
     }
 
     public static string Instruction(string prompt, IReadOnlyList<string> previous, IReadOnlyList<Step> history, bool control,
-        object? reply = null, string workspace = "", bool hasImage = true)
+        object? reply = null, string workspace = "", bool hasImage = true, bool act = false)
     {
         string context = JsonSerializer.Serialize(previous, Compact);
         string bubble = JsonSerializer.Serialize(reply, Compact);
@@ -216,16 +219,27 @@ sealed partial class Provider
             Coordinates are fractions 0...1 relative to the full screenshot, top-left origin, y increases down.
             {"action":"point","x":0.25,"y":0.5,"message":"Here is the button"}
             {"action":"highlight","x":0.1,"y":0.2,"width":0.2,"height":0.05,"message":"Look here"}
+            {{Shortcut.Contract}}
             {{actions}}
             """;
-        const string conversation = """
+        string conversation = act ? $$"""
+            You are a text assistant. Return exactly one JSON object, no markdown.
+            You cannot see the screen. If the request needs to see it, return {"action":"screen"}.
+            {{Shortcut.Contract}}
+            """ : """
             You are a text assistant. Return exactly one JSON object with action "done", no markdown.
             You cannot see or control the desktop. If the task requires it, suggest enabling screen context in Manage Models.
             """;
+        // The local tools, named from the same list the planner checks.
+        string tools = hasImage || act ? $$"""
+            Local tools: a chart {"action":"bar","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]} (chart actions: {{string.Join(", ", Tools.Charts)}}),
+            a note in Notepad {"action":"document","title":"Title","text":"Complete prose"}, saved files {"action":"reveal"}, Calculator {"action":"calculate","text":"45*9"}.
+
+            """ : "";
         return $$$"""
             {{{(hasImage ? desktop : conversation)}}}
             {"action":"done","message":"Your answer"}
-            You design your own reply bubble. Choose emphasis and accessible contrasting colors when helpful,
+            {{{tools}}}You design your own reply bubble. Choose emphasis and accessible contrasting colors when helpful,
             e.g. {"action":"done","message":"Ready","style":{"color":"#68F5C2","background":"#071E24","scale":1.6,"bold":true,"italic":false}}.
             Style fields are optional. Use #RRGGBB and scale 0.75 to 4. Keep long answers compact.
             To change the current bubble without repeating its text, use {"action":"done","restyle":true,"style":{"scale":3}}.
@@ -310,6 +324,7 @@ sealed partial class Provider
             }
         }
         var request = new HttpRequestMessage(HttpMethod.Post, url);
+        Timings.Tag(request, jpeg.Length);
         foreach (var (field, value) in extra) request.Headers.TryAddWithoutValidation(field, value);
         if (key != "") request.Headers.TryAddWithoutValidation(auth, (bearer ? "Bearer " : "") + key);
         request.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body.ToJsonString(Wire)));
@@ -339,15 +354,7 @@ sealed partial class Provider
     public Step Decode(byte[] data) => Decode(data, false);
     public Step Decode(string data) => Decode(Encoding.UTF8.GetBytes(data), false);
 
-    Step Decode(byte[] data, bool tools)
-    {
-        string text = Payload(data);
-        Step? action;
-        try { action = JsonSerializer.Deserialize<Step>(text, Options); }
-        catch (JsonException) { action = null; }
-        if (action == null) throw new UserIssue(Incomplete);
-        return action.Validate(tools);
-    }
+    Step Decode(byte[] data, bool tools) => ActionReply.Read(Payload(data), tools, Options);
 
     // A byte order mark is skipped, and a reply whose objects repeat a key reads as incomplete instead of failing.
     string Payload(byte[] data)
@@ -391,12 +398,23 @@ sealed partial class Provider
             case Profile.Demo:
                 throw new UserIssue(Incomplete);
             case Profile.Anthropic:
+                if (Call(Parts("content").Where(part => Line(part, "type") == "tool_use").Select(part => (Line(part, "name"), part["input"]))) is { } use)
+                {
+                    found = use;
+                    break;
+                }
                 if (Word("stop_reason") is string stop && stop != "end_turn") throw new UserIssue(Incomplete);
                 found = JsonValue.Create(string.Concat(Parts("content").Where(part => Line(part, "type") == "text")
                     .Select(part => Line(part, "text"))));
                 break;
             case Profile.Gemini:
                 if (Word("candidates.0.finishReason") is string finish && finish != "STOP") throw new UserIssue(Incomplete);
+                if (Call(Parts("candidates.0.content.parts").Where(part => part["functionCall"] is JsonObject)
+                        .Select(part => (Line((JsonObject)part["functionCall"]!, "name"), part["functionCall"]!["args"]))) is { } function)
+                {
+                    found = function;
+                    break;
+                }
                 found = JsonValue.Create(string.Concat(Parts("candidates.0.content.parts")
                     .Where(part => part["thought"]?.GetValueKind() != JsonValueKind.True).Select(part => Line(part, "text"))));
                 break;
@@ -404,8 +422,16 @@ sealed partial class Provider
                 found = Need(Settings.Path);
                 break;
             default:
+                if (At("choices.0.message.tool_calls", out var calls) && calls is JsonArray { Count: > 0 } list &&
+                    Call(list.OfType<JsonObject>().Select(call => (call["function"] is JsonObject f ? Line(f, "name") : null,
+                        (JsonNode?)(call["function"] is JsonObject g && Line(g, "arguments") is string arguments ? Arguments(arguments) : null)))) is { } tool)
+                {
+                    found = tool;
+                    break;
+                }
                 if (Word("choices.0.finish_reason") is string reason && reason != "stop") throw new UserIssue(Incomplete);
-                if (Word("choices.0.message.refusal") != null) throw new UserIssue(Incomplete);
+                // A refusal is words from the model, shown as such.
+                if (Word("choices.0.message.refusal") is string refusal) throw new UserIssue(Incomplete, new ModelWords(refusal, true));
                 found = Need("choices.0.message.content");
                 break;
         }
@@ -418,6 +444,22 @@ sealed partial class Provider
             text = string.Join("\n", lines.Skip(1).SkipLast(1));
         }
         return text;
+    }
+
+    // One native tool or function call, read as the action of that name with its arguments as fields.
+    static JsonObject? Call(IEnumerable<(string? Name, JsonNode? Input)> calls)
+    {
+        var list = calls.ToList();
+        if (list.Count != 1 || list[0].Name is not { Length: > 0 } name) return null;
+        var action = list[0].Input is JsonObject input ? (JsonObject)input.DeepClone() : new JsonObject();
+        action["action"] ??= name;
+        return action;
+    }
+
+    static JsonNode? Arguments(string text)
+    {
+        try { return JsonNode.Parse(text); }
+        catch (JsonException) { return null; }
     }
 
     // The entry points the rest of the Windows app already calls.

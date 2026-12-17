@@ -268,6 +268,8 @@ sealed record ReviewContext(
     public bool RequestApproved { get; init; }
     /// A model plans this request one step at a time, so one approval can cover its next steps.
     public bool ModelSteps { get; init; }
+    /// The model in use has desktop actions switched off: a guide-only or text-only profile.
+    public bool ActionsOff { get; init; }
 
     /// The same step origin, as the session records it.
     public ReviewContext From(StepOrigin origin) => this with
@@ -462,7 +464,9 @@ static partial class ReviewPolicy
             return new ReviewDecision.MissingConsent(ConsentRequirement.Accessibility,
                 ConsentRequirement.Accessibility.Guidance);
 
-        string targetLabel = controlName ?? (action.Message is { Length: > 0 } ? action.Message : action.Text ?? "");
+        // A listed shortcut is known by its keys, so its name, such as "forward", is never read as a button label.
+        string targetLabel = controlName ?? (action.Message is { Length: > 0 } ? action.Message
+            : action.Action == "shortcut" ? "" : action.Text ?? "");
         var category = ClassifyControlLabel(targetLabel, context.Prompt, context.AppName);
 
         // A Return or Tab key can submit in a mail or messaging app just as a Send button does.
@@ -489,7 +493,7 @@ static partial class ReviewPolicy
                 DataBoundaryNotice.Blocked("Blocked · Draft-only limit", context.Provider));
         }
 
-        string actionLabel = controlName == null ? Label(action)
+        string actionLabel = controlName == null ? Label(action, context.AppName)
             : $"Click “{controlName}”" + (context.AppName == null ? "" : $" in {context.AppName}");
 
         var verdict = ReviewLine.Decide(Facts(action.Action, action.Text ?? "", controlName, targetLabel, category, context));
@@ -510,7 +514,7 @@ static partial class ReviewPolicy
         context.Chooser, kind, text, context.NamedApp, context.BundleIdentifier ?? context.AppName,
         ReviewLine.AppKindOf(context.AppName, context.BundleIdentifier, context.WindowClass, context.WindowTitle),
         control, context.SpokenLabel ?? label, context.PasswordField, context.ControlUnique, risk, context.Grants,
-        context.RequestApproved, context.AutomaticActionsEnabled);
+        context.RequestApproved, context.AutomaticActionsEnabled, context.ActionsOff);
 
     /// Adds what a verdict means to a review: the line on what it covers or why it always asks, and the
     /// choice to allow the app until Airglide quits when the verdict allows that.
@@ -579,12 +583,13 @@ static partial class ReviewPolicy
     /// and typed line breaks where Enter would send.
     static (ConsequenceCategory Category, string Label)? Risky(Step action, ReviewContext context)
     {
-        if (action.Action is not ("type" or "key")) return null;
-        string text = action.Text ?? "";
+        if (action.Action is not ("type" or "key" or "shortcut")) return null;
+        // A listed shortcut is read as the key chord it presses.
+        string text = action.Action == "shortcut" ? Shortcut.Find(action.Text)?.Chord ?? action.Text ?? "" : action.Text ?? "";
         string app = context.AppName ?? "the terminal";
         if (IsTerminal(context))
             return (ConsequenceCategory.SystemOrExportEffect, $"Run a command in {(context.AppName == null ? "Terminal" : app)}");
-        if (action.Action == "key")
+        if (action.Action is "key" or "shortcut")
         {
             var (modifiers, key) = Chord(text);
             string chord = string.Join("+", modifiers.Select(Pretty).Append(key switch
@@ -612,7 +617,7 @@ static partial class ReviewPolicy
         return Evaluate(new Step("click", Message: controlLabel), controlLabel, merged);
     }
 
-    /// Reviews one of the local tools: bar, donut, document, reveal, calculate or answer.
+    /// Reviews one of the local tools: bar, pie, donut, document, reveal, calculate or answer.
     public static ReviewDecision EvaluateCommand(Step command, ReviewContext context)
     {
         var verdict = ReviewLine.Decide(Facts(command.Action, command.Text, null, null, ConsequenceCategory.StandardInput, context));
@@ -766,6 +771,15 @@ static partial class ReviewPolicy
             DataBoundary: DataBoundaryNotice.ActionableReview(title, context.Provider));
     }
 
+    /// What a step does in an app, in the words shown on a review: a shortcut or app names the app.
+    public static string Label(Step step, string? app) => step.Action switch
+    {
+        "shortcut" when Shortcut.Find(step.Text) is { } shortcut => shortcut.Review(app),
+        "key" when Shortcut.ForKey(step.Text) is { } key => key.Review(app),
+        "open" => $"Open {step.Text}",
+        _ => Label(step)
+    };
+
     /// What a step does, in the words shown on a review.
     public static string Label(Step step) => step.Action switch
     {
@@ -773,13 +787,15 @@ static partial class ReviewPolicy
         "scroll" => Step.ScrollLabel(step.Pixels),
         "type" => $"Type “{step.Text}”",
         "key" => $"Press {step.Text}",
+        "shortcut" => Shortcut.Find(step.Text)?.Review(null) ?? $"Press {step.Text}",
+        "open" => $"Open {step.Text}",
         "done" => string.IsNullOrEmpty(step.Message) ? "Done" : step.Message,
         _ => string.IsNullOrEmpty(step.Message) ? "Here" : step.Message
     };
 
     static string Progress(string tool) => tool switch
     {
-        "bar" or "donut" => "Drawing chart",
+        "bar" or "pie" or "donut" => "Drawing chart",
         "document" => "Writing in Notepad",
         "reveal" => "Opening files in File Explorer",
         "calculate" => "Entering calculation",

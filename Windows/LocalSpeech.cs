@@ -1,4 +1,3 @@
-using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using NAudio.Wave;
@@ -9,30 +8,11 @@ namespace Airglide;
 sealed class WindowsMicrophone : LocalSpeechMicrophone
 {
     public const int Rate = 16000;
-    const string Consent = @"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
 
-    /// Whether Settings → Privacy & security → Microphone lets desktop apps listen.
-    public static bool Authorized()
-    {
-        try
-        {
-            foreach (var (hive, path) in new[] { (Registry.LocalMachine, Consent), (Registry.CurrentUser, Consent),
-                         (Registry.CurrentUser, Consent + @"\NonPackaged") })
-            {
-                using var key = hive.OpenSubKey(path);
-                if (key?.GetValue("Value") is string value && value.Equals("Deny", StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
-        }
-        catch (Exception error) when (error is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
-        return true;
-    }
+    /// Whether the privacy page of Settings and any App Privacy policy let desktop apps listen.
+    public static bool Authorized() => MicrophoneAccess.Evaluate(MicrophoneAccess.Read() with { HasDevice = true }) == MicrophoneAccess.State.On;
 
-    public static bool Available()
-    {
-        try { return WaveInEvent.DeviceCount > 0; }
-        catch (Exception) { return false; }
-    }
+    public static bool Available() => MicrophoneAccess.Live.HasCaptureDevice();
 
     public bool IsAuthorized() => Authorized();
     public bool HasMicrophone() => Available();

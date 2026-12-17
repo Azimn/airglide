@@ -53,7 +53,7 @@ public class ReviewLineTests
         ("a diagram and its PNG", Said("canvas"), Go, "only Airglide's own windows and folders change", false),
         ("a movie export", Said("export"), Go, "only Airglide's own windows and folders change", false),
         ("show my files", Said("reveal"), Go, "only Airglide's own windows and folders change", false),
-        ("calculate 84 * 36", Said("calculate"), Go, "only Airglide's own windows and folders change", false),
+        ("calculate 84 * 36", Said("calculate"), Go, "only a sum is worked out, in Calculator when the words name it", false),
 
         // A. A selection the person just asked to use.
         ("chart selected table", Said("selection"), Go, "it reads the selection you asked for", false),

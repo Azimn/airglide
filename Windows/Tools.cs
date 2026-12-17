@@ -10,13 +10,19 @@ partial class Tools
 {
     BitmapSource? lastImage;
     Window? chartView;
+    Dictionary<LiveDrawingKind, Window> drawingViews = new();
 
-    partial void Forked(Tools copy) => copy.chartView = null;
+    partial void Forked(Tools copy)
+    {
+        copy.chartView = null;
+        copy.drawingViews = new();
+    }
 
-    /// Opens the last reply, document or chart on the other display.
+    /// Opens the last reply, document, chart, diagram or clock on the other display.
     public string ShowLast(SideDesk side, string? fallback)
     {
-        if (LastOutput != null) side.Show(LastOutput);
+        if (LastDrawing is { } drawing) side.Show(new("drawing", Title: drawing.Title), Picture(drawing));
+        else if (LastOutput != null) side.Show(LastOutput);
         else if (!string.IsNullOrEmpty(fallback)) side.Show(new("answer", Text: fallback));
         else throw new UserIssue("Select a reply, document or chart to open on the other screen.");
         return "Opened on the other screen";
@@ -50,7 +56,7 @@ partial class Tools
         {
             switch (step.Action)
             {
-                case "bar": case "donut":
+                case "bar": case "pie": case "donut":
                     var chart = Chart(step);
                     var rendered = ChartArtRenderer.RenderPNG(new ChartArt(chart));
                     KeepChart(step, chart, rendered.Data);
@@ -67,8 +73,11 @@ partial class Tools
                     message = $"Opened {title} in Notepad";
                     break;
                 case "reveal":
-                    await Launch("explorer.exe", RevealFolder(), desktop, token);
-                    message = "Here are your files";
+                    // The newest file of the kind asked for, selected in File Explorer.
+                    var saved = SavedFiles.Kind(step.Text);
+                    FileReveal.Select(saved.Newest(SavedFolders()) ?? throw new UserIssue(saved.None));
+                    if (await FileReveal.Shown(token) is var explorer and not 0) desktop.MarkWindow(explorer);
+                    message = saved.Shown;
                     break;
                 case "calculate":
                     var (expression, result) = KeepCalculation(step);
@@ -111,12 +120,33 @@ partial class Tools
         view.Closed += (_, _) => { if (chartView == view) chartView = null; };
     }
 
+    /// Shows a diagram or a clock in its own window, the way a chart is shown, without taking the keyboard
+    /// from the app in front. A change replaces the picture in the window that is already open.
+    partial void Present(LiveDrawing drawing, Desktop display)
+    {
+        var picture = new Image { Source = Picture(drawing) };
+        RenderOptions.SetBitmapScalingMode(picture, BitmapScalingMode.HighQuality);
+        if (drawingViews.GetValueOrDefault(drawing.Kind) is { IsLoaded: true } open)
+        {
+            open.Title = drawing.Title;
+            open.Content = picture;
+            display.MarkWindow(new WindowInteropHelper(open).Handle);
+            return;
+        }
+        var (width, height) = drawing.Kind == LiveDrawingKind.Clock ? (540, 580) : (790, 510);
+        var view = drawingViews[drawing.Kind] = OpenView(drawing.Title, picture, width, height, display, activate: false);
+        view.Closed += (_, _) => { if (drawingViews.GetValueOrDefault(drawing.Kind) == view) drawingViews.Remove(drawing.Kind); };
+    }
+
+    /// A drawing painted as its saved picture is: the same scene at the same scale.
+    static BitmapSource Picture(LiveDrawing drawing) => VisualRendering.Render(drawing.Scene, 1.5);
+
     /// Windows that hold results stay visible to captures, unlike the bar and its overlays.
     internal const string Content = "Airglide content";
 
-    static Window OpenView(string title, UIElement view, int width, int height, Desktop desktop)
+    static Window OpenView(string title, UIElement view, int width, int height, Desktop desktop, bool activate = true)
     {
-        var window = new Window { Title = title, Content = view, Tag = Content, Width = Math.Min(width, SystemParameters.WorkArea.Width),
+        var window = new Window { Title = title, Content = view, Tag = Content, ShowActivated = activate, Width = Math.Min(width, SystemParameters.WorkArea.Width),
             Height = Math.Min(height, SystemParameters.WorkArea.Height - 120), WindowStartupLocation = WindowStartupLocation.CenterScreen };
         window.Show();
         desktop.MarkWindow(new WindowInteropHelper(window).Handle);
@@ -140,8 +170,7 @@ partial class Tools
     public static void RevealFile(string path)
     {
         if (!File.Exists(path)) throw new UserIssue("Create a chart or document first.");
-        Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-            $"/select,\"{path}\""))?.Dispose();
+        FileReveal.Select(path);
     }
 
     /// The chart as shown in Airglide's windows: the saved picture's layout on a 1200 by 700 canvas.

@@ -8,7 +8,29 @@ site: [getairglide.pages.dev](https://getairglide.pages.dev)
 
 https://github.com/user-attachments/assets/db482a0a-c138-4742-be3a-e120964447fd
 
-**on this page:** [download](#download) · [first steps](#first-steps) · [works with no model](#works-with-no-model) · [clips](#clips) · [models](#models) · [faq](#faq) · [build](#build)
+**on this page:** [how it compares](#how-it-compares) · [download](#download) · [first steps](#first-steps) · [works with no model](#works-with-no-model) · [clips](#clips) · [models](#models) · [faq](#faq) · [build](#build)
+
+## how it compares
+
+on 17 december 2026 we ran airglide 0.2.3 and freefall 0.3.0 on the same mac (apple m4, macos 26.7.3) with the same ten everyday spoken requests, using apple's on-device speech for both. nothing left the machine: airglide ran with no model, and freefall ran with a local model (qwen2.5vl 7b through ollama).
+
+| | airglide 0.2.3 | freefall 0.3.0 |
+|---|---|---|
+| **right on the first try** | **10 of 10** | **3 of 10** |
+| time to a result | 1.0 to 1.9 s | 0.6 to 0.7 s for instant commands, 7 to 26 s through its model |
+
+where freefall went wrong on this run: "open calculator and add 2 and 2" typed 2+2 into finder and calculator stayed at 0. "press 7" typed 77. "open safari and mail" opened safari three times and never opened mail. "scroll down" reported success and the page did not move. "switch to safari" repeated itself and stopped after 23 seconds.
+
+what this test does not show: it is one run of freefall and two of airglide. freefall's instant commands were faster than airglide's. with a larger or cloud model freefall would likely do better, and we have not tested that. the requests are our own list. eight more requests on it use features only airglide has, such as charts and the clock, and are left out of the score. two calls went freefall's way or against it: one of its three opened calculator behind another window and we counted it, and on a request where the right answer is to decline (reload with a text editor in front) it did nothing, which we counted as not done.
+
+| airglide 0.2.3 | freefall 0.3.0 |
+|---|---|
+| ![airglide after "press 7": calculator shows 7](https://getairglide.pages.dev/proof/airglide-press-7.jpg) | ![freefall after "press 7": calculator shows 77](https://getairglide.pages.dev/proof/freefall-press-7.jpg) |
+| "press 7": calculator shows 7 | "press 7": calculator shows 77 |
+| ![airglide after "open safari and mail": mail is in front](https://getairglide.pages.dev/proof/airglide-open-safari-and-mail.jpg) | ![freefall after "open safari and mail": safari is open, no mail window](https://getairglide.pages.dev/proof/freefall-open-safari-and-mail.jpg) |
+| "open safari and mail": mail is in front | "open safari and mail": safari is open, no mail window |
+
+screenshots are from the test mac, one per request, taken when each request finished.
 
 ## download
 

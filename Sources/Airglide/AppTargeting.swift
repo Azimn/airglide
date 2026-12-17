@@ -206,6 +206,19 @@ enum AppPromptParser {
         "draft", "report", "note", "url", "website", "site"
     ]
 
+    /// Last words that name a thing inside an app or on disk, never an app.
+    private static let thingsInApps: Set<String> = [
+        "tab", "tabs", "window", "windows", "menu", "menus", "file", "files", "folder", "folders", "link", "links",
+        "page", "pages", "document", "documents", "button", "dialog", "sidebar", "panel", "downloads", "desktop"
+    ]
+
+    /// True when the words an "open" request names end with a tab, a window, a menu, a file or a link,
+    /// as in "new tab" or "file menu". Used only when no app has that name.
+    static func namesNoApp(_ query: String) -> Bool {
+        guard let last = query.lowercased().split(whereSeparator: { !$0.isLetter }).last else { return false }
+        return thingsInApps.contains(String(last))
+    }
+
     private static let trimChars = CharacterSet.whitespacesAndNewlines
         .union(.punctuationCharacters)
         .union(CharacterSet(charactersIn: "。？！，；：“”‘’「」『』"))

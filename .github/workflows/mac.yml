@@ -70,7 +70,7 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
       - name: Sweep the pointer over the running app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.ref_name == 'main' || startsWith(github.ref_name, 'claude/mac-release') || github.event_name != 'push') }}
         run: ./scripts/pointer-sweep.sh dist/pointer-sweep
       - name: Keep the pointer sweep record
         if: always()

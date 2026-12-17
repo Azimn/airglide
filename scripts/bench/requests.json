@@ -1997,7 +1997,8 @@
       "expect": {
         "reply_contains": [
           "3024"
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": {
         "action": "done",
@@ -2006,6 +2007,58 @@
         ]
       },
       "human": "Airglide answers 3024.",
+      "wrong": "Another number, or a document."
+    },
+    {
+      "id": "spoken-sum",
+      "category": "answer",
+      "source": "everyday",
+      "say": "What's 12 plus 30?",
+      "variants": [
+        "what's 12 plus 30",
+        "What's twelve plus thirty?",
+        "Um, what is 12 plus 30?"
+      ],
+      "setup": {},
+      "expect": {
+        "reply_contains": [
+          "42"
+        ],
+        "calls": 0
+      },
+      "model_expect": {
+        "action": "done",
+        "contains": [
+          "42"
+        ]
+      },
+      "human": "Airglide answers 42.",
+      "wrong": "Another number, a document, or Calculator typing something else."
+    },
+    {
+      "id": "percent-of",
+      "category": "answer",
+      "source": "everyday",
+      "say": "What is 15 percent of 80?",
+      "variants": [
+        "what is 15 percent of 80",
+        "What is 15% of 80?",
+        "What is fifteen percent of eighty?"
+      ],
+      "setup": {},
+      "expect": {
+        "reply_contains": [
+          "12"
+        ],
+        "calls": 0
+      },
+      "model_expect": {
+        "action": "done",
+        "contains": [
+          "12"
+        ]
+      },
+      "human": "Airglide answers 12.",
       "wrong": "Another number, or a document."
     },
     {

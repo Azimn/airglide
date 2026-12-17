@@ -43,7 +43,10 @@ struct MacCommand: Codable {
             return MacCommand(action: .reveal)
         default:
             let expression = request.hasPrefix("calculate ") ? String(request.dropFirst(10)) : request
-            guard let value = try? MacTools.expression(expression) else { return nil }
+            guard let value = try? MacTools.expression(expression) else {
+                // A sum said in words is answered here, with no model.
+                return SpokenSum.answer(words).map { MacCommand(action: .answer, text: $0) }
+            }
             return MacCommand(action: .calculate, text: value)
         }
     }

@@ -243,10 +243,11 @@ static class FocusChecks
             await Checks.Until(() => bar.Team.Exists(agent => agent.Asking && Find(agent, "Allow once") != null));
             var asking = bar.Team.Find(agent => agent.Asking);
             // The bar that asks takes the keyboard, with Decline focused, so a screen reader lands on the review.
-            keyboard = await Checks.Until(() => asking is { IsActive: true } && Keyboard.FocusedElement is Button focused &&
+            nint own = asking == null ? 0 : new System.Windows.Interop.WindowInteropHelper(asking).Handle;
+            keyboard = await Checks.Until(() => GetForegroundWindow() == own && Keyboard.FocusedElement is Button focused &&
                 AutomationProperties.GetName(focused) == "Decline", 1500);
             string focus = Keyboard.FocusedElement is Button on ? AutomationProperties.GetName(on) : Keyboard.FocusedElement?.GetType().Name ?? "nothing";
-            answer = $"bar {bar.Team.IndexOf(asking!)} {(asking?.IsActive == true ? "has" : "lacks")} the keyboard on {focus} · ";
+            answer = $"bar {bar.Team.IndexOf(asking!)} {(GetForegroundWindow() == own ? "has" : "lacks")} the keyboard on {focus} · ";
             // The review grows out of the bar, and a person reads it first.
             await Task.Delay(700);
             Button? Choice(string name) => asking == null ? null : Find(asking, name);

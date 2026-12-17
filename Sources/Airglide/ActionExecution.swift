@@ -333,6 +333,9 @@ struct ObservationPolicy: Equatable, Sendable {
 /// no further look at the screen. Airglide's own check after the action has to confirm the action took effect.
 /// Short of that, the model looks at the screen again, as it does after every other action.
 enum LastStep {
+    /// `--last-step`: offers the mark and honours it. Without it the sentence is never sent and a mark is ignored.
+    static let offered = CommandLine.arguments.contains("--last-step")
+
     /// The sentence that offers the mark, in the instruction for a model that sees the screen and may act.
     /// A model working from the control list alone is not offered it: without a screenshot nothing can confirm it.
     static let instruction = #"Add "last":true to an action only when that one action completes the request and its message already tells the user the result."#
@@ -349,8 +352,9 @@ enum LastStep {
     /// for the user, never on a step asked for again, and never on the first action of a request that asks for more
     /// than one thing. A scroll never ends a request this way, because a page that moved says nothing about whether
     /// it moved far enough. Switching apps is a step of its own and never ends one.
-    static func applies(to proposed: Action, request: String, actionsBefore: Int, retried: Bool) -> Bool {
-        guard proposed.last?.isSet == true, !retried, [.click, .type, .key].contains(proposed.action),
+    static func applies(to proposed: Action, request: String, actionsBefore: Int, retried: Bool,
+                        enabled: Bool = offered) -> Bool {
+        guard enabled, proposed.last?.isSet == true, !retried, [.click, .type, .key].contains(proposed.action),
               let message = proposed.message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return false }
         return actionsBefore > 0 || !asksForSeveralThings(request)

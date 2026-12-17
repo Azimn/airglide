@@ -221,7 +221,7 @@ final class RequestPreparationTests: XCTestCase {
             Settings(provider: .chat, endpoint: "not a url", model: "local")
         ]
         let sent = SentRequests()
-        let warmUps = ConnectionWarmUp { sent.add($0) }
+        let warmUps = ConnectionWarmUp(enabled: true) { sent.add($0) }
         for settings in local {
             XCTAssertNil(ConnectionWarmUp.request(for: settings), settings.endpoint)
             XCTAssertFalse(warmUps.warm(settings), settings.endpoint)
@@ -229,10 +229,21 @@ final class RequestPreparationTests: XCTestCase {
         XCTAssertTrue(sent.all.isEmpty)
     }
 
+    func testNoWarmUpIsSentWithoutTheLaunchOption() {
+        XCTAssertFalse(ConnectionWarmUp.enabledAtLaunch)
+        let sent = SentRequests()
+        let warmUps = ConnectionWarmUp { sent.add($0) }
+        XCTAssertFalse(warmUps.warm(remote))
+        XCTAssertFalse(ConnectionWarmUp(enabled: false) { sent.add($0) }.warm(remote))
+        XCTAssertTrue(sent.all.isEmpty)
+        XCTAssertTrue(ConnectionWarmUp(enabled: true) { sent.add($0) }.warm(remote))
+        XCTAssertEqual(sent.all.count, 1)
+    }
+
     func testAtMostOneWarmUpPerIdleWindow() {
         let clock = HandClock()
         let sent = SentRequests()
-        let warmUps = ConnectionWarmUp(clock: { clock.read() }) { sent.add($0) }
+        let warmUps = ConnectionWarmUp(enabled: true, clock: { clock.read() }) { sent.add($0) }
         XCTAssertTrue(warmUps.warm(remote))
         XCTAssertFalse(warmUps.warm(remote))
         clock.advance(ConnectionWarmUp.idle - .seconds(1))

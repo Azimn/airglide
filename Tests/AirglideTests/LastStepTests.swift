@@ -49,14 +49,29 @@ final class LastStepTests: XCTestCase {
         XCTAssertFalse(history.contains("last"))
     }
 
-    func testTheMarkIsOfferedOnlyToAModelThatSeesTheScreenAndMayAct() throws {
+    func testWithoutTheLaunchOptionTheSentenceIsNotSentAndTheMarkIsIgnored() throws {
+        XCTAssertFalse(LastStep.offered)
         let acting = try Client.instruction(prompt: "send it", previous: [], history: [], control: true)
+        XCTAssertFalse(acting.contains(#""last""#))
+        XCTAssertTrue(acting.contains("Avoid repeating unsuccessful steps.\n"))
+        XCTAssertEqual(acting, try Client.instruction(prompt: "send it", previous: [], history: [], control: true, lastStep: false))
+        // A reply with the mark is still a valid action; the mark does nothing.
+        let marked = try Client(seeing, key: "fixture-key")
+            .decode(envelope(#"{"action":"click","control":2,"message":"Sent the email","last":true}"#))
+        XCTAssertEqual(marked.control, 2)
+        XCTAssertFalse(LastStep.applies(to: marked, request: "send the email", actionsBefore: 0, retried: false))
+        XCTAssertTrue(LastStep.applies(to: marked, request: "send the email", actionsBefore: 0, retried: false, enabled: true))
+    }
+
+    func testTheMarkIsOfferedOnlyToAModelThatSeesTheScreenAndMayAct() throws {
+        let acting = try Client.instruction(prompt: "send it", previous: [], history: [], control: true, lastStep: true)
         XCTAssertEqual(acting.components(separatedBy: LastStep.instruction).count, 2)
         // Without a screenshot nothing could confirm the mark, so a model working from the control list is not offered it.
         let blind = try Client.instruction(prompt: "send it", previous: [], history: [], control: true,
-                                           hasImage: false, withoutSight: true)
-        let guide = try Client.instruction(prompt: "send it", previous: [], history: [], control: false)
-        let text = try Client.instruction(prompt: "send it", previous: [], history: [], control: false, hasImage: false)
+                                           hasImage: false, withoutSight: true, lastStep: true)
+        let guide = try Client.instruction(prompt: "send it", previous: [], history: [], control: false, lastStep: true)
+        let text = try Client.instruction(prompt: "send it", previous: [], history: [], control: false, hasImage: false,
+                                          lastStep: true)
         for other in [blind, guide, text] {
             XCTAssertFalse(other.contains(#""last""#))
         }
@@ -69,29 +84,29 @@ final class LastStepTests: XCTestCase {
     func testTheMarkCountsOnlyForOneCheckableStepThatSaysWhatItDid() {
         let mark = LastMark(true)
         let click = Action(action: .click, message: "Sent the email", control: 2, last: mark)
-        XCTAssertTrue(LastStep.applies(to: click, request: "send the email", actionsBefore: 0, retried: false))
+        XCTAssertTrue(LastStep.applies(to: click, request: "send the email", actionsBefore: 0, retried: false, enabled: true))
         XCTAssertTrue(LastStep.applies(to: Action(action: .key, text: "return", message: "Sent", last: mark),
-                                       request: "send it", actionsBefore: 0, retried: false))
+                                       request: "send it", actionsBefore: 0, retried: false, enabled: true))
         XCTAssertTrue(LastStep.applies(to: Action(action: .type, text: "Hello", message: "Typed Hello", last: mark),
-                                       request: "type hello in the subject", actionsBefore: 0, retried: false))
+                                       request: "type hello in the subject", actionsBefore: 0, retried: false, enabled: true))
 
         // Unmarked, without a message to show, or asked for again.
         XCTAssertFalse(LastStep.applies(to: Action(action: .click, message: "Sent the email", control: 2),
-                                        request: "send the email", actionsBefore: 0, retried: false))
+                                        request: "send the email", actionsBefore: 0, retried: false, enabled: true))
         XCTAssertFalse(LastStep.applies(to: Action(action: .click, control: 2, last: mark),
-                                        request: "send the email", actionsBefore: 0, retried: false))
+                                        request: "send the email", actionsBefore: 0, retried: false, enabled: true))
         XCTAssertFalse(LastStep.applies(to: Action(action: .click, message: "  ", control: 2, last: mark),
-                                        request: "send the email", actionsBefore: 0, retried: false))
+                                        request: "send the email", actionsBefore: 0, retried: false, enabled: true))
         XCTAssertFalse(LastStep.applies(to: Action(action: .click, message: "Sent", control: 2, last: LastMark(false)),
-                                        request: "send the email", actionsBefore: 0, retried: false))
-        XCTAssertFalse(LastStep.applies(to: click, request: "send the email", actionsBefore: 0, retried: true))
+                                        request: "send the email", actionsBefore: 0, retried: false, enabled: true))
+        XCTAssertFalse(LastStep.applies(to: click, request: "send the email", actionsBefore: 0, retried: true, enabled: true))
 
         // A scroll, an app switch, or anything that only shows or answers.
         for step in [Action(action: .scroll, x: 0.5, y: 0.5, pixels: -600, message: "Scrolled to the end", last: mark),
                      Action(action: .open, text: "Mail", message: "Opened Mail", last: mark),
                      Action(action: .point, x: 0.5, y: 0.5, message: "Here", last: mark),
                      Action(action: .done, message: "Done", last: mark)] {
-            XCTAssertFalse(LastStep.applies(to: step, request: "send the email", actionsBefore: 0, retried: false),
+            XCTAssertFalse(LastStep.applies(to: step, request: "send the email", actionsBefore: 0, retried: false, enabled: true),
                            step.action.rawValue)
         }
 
@@ -99,8 +114,8 @@ final class LastStepTests: XCTestCase {
         for request in ["open a new tab and search for weather", "Open a new tab, then search for weather",
                         "open a new tab and then search for weather"] {
             XCTAssertTrue(LastStep.asksForSeveralThings(request), request)
-            XCTAssertFalse(LastStep.applies(to: click, request: request, actionsBefore: 0, retried: false), request)
-            XCTAssertTrue(LastStep.applies(to: click, request: request, actionsBefore: 1, retried: false), request)
+            XCTAssertFalse(LastStep.applies(to: click, request: request, actionsBefore: 0, retried: false, enabled: true), request)
+            XCTAssertTrue(LastStep.applies(to: click, request: request, actionsBefore: 1, retried: false, enabled: true), request)
         }
         XCTAssertFalse(LastStep.asksForSeveralThings("send the email"))
     }
@@ -169,7 +184,7 @@ final class LastStepTests: XCTestCase {
                                                      strict: false)
             guard proposed.needsInput else { return (ReplyFixture.bodies.count, proposed.message) }
             let finishing = LastStep.applies(to: proposed, request: request,
-                                             actionsBefore: history.filter(\.needsInput).count, retried: false)
+                                             actionsBefore: history.filter(\.needsInput).count, retried: false, enabled: true)
             var executed = proposed
             executed.last = nil
             history.append(executed)
@@ -247,7 +262,8 @@ final class LastStepTests: XCTestCase {
             func add(_ line: String) { lock.withLock { items.append(line) } }
         }
         let lines = Lines()
-        let recorder = TimingRecorder(launch: TimingLaunch(id: "laststep", macOS: "test"), output: { line, _ in lines.add(line) })
+        let recorder = TimingRecorder(launch: TimingLaunch(id: "laststep", macOS: "test", options: ["--last-step"]),
+                                      output: { line, _ in lines.add(line) })
         let timing = recorder.start("send the email", spoken: false, rule: false, queued: false, route: "model")
         let marked = #"{"action":"click","control":2,"message":"Sent the email","last":true}"#
         let result = try await Timings.$current.withValue(timing) {
@@ -261,5 +277,8 @@ final class LastStepTests: XCTestCase {
         XCTAssertEqual(record["model_calls"] as? Int, 1)
         XCTAssertEqual(record["outcome"] as? String, "done")
         XCTAssertEqual(record["reply_characters"] as? Int, "Sent the email".count)
+        XCTAssertEqual(record["options"] as? [String], ["--last-step"])
+        XCTAssertEqual(TimingLaunch.optionalFeatures, ["--warm-connection", "--last-step"])
+        XCTAssertEqual(TimingLaunch.current().options, [])
     }
 }

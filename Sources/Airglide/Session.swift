@@ -71,8 +71,9 @@ final class Session: ObservableObject {
         get { endpoint.timing }
         set { endpoint.timing = newValue }
     }
-    /// The command field holds unfinished spoken words that the next speech continues.
-    private var spokenDraft = false
+    /// The words a hold last moved into the command field. A later hold may replace them while the field still
+    /// holds exactly them; it never replaces what the user typed.
+    private var voiceDraft = ""
     private var room = SoundFloor()
     private var lastLevel: ContinuousClock.Instant?
     private var voiceTask: Task<Void, Never>?
@@ -459,7 +460,6 @@ final class Session: ObservableObject {
     private func collect(_ words: String, at now: ContinuousClock.Instant, final: Bool) {
         let opening = !endpoint.isOpen
         if opening { AppCatalog.refreshIfStale() }
-        if opening && spokenDraft && !draft.isEmpty { endpoint.carry(draft) }
         guard endpoint.hear(words, at: now, final: final) else { return }
         // "Stop listening" acts at once, also when said after words that wait for the rest.
         if let stop = [endpoint.text, endpoint.afterHeld].compactMap({ $0 }).first(where: Self.stopsListening) {
@@ -495,19 +495,20 @@ final class Session: ObservableObject {
     private func settle(_ outcome: VoiceEndpoint.Outcome, heard spoken: String? = nil) {
         switch outcome {
         case .submit(let words):
-            if spokenDraft {
-                draft = ""
-                spokenDraft = false
-            }
+            // Text in the command field, a draft or the user's typing, is never part of a spoken request.
             voiceCommand(words, heard: spoken)
             if listening && CommandLine.value("--whisper") == nil { startDictation() }
         case .drop:
             status = ""
         case .draft(let words):
-            draft = words
-            spokenDraft = true
-            // The kept words show in the caption too, since the command field is hidden while the bar is folded.
-            status = "Finish the request by voice or typing · " + words
+            // The words show in the caption too, since the command field is hidden while the bar is folded.
+            if draft.isEmpty || draft == voiceDraft {
+                draft = words
+                voiceDraft = words
+                status = "Kept in the command field · " + words
+            } else {
+                status = "Not run · " + words
+            }
         }
     }
 
@@ -570,7 +571,6 @@ final class Session: ObservableObject {
         voiceTurn = UUID()
         sounds.stop()
         endpoint.cancel()
-        spokenDraft = false
         room.reset()
         lastLevel = nil
         voiceTask?.cancel()
@@ -600,7 +600,7 @@ final class Session: ObservableObject {
                 startDictation()
             }
             draft = ""
-            spokenDraft = false
+            voiceDraft = ""
             lastHeard = ""
             fold()
         }

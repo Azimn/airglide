@@ -835,25 +835,17 @@ final class KeptLookup<Value>: @unchecked Sendable {
     }
 }
 
-/// How a key press is built so that apps take it as an ordinary keystroke: from the keyboard's own event source,
-/// with each modifier key pressed before the key and released after it, the key held down for a moment, and the
-/// flags macOS gives the function keys (page up and down, home, end, forward delete, the arrows) and the arrows.
+/// How a key press is built: one key-down and one key-up from the keyboard's own event source, both carrying the
+/// modifier flags and nothing else, 30 ms apart. Page down and the other navigation keys carry no flags.
+/// Airglide does not mark its events in any other way.
 enum KeyStroke {
-    static let source = CGEventSource(stateID: .hidSystemState)
-    /// The modifier keys in the order they go down; they come up in reverse.
-    static let modifierKeys: [(code: CGKeyCode, modifier: KeyModifiers)] = [(59, .control), (58, .option), (56, .shift), (55, .command)]
+    /// A source that reads the keyboard's state as it is now.
+    static var source: CGEventSource? { CGEventSource(stateID: .hidSystemState) }
     /// How long a key stays down.
-    static let hold: Duration = .milliseconds(12)
-    private static let functionKeys: Set<CGKeyCode> = [115, 116, 117, 119, 121, 123, 124, 125, 126]
-    private static let arrows: Set<CGKeyCode> = [123, 124, 125, 126]
-
-    static func isModifier(_ code: CGKeyCode) -> Bool { modifierKeys.contains { $0.code == code } }
+    static let hold: Duration = .milliseconds(30)
 
     static func flags(_ code: CGKeyCode, _ modifiers: KeyModifiers) -> CGEventFlags {
-        var flags = modifiers.cgEventFlags
-        if functionKeys.contains(code) { flags.insert(.maskSecondaryFn) }
-        if arrows.contains(code) { flags.insert(.maskNumericPad) }
-        return flags
+        modifiers.cgEventFlags
     }
 
     /// The key code with its modifiers, as "⌘ key 17".
@@ -868,6 +860,12 @@ enum KeyStroke {
 /// and window have the keyboard, and Airglide's own state. Without the option nothing is read or written.
 enum KeyReport {
     static let enabled = CommandLine.arguments.contains("--key-report")
+
+    /// A line about a route that sends keys, as where the Calculator route started and how it ended.
+    static func route(_ text: @autoclosure () -> String) {
+        guard enabled else { return }
+        FileHandle.standardError.write(Data(("key report: " + text() + "\n").utf8))
+    }
 
     @MainActor
     static func write(_ moment: String, code: CGKeyCode, modifiers: KeyModifiers, pid: pid_t, tap: String = "hid",
@@ -962,6 +960,8 @@ struct LiveDesktopDriver: DesktopDriver {
     }
 
     @MainActor func keyboardFocusPID() -> pid_t? {
+        // One of Airglide's own panels with the keyboard, told without asking Accessibility.
+        if let key = NSApp?.keyWindow, key.isVisible, key.styleMask.contains(.nonactivatingPanel) { return getpid() }
         let system = AXUIElementCreateSystemWide()
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
@@ -994,10 +994,12 @@ struct LiveDesktopDriver: DesktopDriver {
         }
         let window = focused as! AXUIElement
         // The tab bar sits in the window's own controls, never inside a page, so pages are not searched.
+        // This runs on the main actor, so the search stops after a quarter second whatever it has found.
+        let deadline = ContinuousClock.now + .milliseconds(250)
         var queue = [window]
         var tabs: Int?
         var visited = 0
-        while !queue.isEmpty, visited < 150, tabs == nil {
+        while !queue.isEmpty, visited < 150, tabs == nil, ContinuousClock.now < deadline {
             let node = queue.removeFirst()
             visited += 1
             let role = read(node, kAXRoleAttribute) as? String
@@ -1148,7 +1150,6 @@ struct LiveDesktopDriver: DesktopDriver {
         guard let down = CGEvent(keyboardEventSource: KeyStroke.source, virtualKey: code, keyDown: true) else {
             throw UserIssue("Unable to create key event.")
         }
-        if KeyStroke.isModifier(code) { down.type = .flagsChanged }
         down.flags = KeyStroke.flags(code, modifiers)
         if !units.isEmpty {
             units.withUnsafeBufferPointer {
@@ -1162,7 +1163,6 @@ struct LiveDesktopDriver: DesktopDriver {
         guard let up = CGEvent(keyboardEventSource: KeyStroke.source, virtualKey: code, keyDown: false) else {
             throw UserIssue("Unable to create key event.")
         }
-        if KeyStroke.isModifier(code) { up.type = .flagsChanged }
         up.flags = KeyStroke.flags(code, modifiers)
         if !units.isEmpty {
             units.withUnsafeBufferPointer {

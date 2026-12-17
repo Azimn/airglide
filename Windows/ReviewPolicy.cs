@@ -268,8 +268,9 @@ sealed class ReviewPanel : Border
             };
             buttons.Add(button);
         }
-        var row = Row(buttons.ToArray());
-        row.Margin = new(0, 8, 0, 0);
+        // The choices wrap onto a second line on a narrow bar rather than being cut off.
+        var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new(0, 8, 0, 0) };
+        foreach (var button in buttons) row.Children.Add(button);
         panel.Children.Add(row);
 
         AutomationProperties.SetHelpText(this, request.Title + ". " + request.Summary + (request.Scope == null ? "" : " " + request.Scope));
@@ -399,7 +400,12 @@ static class ReviewChecks
         int width = (int)Math.Ceiling(view.ActualWidth * 2), height = (int)Math.Ceiling(view.ActualHeight * 2);
         if (width <= 0 || height <= 0) throw new Exception("The review has no size to draw.");
         var picture = new System.Windows.Media.Imaging.RenderTargetBitmap(width, height, 192, 192, PixelFormats.Pbgra32);
-        picture.Render(view);
+        // Drawn from the view's own corner, so its margin and alignment in the window do not cut it off.
+        var drawn = new DrawingVisual();
+        using (var context = drawn.RenderOpen())
+            context.DrawRectangle(new VisualBrush(view) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top },
+                null, new Rect(0, 0, view.ActualWidth, view.ActualHeight));
+        picture.Render(drawn);
         var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
         png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(picture));
         string folder = Path.Combine(Environment.CurrentDirectory, "artifacts");
@@ -677,6 +683,12 @@ static class ReviewLineChecks
             Checks.Check(spoken.SequenceEqual(new[] { "Decline", "Allow once", "Allow for this app until I quit" }),
                 "A screen reader reaches the three choices in this order: " + string.Join(", ", spoken));
             ReviewChecks.Save(panel, "review-panel-allow-for-app.png");
+            host.Width = 380;
+            host.UpdateLayout();
+            Checks.Check(new[] { decline, once, forApp }.All(button => button.ActualWidth > 0 &&
+                button.TranslatePoint(new Point(button.ActualWidth, 0), panel).X <= panel.ActualWidth + .5),
+                "On a narrow bar the three choices wrap instead of being cut off");
+            host.Width = 640;
             forApp.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Checks.Check(await Finishes(panel, first) && memory.Apps.Count == 1 && memory.Apps[0].Name == context.AppName && !panel.IsVisible,
                 "Allow for this app until I quit allows the step and lists the app");

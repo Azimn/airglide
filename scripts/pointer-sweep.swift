@@ -729,6 +729,10 @@ func checkSetupWindow() {
         fail("the walkthrough control can't be brought into view")
         return
     }
+    // As on a Mac where another app is in front: the click below is the one that brings the window forward.
+    if !bringFinderForward(element) {
+        fail("Finder could not be put in front before the first click on the walkthrough")
+    }
     reportHits(point)
     let before = captureWindow(window.id, "setup-2-window-before-click")
     glide(from: pointer(), to: point, steps: 16)
@@ -757,11 +761,63 @@ func checkSetupWindow() {
         usleep(60_000)
         post(.leftMouseUp, point)
         usleep(1_000_000)
-        capture("setup-4-after-a-second-click")
+        capture("setup-3b-after-a-second-click")
         print("sweep: after a second click: walkthrough open \(walkthroughOpen(element))")
         reportKeyState("after a second click", element)
     }
+    checkSwitchIgnoresActivatingClick(element, window: window)
     if mode == "setup-only" { checkButtonClick(element) }
+}
+
+/// Puts Finder in front through accessibility, as when the person clicked another app, and tells whether the
+/// first-run window then lacks the keyboard.
+func bringFinderForward(_ window: AXUIElement) -> Bool {
+    guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
+        print("sweep: Finder is not running")
+        return false
+    }
+    let finderElement = AXUIElementCreateApplication(finder.processIdentifier)
+    let result = AXUIElementSetAttributeValue(finderElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+    usleep(900_000)
+    let key = isKey(window)
+    print("sweep: Finder put in front (AX result \(result.rawValue)): Finder frontmost \(axBool(finderElement, kAXFrontmostAttribute)), "
+          + "Airglide frontmost \(axBool(application, kAXFrontmostAttribute)), first-run window key \(key)")
+    return axBool(finderElement, kAXFrontmostAttribute) == "true" && !key
+}
+
+/// One click on "Run desktop actions without asking each time" while another app is in front must not change it:
+/// that click only brings the window forward.
+func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: ListedWindow) {
+    guard let found = axFind(window, { axString($0, kAXRoleAttribute) == kAXCheckBoxRole && axText($0).contains("without asking") }),
+          let box = axFrame(found.element) else {
+        fail("the Run desktop actions without asking each time checkbox is not in the first-run window")
+        return
+    }
+    let shown = shownArea(found.ancestors, window: listed).intersection(box)
+    guard !shown.isNull, shown.width >= 4, shown.height >= 4 else {
+        fail("the checkbox at \(describe(box)) is out of view")
+        return
+    }
+    let before = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
+    if !bringFinderForward(window) {
+        fail("Finder could not be put in front before the click on the checkbox")
+    }
+    // The box itself, at the start of the control, where a person aims.
+    let point = CGPoint(x: shown.minX + min(8, shown.width / 2), y: shown.midY)
+    reportHits(point)
+    glide(from: pointer(), to: point, steps: 16)
+    usleep(150_000)
+    post(.leftMouseDown, point)
+    usleep(60_000)
+    post(.leftMouseUp, point)
+    usleep(1_000_000)
+    capture("setup-4-after-one-click-on-the-checkbox")
+    let after = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
+    print("sweep: checkbox before \(before.map(String.init) ?? "?"), after one click while Finder was in front \(after.map(String.init) ?? "?")")
+    reportKeyState("after the click on the checkbox", window)
+    if before == nil || before != after {
+        fail("one click on Run desktop actions without asking each time, while another app was in front, changed it")
+    }
 }
 
 /// One click on Skip for now, a plain button whose effect can't be missed: the first-run window closes.
@@ -778,6 +834,9 @@ func checkButtonClick(_ window: AXUIElement) {
     }
     let point = CGPoint(x: shown.midX, y: shown.midY)
     print("sweep: Skip for now at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
+    if !bringFinderForward(window) {
+        fail("Finder could not be put in front before the click on Skip for now")
+    }
     reportHits(point)
     glide(from: pointer(), to: point, steps: 16)
     usleep(150_000)

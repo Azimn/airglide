@@ -228,9 +228,10 @@ final class TitledWindowTests: XCTestCase {
 
     func testSetupTakesTheFirstClickAndMarksItUntilTheNextClickOrKeyPress() {
         var routing = ClickRouting(takesFirstClick: true)
-        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false), .bringForwardAndDeliver)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false), .bringForwardAndPress)
         XCTAssertTrue(routing.activating)
-        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        // The button was pressed for the click, so its release goes nowhere.
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .drop)
         XCTAssertTrue(routing.activating)
         XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
         XCTAssertFalse(routing.activating)
@@ -239,6 +240,51 @@ final class TitledWindowTests: XCTestCase {
         XCTAssertTrue(routing.activating)
         _ = routing.route(.keyDown, inContent: false, windowIsKey: true, appIsActive: true)
         XCTAssertFalse(routing.activating)
+
+        // With no button under it, the click and its release go to the window after all.
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false), .bringForwardAndPress)
+        routing.deliverRest()
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+    }
+
+    private func element(_ role: NSAccessibility.Role, in parent: NSAccessibilityElement?, enabled: Bool = true) -> NSAccessibilityElement {
+        let element = NSAccessibilityElement()
+        element.setAccessibilityRole(role)
+        element.setAccessibilityEnabled(enabled)
+        element.setAccessibilityParent(parent)
+        return element
+    }
+
+    private func pressed(_ hit: Any?) -> AnyObject? {
+        if case .press(let target) = FirstClickPress.decide(hit) { return target }
+        return nil
+    }
+
+    private func leftAlone(_ hit: Any?) -> Bool {
+        if case .leave = FirstClickPress.decide(hit) { return true }
+        return false
+    }
+
+    /// The click that activates the setup window presses the button it lands on, also when it lands on the button's
+    /// label, and never a checkbox or a disabled button. Off any control the click goes to the window.
+    func testActivatingClickPressesTheButtonUnderItButNeverASwitch() {
+        let window = element(.window, in: nil)
+        let group = element(.group, in: window)
+        let enable = element(.button, in: group)
+        let enableLabel = element(.staticText, in: enable)
+        let runWithoutAsking = element(.checkBox, in: group)
+        let switchLabel = element(.staticText, in: runWithoutAsking)
+        let stopped = element(.button, in: group, enabled: false)
+        let text = element(.staticText, in: group)
+
+        XCTAssertTrue(pressed(enable) === enable)
+        XCTAssertTrue(pressed(enableLabel) === enable)
+        XCTAssertTrue(leftAlone(runWithoutAsking))
+        XCTAssertTrue(leftAlone(switchLabel))
+        XCTAssertTrue(leftAlone(stopped))
+        XCTAssertNil(pressed(text))
+        XCTAssertFalse(leftAlone(text))
+        XCTAssertNil(pressed(nil))
     }
 
     /// "Run desktop actions without asking each time" turns off reviews for every model. The click that brings the

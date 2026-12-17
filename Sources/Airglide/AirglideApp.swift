@@ -411,6 +411,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             window = TitledWindow.make(title: title, on: airglideScreen) { _ in view }
         }
         window.delegate = self
+        if windowReport {
+            window.firstClickReport = { [weak self, weak window] text in self?.report(window, text) }
+        }
         preferences = window
         window.present()
         report(window, "opened")

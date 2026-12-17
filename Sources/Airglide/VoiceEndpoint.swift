@@ -11,8 +11,6 @@ struct VoiceEndpoint {
         var hold: Duration = .seconds(8)
         /// The longest single request.
         var ceiling: Duration = .seconds(60)
-        /// Fewer words than this are not a request on their own.
-        var minimumWords = 3
     }
 
     /// What the listener does with the words when they are judged.
@@ -135,13 +133,13 @@ struct VoiceEndpoint {
     mutating func settle(at now: ContinuousClock.Instant, isCommand: (String) -> Bool) -> Outcome? {
         guard let startedAt, let changedAt, let due = deadline, now >= due else { return nil }
         let words = text
-        let verdict = TaskCompleteness.verdict(words, minimumWords: timing.minimumWords, isCommand: isCommand)
+        let verdict = TaskCompleteness.verdict(words, isCommand: isCommand)
         switch verdict.completeness {
         case .filler:
             drop()
             return .drop
         case .complete:
-            cancel()
+            _ = finish()
             return .submit(verdict.request)
         case .incomplete:
             if now >= startedAt + timing.ceiling { return .submit(finish()) }
@@ -257,19 +255,62 @@ enum TaskCompleteness: Equatable {
     static let closers: [[String]] = ["please", "thanks", "thank you", "now", "for me"]
         .map { $0.split(separator: " ").map(String.init) }
 
+    /// Words that are no request alone or two together: hesitation, acknowledgements and small talk, the wake
+    /// word, and function words. "Thanks", "yes please" and "and then" wait; "mute" and "next page" run.
+    static let notRequests: Set<String> = fillers.union([
+        "erm", "mm", "mhm", "ah", "oh", "yes", "yep", "yup", "no", "nope", "nah", "right", "sure", "alright", "fine",
+        "good", "great", "cool", "nice", "perfect", "awesome", "sorry", "oops", "wow", "huh", "what", "wait", "hold",
+        "done", "got", "see", "know", "mean", "mind", "never", "nevermind", "course", "problem", "second", "moment",
+        "morning", "night", "sounds", "looks", "job", "bad", "worries", "thanks", "thank", "you", "cheers", "hello",
+        "bye", "goodbye",
+        "and", "or", "but", "then", "because", "if", "the", "a", "an", "this", "that", "these", "those", "that's",
+        "it", "it's", "its", "i", "i'm", "me", "my", "we", "us", "our", "your", "they", "them", "their", "he", "him",
+        "his", "she", "her", "to", "of", "in", "on", "at", "for", "with", "from", "by", "about", "as", "just", "also",
+        "plus", "please", "now", "actually", "maybe", "really", "very", "too", "not", "yet", "still", "here",
+        "there", "all", "one",
+        "嗯", "啊", "哦", "呃", "好", "好的", "对", "是", "是的", "不", "不是", "谢谢", "你好", "再见", "拜拜"
+    ])
+
+    /// Two words that begin with one of these name no task yet: "the window", "and Safari", "in Notes".
+    static let fragmentStarts: Set<String> = [
+        "the", "a", "an", "my", "your", "our", "their", "his", "her", "its", "this", "that", "these", "those",
+        "and", "or", "but", "so", "then", "because", "if", "when", "while", "to", "of", "with", "for", "from",
+        "in", "on", "at", "into", "about", "by", "as"
+    ]
+
+    /// Verbs that name no task without what they act on. Alone, or after only politeness or a lead-in, as in
+    /// "open" or "can you show", the rest of the sentence is still coming.
+    static let needsObject: Set<String> = [
+        "open", "show", "switch", "click", "type", "go", "send", "write", "tell", "give", "take", "bring", "put",
+        "move", "set", "turn", "make", "call", "email", "text", "message", "search", "launch", "start", "select",
+        "press", "hit", "tap", "push", "add", "draw", "create", "change", "use", "look", "read",
+        "打开", "开启", "启动", "切换到", "切到", "显示", "调出", "回到"
+    ]
+
+    /// Words after such a verb that still leave out what it acts on: "turn off", "show me".
+    static let stillOpen: Set<String> = [
+        "up", "down", "off", "on", "out", "in", "over", "back", "away", "me", "us", "him", "her", "them"
+    ]
+
+    /// Lead-ins and politeness at the start, longest first.
+    private static let openings = (leadIns + [["i", "want", "you", "to"], ["i", "need", "you", "to"]])
+        .sorted { $0.count > $1.count }
+
     /// - Parameter isCommand: true when the session would run the text as a command on its own.
-    static func judge(_ text: String, minimumWords: Int = VoiceEndpoint.Timing().minimumWords,
-                      isCommand: (String) -> Bool) -> TaskCompleteness {
-        verdict(text, minimumWords: minimumWords, isCommand: isCommand).completeness
+    static func judge(_ text: String, isCommand: (String) -> Bool) -> TaskCompleteness {
+        verdict(text, isCommand: isCommand).completeness
     }
 
     /// Judges the words and names the request to run when they are complete: the words as spoken, or a
-    /// recognized command without the closers after it, so "stop please" runs "stop".
-    static func verdict(_ text: String, minimumWords: Int = VoiceEndpoint.Timing().minimumWords,
-                        isCommand: (String) -> Bool) -> (completeness: TaskCompleteness, request: String) {
+    /// recognized command without the closers after it, so "stop please" runs "stop". Words are a request
+    /// unless something says they are not: only fillers, small talk or function words, a fragment, a verb
+    /// without its object, an open ending or a lead-in.
+    static func verdict(_ text: String, isCommand: (String) -> Bool) -> (completeness: TaskCompleteness, request: String) {
         let spoken = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = Self.words(spoken)
         guard let last = words.last, !words.allSatisfy({ fillers.contains($0) }) else { return (.filler, spoken) }
+        // What Whisper writes for silence is no speech. Its one- and two-word phrases wait like other small talk.
+        if words.count > 2 && WhisperArtefact.stockPhrases.contains(words.joined(separator: " ")) { return (.filler, spoken) }
         if isCommand(spoken) && !danglingArticles.contains(last) { return (.complete, spoken) }
         // The words before closers at the end, when there are any besides fillers.
         var core = words
@@ -281,11 +322,34 @@ enum TaskCompleteness: Equatable {
             let command = dropping(words.count - core.count, from: spoken)
             if isCommand(command) { return (.complete, command) }
         }
-        let count = words.reduce(0) { $0 + max(1, $1.unicodeScalars.filter(Self.isIdeograph).count) }
-        if endsClosed(words) && count >= minimumWords { return (.complete, spoken) }
+        if endsClosed(words) && isRequest(words) { return (.complete, spoken) }
         // Closers only finish words that were held back, never hold back words that were finished.
         guard polite else { return (.incomplete, spoken) }
-        return (endsClosed(core) && count >= minimumWords ? .complete : .incomplete, spoken)
+        return (endsClosed(core) && isRequest(core) ? .complete : .incomplete, spoken)
+    }
+
+    /// False for words that are no request however they end: one or two words of small talk, hesitation or
+    /// function words, two words that begin with a function word, or a verb without what it acts on.
+    private static func isRequest(_ words: [String]) -> Bool {
+        if words.count <= 2 && words.allSatisfy({ notRequests.contains($0) }) { return false }
+        if words.count == 2 && fragmentStarts.contains(words[0]) { return false }
+        let rest = withoutLeadIns(words)
+        guard let verb = rest.first, needsObject.contains(verb) else { return true }
+        return !(rest.count == 1 || (rest.count == 2 && stillOpen.contains(rest[1])))
+    }
+
+    /// The words without hesitation, politeness and lead-ins at the start: "can you please open" is "open".
+    private static func withoutLeadIns(_ words: [String]) -> [String] {
+        var rest = words[...]
+        while true {
+            if let first = rest.first, fillers.contains(first) || ["please", "just", "now", "and", "then", "also"].contains(first) {
+                rest = rest.dropFirst()
+            } else if let lead = openings.first(where: { rest.starts(with: $0) }) {
+                rest = rest.dropFirst(lead.count)
+            } else {
+                return Array(rest)
+            }
+        }
     }
 
     /// True when the words end neither on an open word nor on a lead-in.
@@ -313,11 +377,6 @@ enum TaskCompleteness: Equatable {
         word.replacingOccurrences(of: "\u{2019}", with: "'")
             .lowercased(with: Locale(identifier: "en_US_POSIX"))
             .trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
-    }
-
-    /// Each Han character counts as a word, since Chinese is written without spaces.
-    private static func isIdeograph(_ scalar: Unicode.Scalar) -> Bool {
-        (0x4E00...0x9FFF).contains(scalar.value) || (0x3400...0x4DBF).contains(scalar.value)
     }
 }
 

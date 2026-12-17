@@ -361,6 +361,29 @@ final class ListeningTests: XCTestCase {
         session.stop()
     }
 
+    func testShortRequestRunsAtThePause() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Format see.")
+        try await mic.sound(0.004, for: .milliseconds(500))
+        XCTAssertEqual(fragments, [], "The words are judged only after the pause.")
+        try await waitFor(2) { !fragments.isEmpty }
+        XCTAssertEqual(fragments, ["Choose a model in Settings to continue."])
+        XCTAssertEqual(session.lastHeard, "Format see.")
+        XCTAssertEqual(session.draft, "")
+        XCTAssertFalse(statuses.contains { $0.hasPrefix("Waiting for the rest") })
+        session.stop()
+    }
+
+    func testSmallTalkAloneWaitsAndRunsNothing() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Thank you.")
+        try await mic.sound(0.004, for: .seconds(2))
+        XCTAssertEqual(fragments, [])
+        XCTAssertEqual(session.workers.count, 0)
+        XCTAssertEqual(session.status, "Waiting for the rest · Thank you.")
+        session.stop()
+    }
+
     func testFinalWithTheSameWordsDoesNotRestartThePause() async throws {
         let (session, mic) = try await listen()
         mic.partial("Can you hear me?")
@@ -530,9 +553,10 @@ final class VoiceEndpointTests: XCTestCase {
 
     func testPolitenessNeverFinishesOpenWords() {
         // "this" can begin a longer object, as in "copy this paragraph", so it stays open before a closer too.
+        // A verb without its object stays open before a closer as well.
         for words in ["could you please", "can you please", "open notes and please", "send it to please",
-                      "I want you to please", "please", "thank you", "um okay please", "yes please", "copy now",
-                      "copy this please"] {
+                      "I want you to please", "please", "thank you", "um okay please", "yes please",
+                      "copy this please", "open please"] {
             var line = Timeline()
             line.partial(words)
             line.silence(for: 7900)
@@ -541,6 +565,57 @@ final class VoiceEndpointTests: XCTestCase {
             line.silence(for: 300)
             XCTAssertEqual(line.commands, [], words)
             XCTAssertEqual(line.drafts, [words], "Unfinished words move to the draft after the hold: \(words)")
+        }
+    }
+
+    func testShortRequestsRunAfterThePause() {
+        for words in ["mute", "Minimize.", "full screen", "next page", "print", "what time", "bold", "Press eight."] {
+            var line = Timeline()
+            line.partial(words)
+            line.silence(for: 2000)
+            XCTAssertEqual(line.commands, [words], words)
+            XCTAssertEqual(line.submittedAt, [.milliseconds(800)], words)
+        }
+    }
+
+    func testWordsThatAreNoRequestAreNotSubmitted() {
+        // Hesitation, the wake word and what Whisper writes for silence are dropped.
+        for words in ["um", "uh", "hmm", "er", "okay", "Hey Airglide", "Thanks for watching!"] {
+            var line = Timeline()
+            line.partial(words)
+            line.silence(for: 10_000)
+            XCTAssertEqual(line.commands, [], words)
+            XCTAssertEqual(line.drafts, [], words)
+            XCTAssertEqual(line.drops, 1, words)
+        }
+        // Small talk, function words, fragments, verbs without their object, open endings and lead-ins wait the
+        // hold, then move to the draft.
+        for words in ["yes", "no", "thanks", "thank you", "hello", "bye", "you", "it", "that", "yes please",
+                      "the window", "in Safari", "open", "can you open", "show me", "turn off", "open notes and", "can you"] {
+            var line = Timeline()
+            line.partial(words)
+            line.silence(for: 7900)
+            XCTAssertEqual(line.commands, [], words)
+            XCTAssertEqual(line.drafts, [], words)
+            line.silence(for: 300)
+            XCTAssertEqual(line.commands, [], words)
+            XCTAssertEqual(line.drafts, [words], words)
+        }
+    }
+
+    func testBreathInsideASentenceDoesNotCutOffAShortRequest() {
+        for (start, whole) in [("next page", "next page of the quarterly report"), ("mute", "mute the tab on the left"),
+                               ("what time", "what time is it in Tokyo"), ("open", "open the notes app")] {
+            var line = Timeline()
+            line.sound(0.01, for: 200)
+            line.partial(start)
+            line.sound(0.4, for: 300)
+            // A breath in the middle of the sentence.
+            line.sound(0.01, for: 500)
+            line.partial(whole)
+            line.sound(0.4, for: 300)
+            line.sound(0.01, for: 2000)
+            XCTAssertEqual(line.commands, [whole], whole)
         }
     }
 
@@ -678,7 +753,6 @@ final class VoiceEndpointTests: XCTestCase {
         XCTAssertEqual(timing.stall, .seconds(2))
         XCTAssertEqual(timing.hold, .seconds(8))
         XCTAssertEqual(timing.ceiling, .seconds(60))
-        XCTAssertEqual(timing.minimumWords, 3)
     }
 
     func testPauseCanBeSetForOneLaunch() {
@@ -807,11 +881,12 @@ final class TaskCompletenessTests: XCTestCase {
                      "make the text bigger thanks", "Please reply to this email, thanks."] {
             XCTAssertEqual(judge(text), .complete, text)
         }
-        // Closers carry no request of their own, and add no words to a short one.
+        // Closers carry no request of their own.
         for text in ["please", "thanks", "thank you", "now", "for me", "yes please", "um okay please",
-                     "Hey Airglide, please", "copy now", "new tab", "uh okay"] {
+                     "Hey Airglide, please", "uh okay", "open please"] {
             XCTAssertNotEqual(judge(text), .complete, text)
         }
+        XCTAssertEqual(judge("mute please"), .complete)
     }
 
     func testClosersNeverHoldBackFinishedWords() {
@@ -837,14 +912,45 @@ final class TaskCompletenessTests: XCTestCase {
         XCTAssertEqual(verdict("open the please").completeness, .incomplete)
     }
 
-    func testShortWordsAreIncompleteAndLongerOnesComplete() {
-        XCTAssertEqual(judge("open notes"), .incomplete)
-        XCTAssertEqual(judge("write hello"), .incomplete)
-        XCTAssertEqual(judge("open the notes app and write hello"), .complete)
-        XCTAssertEqual(judge("Open the notes app."), .complete)
-        XCTAssertEqual(judge("can you open notes"), .complete)
-        XCTAssertEqual(judge("打开"), .incomplete)
-        XCTAssertEqual(judge("打开备忘录"), .complete)
+    func testShortWordsAreARequestUnlessTheyAreNoRequest() {
+        // However few, words that no parser knows are a request: a built-in, the model or a plain answer takes them.
+        for text in ["open notes", "write hello", "Mute", "Minimize.", "full screen", "next page", "print", "what time",
+                     "bold", "Press 8", "Press eight.", "format see", "copy now", "new tab", "scroll down", "help",
+                     "截图", "打开备忘录", "open the notes app and write hello", "Open the notes app.", "can you open notes"] {
+            XCTAssertEqual(judge(text), .complete, text)
+        }
+    }
+
+    func testSmallTalkAndFunctionWordsAloneAreNoRequest() {
+        for text in ["yes", "No.", "yeah right", "sure", "right", "thanks", "Thank you.", "hello", "bye", "bye bye",
+                     "you", "the", "this", "that", "it", "but", "or", "and", "then", "yes please", "okay thanks",
+                     "oh no", "got it", "never mind", "I see", "hold on", "you know", "sounds good", "no worries",
+                     "好的", "谢谢"] {
+            XCTAssertEqual(judge(text), .incomplete, text)
+        }
+        // Three words or more stay a request, as before, unless they end open.
+        XCTAssertEqual(judge("okay thank you"), .complete)
+    }
+
+    func testFragmentsAndVerbsWithoutAnObjectAreNoRequest() {
+        for text in ["the window", "and Safari", "in Notes", "my files", "this page", "to Anna",
+                     "open", "Open.", "please open", "can you open", "could you please show", "I want to open",
+                     "show me", "tell me", "turn off", "go", "打开"] {
+            XCTAssertEqual(judge(text), .incomplete, text)
+        }
+        // With what it acts on, the same verb is a request.
+        for text in ["open Safari", "show the desktop", "turn off the lights", "can you open the downloads folder"] {
+            XCTAssertEqual(judge(text), .complete, text)
+        }
+    }
+
+    func testWhatWhisperWritesForSilenceIsDropped() {
+        for text in ["Thanks for watching!", "Thank you for watching."] {
+            XCTAssertEqual(judge(text), .filler, text)
+        }
+        // Its short phrases wait like other small talk.
+        XCTAssertEqual(judge("you"), .incomplete)
+        XCTAssertEqual(judge("Thank you."), .incomplete)
     }
 }
 

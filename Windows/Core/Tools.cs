@@ -11,7 +11,8 @@ partial class Tools
     You operate Windows apps. Choose ONE action based on the latest user request.
     Output only one JSON object matching one of the examples. Replace example content with user data.
     Bar chart: {"action":"bar","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]}
-    Donut or pie chart: {"action":"donut","title":"Visits","labels":["North","South"],"values":[80,20]}
+    Pie chart: {"action":"pie","title":"Visits","labels":["North","South"],"values":[80,20]}
+    Donut chart: {"action":"donut","title":"Visits","labels":["North","South"],"values":[80,20]}
     For a chart revision preserve the title, labels and values unless the user changes them.
     Write or summarize in Notepad: {"action":"document","title":"Title","text":"Actual complete prose for the requested document."}
     Use previous data for follow-ups. Include only supplied facts. Omit invented dates, signatures, placeholders and markdown.
@@ -23,7 +24,7 @@ partial class Tools
     /// What the bar says while a tool runs.
     public static string Progress(string action) => action switch
     {
-        "bar" or "donut" => "Drawing chart",
+        "bar" or "pie" or "donut" => "Drawing chart",
         "document" or "summary" => "Writing in Notepad",
         "reveal" => "Opening files in File Explorer",
         "calculate" => "Entering calculation",
@@ -55,7 +56,9 @@ partial class Tools
             case "show my files": case "show the files": case "show in explorer": case "show in file explorer":
             case "show my files in explorer": case "show my files in file explorer":
                 return new("reveal");
-            case "make it a donut chart": case "change it to a donut chart": case "make it a pie chart":
+            case "make it a pie chart": case "change it to a pie chart":
+                return new("pie");
+            case "make it a donut chart": case "change it to a donut chart":
                 return new("donut");
             case "make it a bar chart": case "change it to a bar chart":
                 return new("bar");
@@ -130,7 +133,7 @@ partial class Tools
     /// Saves a rendered chart and makes it the one that revisions and drafts refer to.
     public string KeepChart(Step command, ChartData chart, byte[] png)
     {
-        string url = Save(png, command.Action == "bar" ? "Bar chart" : "Donut chart", "png");
+        string url = Save(png, command.Action switch { "bar" => "Bar chart", "pie" => "Pie chart", _ => "Donut chart" }, "png");
         lastChart = chart;
         chartFile = (url, VisualGeometry.Sha256Hex(png));
         LastChartDraft = null;

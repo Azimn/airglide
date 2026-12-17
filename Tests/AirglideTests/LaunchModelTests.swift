@@ -274,6 +274,95 @@ final class LaunchModelTests: XCTestCase {
     }
 
     @MainActor
+    func testEffortOption() throws {
+        for level in ["none", "low", "medium", "high", "xhigh", "max"] {
+            let launch = try XCTUnwrap(parse(["--provider", "openai", "--model", "gpt-test", "--effort", level]).model, level)
+            XCTAssertEqual(launch.effort, level)
+            XCTAssertEqual(launch.effort(for: launch.settings), level)
+        }
+        for level in ["low", "medium", "high", "xhigh", "max"] {
+            XCTAssertEqual(parse(["--provider", "messages", "--model", "test-model", "--effort", level]).model?.effort, level)
+        }
+        XCTAssertEqual(parse(["--provider", "openai", "--model", "gpt-test", "--effort", "High"]).model?.effort, "high")
+        let plain = try XCTUnwrap(parse(["--provider", "openai", "--model", "gpt-test"]).model)
+        XCTAssertNil(plain.effort)
+        XCTAssertNil(plain.effort(for: plain.settings))
+        let expected: [([String], String)] = [
+            (["--effort", "low"], "Add --provider to use --effort."),
+            (["--provider", "openai", "--model", "gpt-test", "--effort"], "Add a value after --effort."),
+            (["--provider", "openai", "--model", "gpt-test", "--effort", "low", "--effort", "high"], "Use --effort only once."),
+            (["--provider", "openai", "--model", "gpt-test", "--effort=low"], "Put a space between --effort and its value."),
+            (["--provider", "openai", "--model", "gpt-test", "--effort", "minimal"],
+             "Use none, low, medium, high, xhigh or max after --effort."),
+            (["--provider", "messages", "--model", "test-model", "--effort", "none"],
+             "Use low, medium, high, xhigh or max after --effort."),
+            (["--provider", "gemini", "--model", "gemini-test", "--effort", "low"],
+             "Only the openai and messages providers take --effort."),
+            (["--provider", "custom", "--effort", "low"], "Only the openai and messages providers take --effort."),
+            (["--provider", "tools", "--model", "local", "--effort", "low"], "Only the openai and messages providers take --effort.")
+        ]
+        for (options, message) in expected {
+            XCTAssertEqual(parse(options).issue, message, "\(options)")
+        }
+        // The effort belongs to this run only: it is not part of the settings a profile saves.
+        let path = try keyFile(fakeKey)
+        let launch = try XCTUnwrap(parse(["--provider", "openai", "--model", "gpt-test", "--effort", "low",
+                                          "--key-file", path]).model)
+        let encoded = String(decoding: try JSONEncoder().encode(launch.settings), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("effort"))
+        let setup = ProfileSetupModel(library: ModelLibrary(), launchSettings: launch.settings, keyStore: RecordingKeyStore())
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(setup.draft), as: UTF8.self).contains("effort"))
+        var saved = launch.settings
+        saved.keyScope = UUID()
+        XCTAssertNil(launch.effort(for: saved))
+    }
+
+    func testEffortChangesRequestBodiesOnlyWhenSet() throws {
+        func canonical(_ request: URLRequest) throws -> String {
+            let object = try JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody))
+            return String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self)
+        }
+        let text = #""messages":[{"content":[{"text":"Test","type":"text"}],"role":"user"}]"#
+        let chat = Settings(provider: .chat, endpoint: Provider.chat.endpoint, model: "gpt-test")
+        let plainChat = try Client(chat, key: "").request(prompt: "Test", jpeg: Data())
+        XCTAssertEqual(try canonical(plainChat), "{" + text + #","model":"gpt-test"}"#)
+        var tunedChat = try Client(chat, key: "")
+        tunedChat.effort = "low"
+        XCTAssertEqual(try canonical(tunedChat.request(prompt: "Test", jpeg: Data())),
+                       "{" + text + #","model":"gpt-test","reasoning_effort":"low"}"#)
+
+        let provider = try XCTUnwrap(messages)
+        let api = Settings(provider: provider, endpoint: provider.endpoint, model: "test-model")
+        let plainMessages = try Client(api, key: "").request(prompt: "Test", jpeg: Data())
+        XCTAssertEqual(try canonical(plainMessages), #"{"max_tokens":1024,"# + text + #","model":"test-model"}"#)
+        var tunedMessages = try Client(api, key: "")
+        tunedMessages.effort = "xhigh"
+        XCTAssertEqual(try canonical(tunedMessages.request(prompt: "Test", jpeg: Data())),
+                       #"{"max_tokens":1024,"# + text + #","model":"test-model","output_config":{"effort":"xhigh"}}"#)
+
+        // Other providers never send it, even if a client carries one.
+        let gemini = Settings(provider: .gemini, endpoint: Provider.gemini.endpoint, model: "gemini-test")
+        var tunedGemini = try Client(gemini, key: "")
+        tunedGemini.effort = "low"
+        XCTAssertEqual(try canonical(tunedGemini.request(prompt: "Test", jpeg: Data())),
+                       try canonical(Client(gemini, key: "").request(prompt: "Test", jpeg: Data())))
+    }
+
+    func testBadRequestMessageDoesNotBlameTheKey() throws {
+        func message(status: Int, body: String) throws -> String? {
+            let response = try XCTUnwrap(HTTPURLResponse(url: try XCTUnwrap(URL(string: "https://example.invalid")),
+                                                         statusCode: status, httpVersion: nil, headerFields: [:]))
+            let outcome = ProviderLimitParser.classify(response: response, data: Data(body.utf8), provider: .chat)
+            return ProviderLimitParser.userIssue(from: outcome)?.localizedDescription
+        }
+        XCTAssertEqual(try message(status: 400, body: ""), "OpenAI compatible returned HTTP 400. Check endpoint and model.")
+        let unknown = #"{"error":{"message":"Unrecognized request argument supplied: reasoning_effort","type":"invalid_request_error"}}"#
+        XCTAssertEqual(try message(status: 400, body: unknown),
+                       "OpenAI compatible returned HTTP 400: Unrecognized request argument supplied: reasoning_effort")
+        XCTAssertEqual(try message(status: 404, body: ""), "OpenAI compatible returned HTTP 404. Check endpoint, model and key.")
+    }
+
+    @MainActor
     func testSessionKeepsTheLaunchKeyOnlyWhileTheLaunchModelIsActive() throws {
         let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
         defer { session.stop() }

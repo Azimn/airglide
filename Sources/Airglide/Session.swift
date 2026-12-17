@@ -1306,6 +1306,7 @@ final class Session: ObservableObject {
         let generation = worker.generation
         let launchKey = launchModel?.key(for: config)
         var client = try await launchKey == nil ? Client.load(config) : Client(config, key: launchKey)
+        client.effort = launchModel?.effort(for: config)
         client.onUsage = { [weak self, weak worker] metadata in
             guard let self, let worker, worker.isCurrent(generation: generation) else { throw CancellationError() }
             try await self.handleUsage(metadata, worker: worker)

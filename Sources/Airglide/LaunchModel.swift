@@ -5,11 +5,14 @@ import Foundation
 /// to defaults or to any file, never printed and never encoded. Choosing another model drops it.
 struct LaunchModel {
     let settings: Settings
+    /// The reasoning effort from `--effort`, or nil for the model's default. It is never saved with a profile.
+    let effort: String?
     private let key: String
 
-    init(settings: Settings, key: String) {
+    init(settings: Settings, key: String, effort: String? = nil) {
         self.settings = settings
         self.key = key
+        self.effort = effort
     }
 
     /// The key for requests made with the launch model's settings, empty without a key file,
@@ -18,6 +21,11 @@ struct LaunchModel {
     func key(for config: Settings) -> String? {
         guard let account = try? settings.account(), (try? config.account()) == account else { return nil }
         return key
+    }
+
+    /// The reasoning effort for requests made with the launch model's settings, and nil for any other model.
+    func effort(for config: Settings) -> String? {
+        key(for: config) == nil ? nil : effort
     }
 }
 
@@ -89,7 +97,12 @@ extension LaunchModel {
     }
     /// API keys are far shorter. A larger file is not a key file.
     static let keyFileLimit = 4096
-    static let valueOptions = ["--provider", "--model", "--endpoint", "--key-file"]
+    static let valueOptions = ["--provider", "--model", "--endpoint", "--key-file", "--effort"]
+    /// The levels `--effort` takes for each provider name. Other providers take no effort.
+    static let effortLevels: [String: [String]] = [
+        "openai": ["none", "low", "medium", "high", "xhigh", "max"],
+        "messages": ["low", "medium", "high", "xhigh", "max"]
+    ]
     static let switchOptions = ["--screen", "--actions"]
 
     /// Reads the launch model options. A key is taken only from a file named by `--key-file`:
@@ -144,12 +157,23 @@ extension LaunchModel {
         // Without the switches the model is text only, as a new model is in Manage Models.
         settings.screenContext = screen
         settings.allowActions = actions
-        guard let path = try value("--key-file") else { return .chosen(LaunchModel(settings: settings, key: ""), warning: nil) }
+        let effort = try value("--effort")?.lowercased()
+        if let effort {
+            guard let levels = effortLevels[name.lowercased()] else {
+                throw UserIssue("Only the openai and messages providers take --effort.")
+            }
+            guard levels.contains(effort) else {
+                throw UserIssue("Use \(levels.dropLast().joined(separator: ", ")) or \(levels.last ?? "") after --effort.")
+            }
+        }
+        guard let path = try value("--key-file") else {
+            return .chosen(LaunchModel(settings: settings, key: "", effort: effort), warning: nil)
+        }
         let file = expand(path, home: home)
         let key = try readKey(at: file)
         let warning = readableByOthers(file)
             ? "The key file can be read by other users. Restrict it to your account with chmod 600." : nil
-        return .chosen(LaunchModel(settings: settings, key: key), warning: warning)
+        return .chosen(LaunchModel(settings: settings, key: key, effort: effort), warning: warning)
     }
 
     /// A leading `~` stands for the home folder.

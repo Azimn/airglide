@@ -276,8 +276,9 @@ enum ProviderLimitParser {
             ))
         }
 
+        // A bad request is about what it asked for, such as an option the model does not take, not about the key.
         let fallback = metadata.sanitizedMessage.isEmpty
-            ? "\(provider.rawValue) returned HTTP \(status). Check endpoint, model and key."
+            ? "\(provider.rawValue) returned HTTP \(status). " + (status == 400 ? "Check endpoint and model." : "Check endpoint, model and key.")
             : "\(provider.rawValue) returned HTTP \(status): \(metadata.sanitizedMessage)"
         return .transportFailure(TransportFailure(
             kind: .unknown,

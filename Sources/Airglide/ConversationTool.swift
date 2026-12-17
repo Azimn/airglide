@@ -127,7 +127,8 @@ enum ConversationTool {
                 return Action(action: .done, dismiss: true)
             case .translateOnce(let text, let language):
                 let result = try await TranslationHandoff.handoff(utterance: text, targetLanguage: language, settings: config,
-                                                                  key: launch?.key(for: config))
+                                                                  key: launch?.key(for: config),
+                                                                  effort: launch?.effort(for: config))
                 try Task.checkCancellation()
                 worker.translation.record(result)
                 message = result.translatedText

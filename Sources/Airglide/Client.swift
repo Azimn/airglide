@@ -75,6 +75,8 @@ final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
 struct Client {
     let settings: Settings
     var onUsage: (@MainActor @Sendable (ProviderLimitMetadata) async throws -> Void)?
+    /// The reasoning effort chosen with `--effort` for this run. Requests carry it only when it is set.
+    var effort: String?
     private let key: String
     private let session: URLSession
     private static let network = URLSession(configuration: .ephemeral, delegate: RedirectPolicy(), delegateQueue: nil)
@@ -371,7 +373,9 @@ struct Client {
             if !jpeg.isEmpty {
                 parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + image]])
             }
-            body = ["model": model, "messages": [["role": "user", "content": parts]]] as [String: Any]
+            var chat: [String: Any] = ["model": model, "messages": [["role": "user", "content": parts]]]
+            if let effort { chat["reasoning_effort"] = effort }
+            body = chat
         case .anthropic:
             auth = "x-api-key"
             bearer = false
@@ -381,7 +385,9 @@ struct Client {
                 parts.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": image]])
             }
             parts.append(["type": "text", "text": prompt])
-            body = ["model": model, "max_tokens": 1024, "messages": [["role": "user", "content": parts]]] as [String: Any]
+            var messages: [String: Any] = ["model": model, "max_tokens": 1024, "messages": [["role": "user", "content": parts]]]
+            if let effort { messages["output_config"] = ["effort": effort] }
+            body = messages
         case .gemini:
             auth = "x-goog-api-key"
             bearer = false

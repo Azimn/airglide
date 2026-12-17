@@ -548,8 +548,10 @@ enum TranslationHandoff {
     }
 
     static func handoff(utterance: String, targetLanguage: String, settings: Settings,
-                        key: String? = nil, workspace: String = "") async throws -> TranslationResult {
-        let client = try Client(settings, key: key)
+                        key: String? = nil, effort: String? = nil, workspace: String = "") async throws -> TranslationResult {
+        var configured = try Client(settings, key: key)
+        configured.effort = effort
+        let client = configured
         return try await handoff(utterance: utterance, targetLanguage: targetLanguage, workspace: workspace) { prompt in
             let action = try await client.next(prompt: prompt, jpeg: Data(), previous: [], history: [])
             return action.message ?? ""

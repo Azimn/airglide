@@ -152,6 +152,8 @@ final class BenchRecorder {
             effect = BenchEffect("task history")
         case .comments:
             effect = BenchEffect("read comments")
+        case .setupCheck:
+            effect = BenchEffect("setup check")
         }
         effect.review = effect.review ?? (tool.review != nil)
         return effect

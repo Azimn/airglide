@@ -1572,11 +1572,22 @@ final class Session: ObservableObject {
     private func enterCalculatorKeys(_ keys: String, worker: Worker, display: Desktop, review: Bool,
                                      offline: Bool) async throws -> Action? {
         if let done = standIn?(.calculatorKeys(keys)) { return done }
-        guard Workspace(display).frontBundle?.lowercased() == Calculator.bundle else {
+        let front = Workspace(display).frontBundle ?? "none"
+        KeyReport.route("Calculator route started for keys \(keys), front app \(front)")
+        guard front.lowercased() == Calculator.bundle else {
+            KeyReport.route("Calculator route ended: Calculator is not in front, nothing pressed"
+                            + (offline ? ", the reply asks to bring it forward" : ", the request goes on to the model"))
             if offline { throw UserIssue("Bring Calculator to the front, then try again.") }
             return nil
         }
-        return try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+        do {
+            let pressed = try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+            KeyReport.route("Calculator route ended with the reply “\(pressed.message ?? "")”")
+            return pressed
+        } catch {
+            KeyReport.route("Calculator route ended without pressing all keys: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     /// Enters "add 2 and 2" in Calculator when it is in front, after the same review as pressing its keys, and answers

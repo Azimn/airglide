@@ -66,8 +66,8 @@ enum Calculator {
             else { throw UserIssue("Keep Calculator in front while entering a calculation.") }
             // Posted where a keyboard's keys go, now that Calculator has the keyboard, and held down for a moment.
             KeyReport.write("before", code: code, modifiers: [], pid: pid, note: "Calculator key \(key)")
-            down.flags = key == "C" ? [] : .maskNumericPad
-            up.flags = down.flags
+            down.flags = []
+            up.flags = []
             down.post(tap: .cghidEventTap)
             try? await Task.sleep(for: KeyStroke.hold)
             up.post(tap: .cghidEventTap)

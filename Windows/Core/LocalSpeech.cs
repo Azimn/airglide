@@ -272,6 +272,7 @@ sealed partial class LocalSpeech
                 else await Task.Yield();
                 if (token != generation || stopped.IsCancellationRequested) return;
                 await DecodeUtterance(samples, rate, voicedSeconds, loudest, model, language, token, stopped, heard, onError);
+                Timing?.Decoded(model);
             }
         }
 

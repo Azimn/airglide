@@ -190,7 +190,17 @@ sealed class Timings : IDisposable
             }
             // A request submitted while the words are handed on is the one they started.
             try { next(words); }
-            finally { lock (gate) heard = null; }
+            finally
+            {
+                lock (gate)
+                {
+                    // Words that start no request, such as "stop" or Airglide's own voice, are still noted.
+                    if (heard is { } unused)
+                        Line(unused.At, null, "heard_not_run", $"recogniser={Value(unused.Recogniser)} chars={words.Length} " +
+                            $"ms_since_speech_end={Ms(unused.At - unused.Ended)}" + Words("heard", unused.Raw));
+                    heard = null;
+                }
+            }
         };
     }
 
@@ -198,6 +208,18 @@ sealed class Timings : IDisposable
     public void Recognised(string words)
     {
         lock (gate) raw = words;
+    }
+
+    /// A decode ended. Words it returned that never reached the session, because they were empty once cleaned up,
+    /// a repeat, or heard while Airglide spoke or right after typing, are noted as dropped.
+    public void Decoded(string model)
+    {
+        lock (gate)
+        {
+            if (raw is { } words && words.Trim().Length > 0)
+                Line(clock(), null, "heard_dropped", $"recogniser={Value(Recogniser(model))} chars={words.Length}" + Words("heard", words));
+            raw = null;
+        }
     }
 
     /// Starts timing a submitted request. Disposing the scope closes the request when it started no task.

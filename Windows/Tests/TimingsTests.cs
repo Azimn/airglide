@@ -348,8 +348,10 @@ public class TimingsTests
     public void WhisperIsTimedFromThePauseAndItsRawWordsKeptOnlyWithTheTextFlag() => VoiceTestThread.Run(async () =>
     {
         string wav = Path.Combine(Path.GetTempPath(), $"airglide-voice-{Guid.NewGuid()}.wav");
-        var samples = new float[16000 * 2];
-        for (int index = 3200; index < 9600; index++) samples[index] = (float)Math.Sin(2 * Math.PI * 440 * index / 16000) * 0.35f;
+        // Two utterances with a long pause between them.
+        var samples = new float[16000 * 4];
+        foreach (int from in new[] { 3200, 32000 })
+            for (int index = from; index < from + 6400; index++) samples[index] = (float)Math.Sin(2 * Math.PI * 440 * index / 16000) * 0.35f;
         LocalSpeech.WriteAudio(wav, samples, 16000);
         try
         {
@@ -358,11 +360,12 @@ public class TimingsTests
                 var clock = new TimingClock();
                 var log = new StringWriter();
                 var timings = new Timings(log, clock.Read, Start, text);
-                // Whisper takes 412 ms and repeats itself; what runs is the cleaned sentence.
+                // Whisper takes 412 ms and repeats itself; what runs is the cleaned sentence. Then it returns only dots.
+                var outputs = new Queue<string>(new[] { "  Can you hear me? Can you hear me? ", "..." });
                 var local = new LocalSpeech((_, _, _, _, _) =>
                 {
                     clock.Advance(412);
-                    return Task.FromResult("  Can you hear me? Can you hear me? ");
+                    return Task.FromResult(outputs.Dequeue());
                 }, realtimeFilePlayback: false) { Timing = timings };
                 var heard = new List<string>();
                 await local.Start(@"C:\Airglide\runtime\ggml-base.en.bin", wav, new SoundMonitor(), words =>
@@ -370,13 +373,30 @@ public class TimingsTests
                     using (timings.Submit(words, true)) heard.Add(words);
                 }, _ => { }, _ => { }, () => { });
                 Assert.Equal(new[] { "Can you hear me?" }, heard);
+                Assert.Empty(outputs);
                 var lines = Lines(log);
                 Assert.Equal("2026-01-01T00:00:00.000Z req=1 mark=speech_end ms_since_speech_end=0 recogniser=whisper:base.en pause_ms=800", lines[1]);
                 Assert.Equal("2026-01-01T00:00:00.412Z req=1 mark=transcript ms_since_speech_end=412 recogniser=whisper:base.en chars=16" +
                     (text ? " heard=\"  Can you hear me? Can you hear me? \" text=\"Can you hear me?\"" : ""), lines[2]);
+                // Words cleaned away before they reach the session are still noted, so a mishearing can be read back.
+                Assert.Equal("2026-01-01T00:00:00.824Z mark=heard_dropped recogniser=whisper:base.en chars=3" + (text ? " heard=\"...\"" : ""), lines[^1]);
                 Assert.Equal(text, log.ToString().Contains("hear me"));
             }
         }
         finally { File.Delete(wav); }
     });
+
+    [Fact]
+    public void WordsThatStartNoRequestAreNotedToo()
+    {
+        foreach (bool text in new[] { false, true })
+        {
+            var (timings, log, clock) = Recorder(text);
+            var stop = Timings.Heard(timings, Timings.Recogniser(null), TimeSpan.FromMilliseconds(800), _ => { });
+            clock.Advance(5);
+            stop("Stop.");
+            Assert.Equal("2026-01-01T00:00:00.005Z mark=heard_not_run recogniser=windows-speech chars=5 ms_since_speech_end=5" +
+                (text ? " heard=\"Stop.\"" : ""), Lines(log)[^1]);
+        }
+    }
 }

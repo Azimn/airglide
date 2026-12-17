@@ -87,7 +87,7 @@ enum ConversationTool {
             self = .recap(command)
         } else if let request = CommentReadAloudRequest.parse(input) {
             self = .comments(request)
-        } else if let intent = VisualIntent.parse(input) {
+        } else if let intent = VisualIntent.parse(input, diagramActive: current.visual.diagram.isDrawing) {
             self = .visual(intent)
         } else if let descriptor = ProductivityTools.reviewDescriptor(for: input) {
             self = .productivity(descriptor)

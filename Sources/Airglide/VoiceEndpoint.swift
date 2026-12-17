@@ -11,6 +11,9 @@ struct VoiceEndpoint {
         var hold: Duration = .seconds(8)
         /// The longest single request.
         var ceiling: Duration = .seconds(60)
+        /// Quiet that is enough after words that are a built-in command complete as said, such as "scroll down".
+        /// Nil, or a value not shorter than the pause, gives every request the pause.
+        var commandPause: Duration? = .milliseconds(400)
     }
 
     /// What the listener does with the words when they are judged.
@@ -36,6 +39,8 @@ struct VoiceEndpoint {
     private var judgedAt: ContinuousClock.Instant?
     /// Words judged unfinished: the start that the next words continue within the hold.
     private var held = ""
+    /// The words so far are a built-in command complete as said, with nothing held before them.
+    private var asSaid = false
     private(set) var lastSound: ContinuousClock.Instant?
 
     init(timing: Timing = Timing()) {
@@ -65,8 +70,11 @@ struct VoiceEndpoint {
 
     /// Takes the recognizer's newest hypothesis. A final is kept and listening goes on.
     /// Returns false when nothing changed.
+    /// - Parameter endsAsSaid: true for words that are a built-in command complete as said, which are judged after
+    ///   the command pause.
     @discardableResult
-    mutating func hear(_ words: String, at now: ContinuousClock.Instant, final: Bool = false) -> Bool {
+    mutating func hear(_ words: String, at now: ContinuousClock.Instant, final: Bool = false,
+                       endsAsSaid: (String) -> Bool = { _ in false }) -> Bool {
         var words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         if !consumed.isEmpty {
             let parts = words.split(whereSeparator: \.isWhitespace)
@@ -105,18 +113,28 @@ struct VoiceEndpoint {
         // the pause keeps running from the last real change.
         if changedAt != nil && TaskCompleteness.words(text) == before { return false }
         changedAt = now
+        asSaid = judgedAt == nil && endsAsSaid(text)
         return true
     }
 
     /// The next moment the words are judged, given what has been heard so far.
-    var deadline: ContinuousClock.Instant? {
+    var deadline: ContinuousClock.Instant? { deadline(after: pauseInForce) }
+
+    /// The quiet the words need before they are judged: the command pause for a built-in command complete as said,
+    /// otherwise the pause.
+    var pauseInForce: Duration {
+        if asSaid, let quick = timing.commandPause, quick < timing.pause { return quick }
+        return timing.pause
+    }
+
+    private func deadline(after quiet: Duration) -> ContinuousClock.Instant? {
         guard let startedAt, let changedAt else { return nil }
-        var due = changedAt + timing.pause
+        var due = changedAt + quiet
         if let lastSound {
-            due = max(due, min(lastSound + timing.pause, changedAt + timing.stall))
+            due = max(due, min(lastSound + quiet, changedAt + timing.stall))
         }
         // Unfinished words wait the hold from the same quiet moment.
-        if judgedAt == changedAt { due = due - timing.pause + timing.hold }
+        if judgedAt == changedAt { due = due - quiet + timing.hold }
         return min(due, startedAt + timing.ceiling)
     }
 
@@ -142,6 +160,12 @@ struct VoiceEndpoint {
         guard let startedAt, let changedAt, let due = deadline, now >= due else { return nil }
         let words = text
         let verdict = TaskCompleteness.verdict(words, isCommand: isCommand)
+        // The command pause only ever runs a complete command. Anything else waits for the usual pause.
+        if pauseInForce < timing.pause, let usual = deadline(after: timing.pause), now < usual,
+           verdict.completeness != .complete || !isCommand(verdict.request) {
+            asSaid = false
+            return nil
+        }
         // Small talk that waited, such as "thanks" or "yes", starts no request: a command said after it runs
         // on its own, unless the whole is a command too. Words that wait for their rest, such as "open Safari
         // and", always join what follows.
@@ -174,7 +198,8 @@ struct VoiceEndpoint {
     }
 
     mutating func finish() -> String {
-        Timings.speechEnded(VoiceMarks(start: startedAt, lastWords: changedAt, lastSound: lastSound, deadline: deadline))
+        Timings.speechEnded(VoiceMarks(start: startedAt, lastWords: changedAt, lastSound: lastSound, deadline: deadline,
+                                       pause: pauseInForce, commandPause: pauseInForce < timing.pause))
         let spoken = text
         cancel()
         return spoken
@@ -188,6 +213,7 @@ struct VoiceEndpoint {
         changedAt = nil
         judgedAt = nil
         held = ""
+        asSaid = false
     }
 
     /// Forgets the words but remembers that the recognizer's transcript already holds them.
@@ -233,9 +259,14 @@ extension VoiceEndpoint.Timing {
     static let pauseRange = 200...2000
     /// The holds, in milliseconds, that a launch may ask for.
     static let holdRange = 1000...30000
-    /// The timings for this run. `--pause-ms <milliseconds>` sets the pause and `--hold-ms <milliseconds>` the
-    /// hold for one run only, so testers can measure with real voices how short each can be.
+    /// The timings for this run. `--pause-ms <milliseconds>` sets the pause, `--hold-ms <milliseconds>` the hold and
+    /// `--command-pause-ms <milliseconds>` the command pause for one run only, so testers can measure with real voices
+    /// how short each can be.
     static let launch = withPause(CommandLine.value("--pause-ms")).withHold(CommandLine.value("--hold-ms"))
+        .withCommandPause(CommandLine.value("--command-pause-ms"))
+
+    /// The shortest command pause a launch may ask for, in milliseconds.
+    static let shortestCommandPause = 300
 
     /// The usual timings with the pause given in milliseconds, kept within `pauseRange`.
     static func withPause(_ milliseconds: String?) -> Self {
@@ -248,6 +279,16 @@ extension VoiceEndpoint.Timing {
     func withHold(_ milliseconds: String?) -> Self {
         var timing = self
         if let value = Self.duration(milliseconds, within: Self.holdRange) { timing.hold = value }
+        return timing
+    }
+
+    /// These timings with the command pause given in milliseconds, no shorter than `shortestCommandPause`. A value not
+    /// shorter than the pause turns the command pause off, so every request waits the pause as before.
+    func withCommandPause(_ milliseconds: String?) -> Self {
+        var timing = self
+        if let value = Self.duration(milliseconds, within: Self.shortestCommandPause...Self.pauseRange.upperBound) {
+            timing.commandPause = value < pause ? value : nil
+        }
         return timing
     }
 

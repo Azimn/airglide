@@ -943,7 +943,8 @@ final class FirstTryBenchmark: XCTestCase {
             }
         }
         out.append("BENCHMARK-END")
-        print(out.joined(separator: "\n"))
+        // One unbuffered write per line, so the table reaches the test log whole and in order.
+        for line in out { FileHandle.standardError.write(Data((line + "\n").utf8)) }
     }
 
     private func pathFor(_ key: String) -> BenchPath? {

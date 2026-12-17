@@ -4,9 +4,12 @@ file sealed class FakeRegistry : MicrophoneAccess.Source
 {
     public readonly Dictionary<(bool Machine, string Key, string Value), object> Values = new();
     public bool Device = true;
+    public MicrophoneAccess.Capture Opens = MicrophoneAccess.Capture.Opened;
+    public int Opened;
     public string? Text(bool machine, string key, string value) => Values.GetValueOrDefault((machine, key, value)) as string;
     public int? Number(bool machine, string key, string value) => Values.GetValueOrDefault((machine, key, value)) is int number ? number : null;
     public bool HasCaptureDevice() => Device;
+    public MicrophoneAccess.Capture OpenOnce() { Opened++; return Opens; }
 }
 
 public class MicrophoneAccessTests
@@ -25,12 +28,21 @@ public class MicrophoneAccessTests
         registry.Values[(false, MicrophoneAccess.ConsentStore + @"\NonPackaged", "Value")] = "Deny";
         registry.Values[(true, @"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsAccessMicrophone")] = 2;
         Assert.Equal(Read("Deny", "Allow", "Deny", 2, false), MicrophoneAccess.Readings.From(registry));
-        Assert.Equal(Read(), MicrophoneAccess.Readings.From(new FakeRegistry()));
+        // Switches never set are not read as on: the microphone is opened once to find out.
+        var blank = new FakeRegistry();
+        Assert.Equal(Read() with { Probe = MicrophoneAccess.Capture.Opened }, MicrophoneAccess.Readings.From(blank));
+        Assert.Equal(1, blank.Opened);
+        Assert.Equal(Read(), MicrophoneAccess.Readings.From(blank, probe: false));
+        Assert.Equal(1, blank.Opened);
         // A policy stored with the wrong type is not a policy.
         registry.Values[(true, MicrophoneAccess.PolicyKey, MicrophoneAccess.PolicyValue)] = "2";
         Assert.Null(MicrophoneAccess.Readings.From(registry).Policy);
-        Assert.Equal("device Deny, apps Allow, desktop apps Deny, policy (unset), capture device no",
+        Assert.Equal("device Deny, apps Allow, desktop apps Deny, policy (unset), capture device no, client Windows, open NotTried",
             MicrophoneAccess.Readings.From(registry).ToString());
+        registry.Values[(true, MicrophoneAccess.VersionKey, "InstallationType")] = "Server Core";
+        Assert.True(MicrophoneAccess.Readings.From(registry).Server);
+        registry.Values[(true, MicrophoneAccess.VersionKey, "InstallationType")] = "Client";
+        Assert.False(MicrophoneAccess.Readings.From(registry).Server);
     }
 
     [Fact]
@@ -62,7 +74,7 @@ public class MicrophoneAccessTests
                 MicrophoneAccess.SwitchedOff(state));
             Assert.Equal(state != MicrophoneAccess.State.On, MicrophoneAccess.BlocksListening(state));
             Assert.NotEqual("", MicrophoneAccess.Label(state));
-            Assert.EndsWith("Typing still works.", MicrophoneAccess.Blocked(state));
+            if (state != MicrophoneAccess.State.CannotOpen) Assert.EndsWith("Typing still works.", MicrophoneAccess.Blocked(state));
         }
         Assert.Equal(PermissionGrant.Granted, MicrophoneAccess.Grant(MicrophoneAccess.State.On));
         Assert.Equal(PermissionGrant.Restricted, MicrophoneAccess.Grant(MicrophoneAccess.State.DeviceOff));

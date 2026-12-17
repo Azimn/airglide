@@ -332,7 +332,7 @@ static class SetupChecks
                 "A later launch with a microphone switch off opens no window and names the switch in the bar");
             Snap(bar,"launch-microphone-note");
             scripted.DesktopApps = "Allow";
-            bar.RecheckMicrophone();
+            await bar.RecheckMicrophone();
             Checks.Check(bar.MicrophoneNote == "","Coming back with the switch on clears the note by itself");
             bar.Hide();
             scripted.DesktopApps = "Deny";

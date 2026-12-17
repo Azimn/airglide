@@ -538,7 +538,14 @@ final class Session: ObservableObject {
         if ShortcutRequest(prompt, isApp: { _ in true }) != nil { return true }
         if MacCommand.direct(prompt) != nil || MovieEdit.parse(prompt, last: .zoom) != nil { return true }
         if ConversationTool(prompt, current: request.parallel ? standby : current, spoken: true) != nil { return true }
-        return AppTarget.resolve(prompt) != nil
+        // "Open Foo" is said in full once it names an app, even one that is not installed or matches several, so the
+        // reply that says so comes at the pause.
+        switch AppTarget.resolveResult(prompt) {
+        case .resolved: return true
+        case .missing(let query, _), .ambiguous(let query, _):
+            return query.lowercased() != "up" && !AppPromptParser.namesNoApp(query)
+        default: return false
+        }
     }
 
     private func voiceCommand(_ words: String, heard spoken: String? = nil) {

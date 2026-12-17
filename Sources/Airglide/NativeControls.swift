@@ -5,7 +5,9 @@ struct NamedClick {
     let label: String
     let app: String?
 
-    init?(_ prompt: String) {
+    init?(_ given: String) {
+        // "Click Save please" clicks Save. "Thanks" and "now" stay, since they end labels such as "No thanks" and "Buy Now".
+        let prompt = CommandPhrase.droppingClosers(given, keeping: ["thanks", "thank you", "now"])
         let pattern = #"(?i)^(?:(?:please|can you|could you) )?click (?:on )?(?:the )?(.+?)(?: button)?(?: in (.+?))?[.!?]*$"#
         guard let match = prompt.wholeMatch(of: try! Regex(pattern)),
               let raw = match[1].substring, raw.count <= 80,

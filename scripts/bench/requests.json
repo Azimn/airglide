@@ -1374,7 +1374,8 @@
         "Click Save.",
         "Can you click Save?",
         "Click the Save button.",
-        "click on save"
+        "click on save",
+        "Click Save please."
       ],
       "setup": {
         "state": "TextEdit's Save dialog is open.",

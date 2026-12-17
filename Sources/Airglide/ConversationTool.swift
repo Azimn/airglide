@@ -10,6 +10,47 @@ enum CommandPhrase {
             .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
     }
+
+    /// Words a request can end on to be polite or to close it. The listener reads them the same way.
+    static let closers = ["please", "thanks", "thank you", "now", "for me"]
+
+    /// The request without the closers it ends on, so "click Save please" names Save. Words that are only closers
+    /// stay as they are, and so do words that end on no closer. `keeping` names closers that can end what the words
+    /// name, as "thanks" ends a "No thanks" button. With `afterComma`, only a closer set off by a comma goes, for
+    /// text typed as said: "type see you at noon, please" types "see you at noon", "type yes please" types it all.
+    static func droppingClosers(_ text: String, keeping: Set<String> = [], afterComma: Bool = false) -> String {
+        let ending = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        var words = Substring(text)
+        var dropped = false
+        search: while true {
+            let core = trimmingEnd(words, ending)
+            for closer in closers where !keeping.contains(closer) {
+                guard let range = core.range(of: closer, options: [.caseInsensitive, .anchored, .backwards]),
+                      range.lowerBound > core.startIndex else { continue }
+                let before = core[..<range.lowerBound]
+                guard let mark = before.last, mark == " " || mark == "," else { continue }
+                let rest = trimmingEnd(before, .whitespacesAndNewlines)
+                guard !afterComma || rest.last == "," else { continue }
+                let kept = trimmingEnd(rest, CharacterSet(charactersIn: ",").union(.whitespacesAndNewlines))
+                guard kept.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+                words = kept
+                dropped = true
+                continue search
+            }
+            break
+        }
+        return dropped ? String(words) : text
+    }
+
+    private static func trimmingEnd(_ text: Substring, _ marks: CharacterSet) -> Substring {
+        var end = text.endIndex
+        while end > text.startIndex {
+            let previous = text.index(before: end)
+            guard text[previous].unicodeScalars.allSatisfy(marks.contains) else { break }
+            end = previous
+        }
+        return text[..<end]
+    }
 }
 
 @MainActor

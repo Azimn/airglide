@@ -230,9 +230,10 @@ sealed partial class LocalSpeech
         State = new VoiceChannelState.Idle();
     }
 
+    /// Listens. Utterances heard before `ready` completes wait for it, so speech while the model loads is kept.
     public async Task Start(string model, string? file, SoundMonitor sounds, Action<string> onText,
                             Action<double> onLevel, Action<string> onError, Action onEnd,
-                            CancellationToken cancel = default)
+                            CancellationToken cancel = default, Task? ready = null)
     {
         Stop();
         cancel.ThrowIfCancellationRequested();
@@ -264,9 +265,14 @@ sealed partial class LocalSpeech
 
             async Task Next()
             {
-                // Utterances decode one at a time, in the order they were spoken.
+                // Utterances decode one at a time, in the order they were spoken, once the model is ready.
                 if (pending != null) await pending;
                 else await Task.Yield();
+                if (ready != null)
+                {
+                    try { await ready; }
+                    catch (Exception) { return; }
+                }
                 if (token != generation || stopped.IsCancellationRequested) return;
                 await DecodeUtterance(samples, rate, voicedSeconds, loudest, model, language, token, stopped, onText, onError);
             }

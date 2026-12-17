@@ -241,10 +241,47 @@ final class TitledWindowTests: XCTestCase {
         _ = routing.route(.keyDown, inContent: false, windowIsKey: true, appIsActive: true)
         XCTAssertFalse(routing.activating)
 
-        // With no button under it, the click and its release go to the window after all.
+    }
+
+    /// One click presses a button once. A click that brought the window forward had its button pressed for it, so
+    /// its release, and the second half of a double click, go nowhere; the next single click acts again.
+    func testOneClickNeverPressesAButtonTwice() {
+        var routing = ClickRouting(takesFirstClick: true)
         XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false), .bringForwardAndPress)
-        routing.deliverRest()
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .drop)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true, clickCount: 2), .drop)
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .drop)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true, clickCount: 1), .deliver)
         XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        // A double click on a window that already has the keyboard is two ordinary clicks, as anywhere on macOS.
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true, clickCount: 2), .deliver)
+    }
+
+    /// The keyboard can change hands between the press and the release of one click: the release follows its press.
+    func testKeyChangingInTheMiddleOfAClickStillGivesOnePress() {
+        var routing = ClickRouting(takesFirstClick: true)
+        // Pressed on a window with the keyboard, released after it lost it: the window gets both halves, once.
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: false, appIsActive: false), .deliver)
+        // Pressed on a window without it, released after it got it: pressed once for the click, release dropped.
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: true), .bringForwardAndPress)
+        XCTAssertEqual(routing.route(.leftMouseDragged, inContent: true, windowIsKey: true, appIsActive: true), .drop)
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .drop)
+    }
+
+    /// A click with no button found under it is given again once, unless a new click comes first.
+    func testClickGivenAgainOnlyOnceAndNeverAfterANewClick() {
+        var routing = ClickRouting(takesFirstClick: true)
+        _ = routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false)
+        routing.passToReplay()
+        XCTAssertTrue(routing.takeReplay())
+        XCTAssertFalse(routing.takeReplay())
+
+        _ = routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false)
+        routing.passToReplay()
+        // The second half of a double click comes before the click is given again: it acts, and replaces it.
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true, clickCount: 2), .deliver)
+        XCTAssertFalse(routing.takeReplay())
     }
 
     private func element(_ role: NSAccessibility.Role, in parent: NSAccessibilityElement?, enabled: Bool = true) -> NSAccessibilityElement {

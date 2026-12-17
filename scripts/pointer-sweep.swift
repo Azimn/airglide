@@ -769,20 +769,39 @@ func checkSetupWindow() {
     if mode == "setup-only" { checkButtonClick(element) }
 }
 
-/// Puts Finder in front through accessibility, as when the person clicked another app, and tells whether the
-/// first-run window then lacks the keyboard.
+/// Puts Finder in front with one click on the desktop beside the first-run window, as a person does, waits until
+/// the window has lost the keyboard, then watches that Airglide leaves the front to Finder for 2.5 seconds.
+/// True when the next click on the window is the one that brings it forward.
 func bringFinderForward(_ window: AXUIElement) -> Bool {
-    guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
-        print("sweep: Finder is not running")
+    guard let listed = setupWindow() else { return false }
+    let spot = CGPoint(x: max(24, listed.bounds.minX / 2), y: visibleQuartz.midY)
+    guard !listed.bounds.contains(spot) else {
+        print("sweep: no desktop beside the first-run window to click")
         return false
     }
-    let finderElement = AXUIElementCreateApplication(finder.processIdentifier)
-    let result = AXUIElementSetAttributeValue(finderElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    usleep(900_000)
-    let key = isKey(window)
-    print("sweep: Finder put in front (AX result \(result.rawValue)): Finder frontmost \(axBool(finderElement, kAXFrontmostAttribute)), "
-          + "Airglide frontmost \(axBool(application, kAXFrontmostAttribute)), first-run window key \(key)")
-    return axBool(finderElement, kAXFrontmostAttribute) == "true" && !key
+    glide(from: pointer(), to: spot, steps: 12)
+    usleep(100_000)
+    post(.leftMouseDown, spot)
+    usleep(60_000)
+    post(.leftMouseUp, spot)
+    var lost = false
+    for _ in 0..<10 where !lost {
+        usleep(200_000)
+        lost = !isKey(window)
+    }
+    var kept = lost
+    for _ in 0..<10 where kept {
+        usleep(250_000)
+        kept = !isKey(window) && axBool(application, kAXFrontmostAttribute) != "true"
+    }
+    let moved = setupWindow().map { $0.bounds != listed.bounds } ?? true
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+    print("sweep: one click on the desktop at \(Int(spot.x)),\(Int(spot.y)): front app \(front), "
+          + "the window lost the keyboard \(lost), Airglide left the front to it for 2.5 s \(kept), the window moved \(moved)")
+    if lost && !kept { fail("Airglide took the front back after another app was brought forward") }
+    if moved { fail("the click on the desktop moved the first-run window") }
+    return lost && kept && !moved
 }
 
 /// One click on "Run desktop actions without asking each time" while another app is in front must not change it:
@@ -799,8 +818,9 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
         return
     }
     let before = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
-    if !bringFinderForward(window) {
-        fail("Finder could not be put in front before the click on the checkbox")
+    guard bringFinderForward(window) else {
+        fail("Finder could not be put in front, so the checkbox was not clicked")
+        return
     }
     // The box itself, at the start of the control, where a person aims.
     let point = CGPoint(x: shown.minX + min(8, shown.width / 2), y: shown.midY)

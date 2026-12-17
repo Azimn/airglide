@@ -111,6 +111,12 @@ if mode == "setup" || mode == "setup-only" {
     }
 }
 
+if mode == "open-again" {
+    runOpenAgain()
+    check("the requests that open apps again")
+    finish()
+}
+
 let probe = CGPoint(x: 200, y: 300)
 move(to: probe)
 usleep(200_000)
@@ -924,5 +930,137 @@ func checkButtonClick(_ window: AXUIElement) {
     print("sweep: after one click on \(title)…, the app's windows: \(names.joined(separator: ", "))")
     if names.contains("\"Airglide Permissions\"") || !names.contains("\"Airglide Settings\"") {
         fail("one click on \(title)… on a window without the keyboard did not close setup and open Settings")
+    }
+}
+
+// MARK: - Opening apps again in one session
+
+/// A request typed in the command field as a person types it: one key down and up for each character, from the
+/// hardware state, 30 ms apart. The field is read back before Return; when the keys did not land, its value is set
+/// through accessibility. False when the request could not be typed.
+func typeRequest(_ text: String) -> Bool {
+    openField()
+    let source = CGEventSource(stateID: .hidSystemState)
+    for unit in text.utf16 {
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+            var character = unit
+            event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
+            event.post(tap: .cghidEventTap)
+            usleep(30_000)
+        }
+    }
+    usleep(300_000)
+    let field = axFind(application) { axString($0, kAXRoleAttribute) == kAXTextFieldRole }?.element
+    var typed = field.flatMap { axString($0, kAXValueAttribute) } ?? ""
+    if !typed.contains(text), let field {
+        _ = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, text as CFString)
+        usleep(300_000)
+        typed = axString(field, kAXValueAttribute) ?? ""
+    }
+    print("sweep: the command field holds \"\(typed)\"\(field == nil ? " (no text field found)" : "")")
+    guard typed.contains(text) else { return false }
+    key(36)
+    return true
+}
+
+/// Waits, checking every quarter second that the app is still running. False as soon as it is gone.
+func staysAlive(for seconds: Double, until done: () -> Bool = { false }) -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        guard alive() else { return false }
+        if done() { return true }
+        usleep(250_000)
+    }
+    return alive()
+}
+
+func frontApp() -> String {
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    return NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+}
+
+/// The words an app shows, as its accessibility elements give them.
+func shownTexts(of element: AXUIElement, limit: Int = 8) -> [String] {
+    var found: [String] = []
+    _ = axFind(element) { node in
+        if found.count < limit, axString(node, kAXRoleAttribute) == kAXStaticTextRole,
+           let value = axString(node, kAXValueAttribute), !value.isEmpty {
+            found.append("\"\(value.prefix(80))\"")
+        }
+        return false
+    }
+    return found
+}
+
+func calculatorDisplay() -> String {
+    guard let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first else {
+        return "Calculator is not running"
+    }
+    let texts = shownTexts(of: AXUIElementCreateApplication(calculator.processIdentifier), limit: 4)
+    return texts.isEmpty ? "nothing readable" : texts.joined(separator: " ")
+}
+
+/// Copies the app's new crash reports into the sweep record and prints the start of each.
+func keepCrashReports(since start: Date) {
+    let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/DiagnosticReports")
+    for _ in 0..<20 {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let reports = files.filter { file in
+            let changed = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return file.lastPathComponent.hasPrefix("Airglide") && changed >= start
+        }
+        if !reports.isEmpty {
+            for report in reports {
+                if let shots {
+                    try? FileManager.default.copyItem(at: report, to: URL(fileURLWithPath: shots).appendingPathComponent(report.lastPathComponent))
+                }
+                print("sweep: crash report \(report.lastPathComponent), first 40 lines:")
+                let text = (try? String(contentsOf: report, encoding: .utf8)) ?? ""
+                for line in text.split(separator: "\n", omittingEmptySubsequences: false).prefix(40) {
+                    print("    \(line)")
+                }
+            }
+            return
+        }
+        usleep(500_000)
+    }
+    print("sweep: no crash report from Airglide appeared within 10 seconds")
+}
+
+func died(after request: String, since start: Date) -> Never {
+    fail("Airglide died after \u{201C}\(request)\u{201D}")
+    keepCrashReports(since: start)
+    finish()
+}
+
+/// The requests that crashed builds made with the Command Line Tools on a Mac: opening an app that is already
+/// running, or opening apps again in the same session. Each is typed in the command field; the app must stay up.
+func runOpenAgain() {
+    let start = Date()
+    let steps: [(request: String, seconds: Double)] = [
+        ("open calculator", 6), ("press 7", 3), ("can you hear me", 3),
+        ("open safari and mail", 8), ("open calculator", 6), ("can you hear me", 3)
+    ]
+    var previous = "launch"
+    for step in steps {
+        guard alive() else { died(after: previous, since: start) }
+        guard typeRequest(step.request) else {
+            fail("could not type the request \u{201C}\(step.request)\u{201D}")
+            previous = step.request
+            continue
+        }
+        print("sweep: sent \"\(step.request)\"")
+        let calculatorInFront = { frontApp() == "Calculator" }
+        let up = step.request == "open calculator"
+            ? staysAlive(for: step.seconds, until: calculatorInFront) && staysAlive(for: 1)
+            : staysAlive(for: step.seconds)
+        let texts = up ? shownTexts(of: application).joined(separator: " ") : "none"
+        var line = "sweep: after \"\(step.request)\": Airglide running \(alive()), front app \(frontApp()), Airglide shows \(texts)"
+        if step.request == "press 7" { line += ", Calculator shows \(calculatorDisplay())" }
+        if step.request == "can you hear me" { line += ", reply read \(texts.contains("I can read your message"))" }
+        print(line)
+        guard up else { died(after: step.request, since: start) }
+        previous = step.request
     }
 }

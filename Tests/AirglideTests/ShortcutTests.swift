@@ -73,7 +73,7 @@ final class ShortcutTests: XCTestCase {
         XCTAssertEqual(KeyShortcut.named("Enter")?.text, "return")
         XCTAssertEqual(KeyShortcut.named("page down")?.text, "pagedown")
         for refused in ["cmd+shift+t", "ctrl+c", "cmd+option+escape", "cmd+shift+3", "cmd+tab", "space", "cmd+", "fn+f1",
-                        "cmd+l", "cmd+delete"] {
+                        "cmd+k", "cmd+delete"] {
             XCTAssertNil(KeyShortcut.named(refused), refused)
             XCTAssertThrowsError(try Action(action: .key, text: refused).validated(), refused)
         }

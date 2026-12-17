@@ -107,12 +107,14 @@ enum ConversationTool {
     /// when the words hold none. "Email", "mail" or "send the chart to" drafts only with an address in the words.
     /// Nothing is sent either way: the draft is saved unsent and shown in Finder.
     private static func chartDraftAddress(_ input: String, spoken: Bool) -> String? {
-        let pattern = #"(?i)^(?:(?:please|can you|could you|would you) +)?(draft|e-?mail|mail|send) +(?:(?:the|this|that|my) +)?chart +(?:for|to) +"#
+        // A recognizer can run "chart to" together as "chartto".
+        let pattern = #"(?i)^(?:(?:please|can you|could you|would you) +)?(draft|e-?mail|mail|send) +(?:(?:the|this|that|my) +)?chart *(?:for|to) +"#
         guard let prefix = input.range(of: pattern, options: .regularExpression) else { return nil }
         let words = CommandPhrase.droppingClosers(String(input[prefix.upperBound...]))
-        let address = EmailAddress.parse(words, spoken: spoken)
+        let address = EmailAddress.parse(words, spoken: spoken) ?? EmailAddress.withoutAt(words)
         let drafts = input[prefix].range(of: #"(?i)\bdraft\b"#, options: .regularExpression) != nil
-        return drafts ? address ?? words : address
+        // An address heard wrong, as "Alexanexample.com", is asked about rather than guessed or sent to a model.
+        return drafts ? address ?? words : address ?? (EmailAddress.looksMisheard(words) ? words : nil)
     }
 
     /// True for "preview the email draft" and the same words a speech recognizer writes for it.
@@ -161,7 +163,12 @@ enum ConversationTool {
         case .selection(let source):
             message = try await source.load(selection, worker: worker, display: display)
         case .chartDraft(let address):
-            guard SelectionImport.isEmail(address) else { throw UserIssue("Specify one recipient email address.") }
+            guard SelectionImport.isEmail(address) else {
+                if EmailAddress.looksMisheard(address) {
+                    throw UserIssue("Which address should get the draft? I heard “\(address)”.")
+                }
+                throw UserIssue("Specify one recipient email address.")
+            }
             let draft = try worker.tools.draftChart(to: address)
             NSWorkspace.shared.activateFileViewerSelecting([draft.draftURL])
             message = "Saved unsent chart draft for \(draft.recipient) in \(draft.draftURL.lastPathComponent)."

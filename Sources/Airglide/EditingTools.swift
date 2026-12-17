@@ -483,7 +483,9 @@ final class EditingTools {
                spaced.range(of: #"\bdraw (?:an? |the )?(?:analog(?:ue)? )?clock[\s.,!?;:]*$"#, options: .regularExpression) != nil {
                 return .vectorDrawClock
             }
-            if lower.contains("fine ticks") || lower.contains("add ticks") {
+            // Speech writes "fine ticks" as "fine takes"; with the clock named in the request it means the ticks.
+            if lower.contains("fine ticks") || lower.contains("add ticks")
+                || (lower.contains("clock") && (lower.contains("fine takes") || lower.contains("add takes"))) {
                 return .vectorAddFineTicks
             }
             if lower.contains("move the seconds hand") || lower.contains("move seconds hand") {

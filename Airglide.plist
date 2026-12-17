@@ -12,7 +12,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>Listen to a spoken command when you press the microphone.</string>
-    <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your command on this Mac.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your command on this Mac, or with Apple’s servers if you allow that in Voice settings.</string>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>
 </plist>

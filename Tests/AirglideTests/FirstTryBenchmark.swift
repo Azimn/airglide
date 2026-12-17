@@ -231,15 +231,26 @@ final class FirstTryBenchmark: XCTestCase {
         (.tools, "tools"), (.chat, "chat"), (.anthropic, "anth"), (.gemini, "gem"), (.custom, "cust")
     ]
 
+    /// The ways the app is run, most telling first, so a run that hits the time budget drops the least.
+    /// Mac tools has no screen path: it never reads the screen context or the actions switch.
     private static var paths: [BenchPath] {
-        var paths = [BenchPath(key: "off", provider: .demo, screen: false, shapes: [.ideal], allForms: true)]
-        paths += providers.map { BenchPath(key: $0.1 + ".f", provider: $0.0, screen: false, shapes: [.ideal], allForms: true) }
-        paths += providers.map { BenchPath(key: $0.1 + ".s", provider: $0.0, screen: true, shapes: [.ideal], allForms: true) }
-        paths += providers.map { BenchPath(key: $0.1 + ".m", provider: $0.0, screen: false, shapes: ReplyShape.messy, allForms: false) }
-        paths += providers.dropFirst().map {
-            BenchPath(key: $0.1 + ".k", provider: $0.0, screen: true, shapes: [.ideal] + ReplyShape.messy, allForms: false,
+        func fresh(_ p: (Provider, String)) -> BenchPath {
+            BenchPath(key: p.1 + ".f", provider: p.0, screen: false, shapes: [.ideal], allForms: true)
+        }
+        func screen(_ p: (Provider, String)) -> BenchPath {
+            BenchPath(key: p.1 + ".s", provider: p.0, screen: true, shapes: [.ideal], allForms: true)
+        }
+        func messy(_ p: (Provider, String)) -> BenchPath {
+            BenchPath(key: p.1 + ".m", provider: p.0, screen: false, shapes: ReplyShape.messy, allForms: false)
+        }
+        func contract(_ p: (Provider, String)) -> BenchPath {
+            BenchPath(key: p.1 + ".k", provider: p.0, screen: true, shapes: [.ideal] + ReplyShape.messy, allForms: false,
                       kind: .contract)
         }
+        let tools = providers[0], chat = providers[1], others = Array(providers.dropFirst(2))
+        var paths = [BenchPath(key: "off", provider: .demo, screen: false, shapes: [.ideal], allForms: true)]
+        paths += [fresh(tools), fresh(chat), screen(chat), messy(tools), messy(chat), contract(chat)]
+        paths += others.map(fresh) + others.map(contract) + others.map(messy) + others.map(screen)
         return paths
     }
 
@@ -284,7 +295,8 @@ final class FirstTryBenchmark: XCTestCase {
     // MARK: Running one form
 
     private func settle(_ session: Session, _ run: inout BenchRun, timeout: Duration = .seconds(3)) async {
-        let deadline = ContinuousClock.now + timeout
+        let start = ContinuousClock.now
+        let deadline = start + timeout
         await Task.yield()
         while ContinuousClock.now < deadline {
             if let pending = session.pending {
@@ -292,7 +304,12 @@ final class FirstTryBenchmark: XCTestCase {
                 session.denyReview()
             }
             if !session.running && session.pending == nil { return }
-            try? await Task.sleep(for: .milliseconds(1))
+            // Short sleeps are coalesced into long ones, so the first moments only yield to the app's tasks.
+            if ContinuousClock.now - start < .milliseconds(200) {
+                await Task.yield()
+            } else {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
         }
         run.timedOut = true
         session.stop()
@@ -355,7 +372,9 @@ final class FirstTryBenchmark: XCTestCase {
             return
         }
         let inspection = tools.vector.inspectClock()
-        if request.expect.drawing?.kind == "clock-ticks" {
+        if request.expect.drawing == nil {
+            // Only the file counts for a save.
+        } else if request.expect.drawing?.kind == "clock-ticks" {
             if inspection.fineTickCount > 0 { effect.drawing = BenchRequest.Drawing(kind: "clock-ticks") }
         } else if inspection.numeralCount > 0 {
             var drawing = BenchRequest.Drawing(kind: "clock")
@@ -432,8 +451,9 @@ final class FirstTryBenchmark: XCTestCase {
 
         if let app = expect.frontApp {
             let opens = real.filter { $0.element.openedApp != nil }
-            if let hit = opens.last(where: { BenchText.same($0.element.openedApp, app) }) {
-                explained.insert(hit.offset)
+            let hits = opens.filter { BenchText.same($0.element.openedApp, app) }
+            if !hits.isEmpty {
+                for hit in hits { explained.insert(hit.offset) }
             } else if !(opens.isEmpty && BenchText.same(app, request.setup.front)) {
                 missing.append("\(app) not in front")
             }
@@ -515,22 +535,36 @@ final class FirstTryBenchmark: XCTestCase {
             if let hit { explained.insert(hit) } else { missing.append("does not point at \(control)") }
         }
 
+        // A step that writes a file or draws something other than what was asked contradicts the request,
+        // even when it also brought the right app forward.
+        let pattern = expect.outputFile.flatMap { try? NSRegularExpression(pattern: $0) }
+        for index in run.effects.indices {
+            let effect = run.effects[index]
+            if let name = effect.outputFile,
+               pattern?.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) == nil {
+                explained.remove(index)
+            }
+            if effect.drawing != nil, expect.drawing == nil { explained.remove(index) }
+            if effect.error != nil { explained.remove(index) }
+        }
+
         var callsNote = ""
         if let calls = expect.calls, calls != run.calls.count {
             callsNote = " (\(run.calls.count) model calls, expected \(calls))"
         }
         let unexplained = real.filter { !explained.contains($0.offset) }.map { $0.element }
         if run.timedOut { return (.notDone, "timed out") }
-        if missing.isEmpty && unexplained.isEmpty { return (.right, callsNote.trimmingCharacters(in: .whitespaces)) }
         if !unexplained.isEmpty {
             let what = unexplained.map { effect in effect.error.map { "\(effect.label): \($0)" } ?? effect.label }
                 .joined(separator: "; ")
             return (.wrong, what + (run.reviewed.map { " · review: \($0)" } ?? ""))
         }
-        let message = run.error ?? (run.status.isEmpty ? nil : run.status)
+        // A model that could only give the nearest reply did not do what was asked, whatever that reply says.
         if let blocked = run.calls.first(where: { !$0.reachable }) {
             return (.unreachable, "\(blocked.contract.name) contract" + (replyText.isEmpty ? "" : ": “\(replyText.prefix(60))”"))
         }
+        if missing.isEmpty { return (.right, callsNote.trimmingCharacters(in: .whitespaces)) }
+        let message = run.error ?? (run.status.isEmpty ? nil : run.status)
         if let message { return (classify(message), message) }
         if run.reviewed != nil { return (.notDone, "stopped at a review: \(run.reviewed ?? "")") }
         if !replyText.isEmpty && replyText != "Done" {
@@ -579,7 +613,7 @@ final class FirstTryBenchmark: XCTestCase {
 
     func testFirstTryBenchmark() async throws {
         let started = ContinuousClock.now
-        let budget: Duration = .seconds(75)
+        let budget: Duration = .seconds(90)
         let list = try BenchList.load()
         let byID = Dictionary(uniqueKeysWithValues: list.requests.map { ($0.id, $0) })
         let screen = try XCTUnwrap(NSScreen.main)
@@ -605,6 +639,9 @@ final class FirstTryBenchmark: XCTestCase {
         var skipped: [String] = []
         var truncated: [String] = []
         var reviews = 0
+        var pathSeconds: [String: Double] = [:]
+        /// The requests whose line reached a model on each fresh path; messy replies change nothing elsewhere.
+        var reachedModel: [Provider: Set<String>] = [:]
 
         for path in Self.paths {
             guard ContinuousClock.now - started < budget else {
@@ -613,6 +650,9 @@ final class FirstTryBenchmark: XCTestCase {
             }
             let config = Self.settings(path, port: port)
             session.launchSettings = config
+            let pathStart = ContinuousClock.now
+            defer { pathSeconds[path.key] = Double((ContinuousClock.now - pathStart).components.attoseconds) / 1e18 +
+                Double((ContinuousClock.now - pathStart).components.seconds) }
             var timeouts = 0
             for request in list.requests {
                 // A path that keeps timing out, or the whole run going long, stops here and says so.
@@ -621,6 +661,12 @@ final class FirstTryBenchmark: XCTestCase {
                     break
                 }
                 var cell = Cell()
+                if path.shapes.count > 1, path.kind == .session, reachedModel[path.provider]?.contains(request.id) != true {
+                    cell.outcomes = path.shapes.map { _ in .skipped }
+                    cell.details = path.shapes.map { _ in "no model call on the line" }
+                    table[request.id, default: [:]][path.key] = cell
+                    continue
+                }
                 let forms = path.allForms ? request.forms : [request.say]
                 for (index, form) in forms.enumerated() {
                     for shape in path.shapes {
@@ -631,6 +677,9 @@ final class FirstTryBenchmark: XCTestCase {
                                                 recorder: recorder, server: server, list: byID)
                             if run.reviewed != nil { reviews += 1 }
                             if run.timedOut { timeouts += 1 }
+                            if index == 0, !path.screen, shape == .ideal, !run.calls.isEmpty {
+                                reachedModel[path.provider, default: []].insert(request.id)
+                            }
                             if path.key == "off" {
                                 if index == 0 { cell.heard = run.heard == "complete" ? "S" : run.heard == "filler" ? "F" : "D" }
                                 if run.heard == "complete" { cell.heardForms += 1 }
@@ -697,7 +746,7 @@ final class FirstTryBenchmark: XCTestCase {
                    "chat = OpenAI compatible, anth = Anthropic Messages, gem = Gemini, cust = Custom JSON.")
         out.append("Cell: outcome of the line itself, then RIGHT forms/all forms. R right, r decided right but needs a window " +
                    "these tests cannot see, W wrong, X refused, M needs model, U not reachable by the model instructions, " +
-                   "N not done, . not scored")
+                   "N not done, . not scored (messy: the line reached no model, so the reply shape changes nothing)")
         out.append("voice: whether the listener submits the words at the end of speech (S) or keeps them as a draft (D) " +
                    "or drops them (F), then forms submitted/all forms. Words it does not submit score N in every column.")
         let keys = Self.paths.map(\.key).filter { !skipped.contains($0) }
@@ -741,7 +790,7 @@ final class FirstTryBenchmark: XCTestCase {
         }
         for key in keys {
             let seen = (contracts[key] ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key) ×\($0.value)" }
-            out.append("\(key) model instructions seen: " + (seen.isEmpty ? "none" : seen.joined(separator: ", ")))
+            out.append("\(key) \(Int(pathSeconds[key] ?? 0)) s, model instructions seen: " + (seen.isEmpty ? "none" : seen.joined(separator: ", ")))
         }
         if !skipped.isEmpty { out.append("SKIPPED (time budget): " + skipped.joined(separator: ", ")) }
         if !truncated.isEmpty { out.append("TRUNCATED: " + truncated.joined(separator: ", ")) }

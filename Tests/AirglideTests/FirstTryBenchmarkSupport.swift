@@ -446,6 +446,9 @@ final class FixtureModelServer: @unchecked Sendable {
             }
             listener.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
             listener.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 10) {
+                if once.claim() { continuation.resume(throwing: URLError(.timedOut)) }
+            }
         }
     }
 

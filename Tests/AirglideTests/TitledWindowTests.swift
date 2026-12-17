@@ -119,7 +119,9 @@ final class TitledWindowTests: XCTestCase {
     /// Top 50, four rows of 60 with 16 between them, bottom 40, and 16 on each side of the middle.
     @MainActor
     func testScrollingMiddleShowsEveryRowWhenThereIsRoom() {
-        XCTAssertEqual(idealHeight(stack(maxHeight: nil)), 50 + 4 * 60 + 3 * 16 + 40 + 2 * 16, accuracy: 0.5)
+        // 50 + 4 * 60 + 3 * 16 + 40 + 2 * 16
+        let whole: CGFloat = 410
+        XCTAssertEqual(idealHeight(stack(maxHeight: nil)), whole, accuracy: 0.5)
         XCTAssertEqual(idealHeight(stack(maxHeight: 2000)), 410, accuracy: 0.5)
     }
 
@@ -127,7 +129,9 @@ final class TitledWindowTests: XCTestCase {
     func testScrollingMiddleTakesTheRoomLeftAndNeverCollapses() {
         XCTAssertEqual(idealHeight(stack(maxHeight: 300)), 300, accuracy: 0.5)
         // Less room than the top and bottom need: the middle keeps its smallest height and the stack grows past the room.
-        XCTAssertEqual(idealHeight(stack(maxHeight: 100)), 50 + 120 + 40 + 2 * 16, accuracy: 0.5)
+        // 50 + 120 + 40 + 2 * 16
+        let grown: CGFloat = 242
+        XCTAssertEqual(idealHeight(stack(maxHeight: 100)), grown, accuracy: 0.5)
     }
 
     // MARK: - The setup view

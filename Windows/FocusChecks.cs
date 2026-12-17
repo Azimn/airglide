@@ -38,12 +38,18 @@ static class FocusChecks
     static void Send(params Injection[] inputs) => SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Injection>());
 
     // A click of the left button at a point on the screen, as from a mouse.
-    static void Click(Point at)
+    internal static void Click(Point at)
+    {
+        Move(at);
+        Send(new Injection { Type = 0, MouseFlags = 0x0002 }, new Injection { Type = 0, MouseFlags = 0x0004 });
+    }
+
+    // The pointer moved to a point on the screen, as by a hand on the mouse.
+    internal static void Move(Point at)
     {
         int left = GetSystemMetrics(76), top = GetSystemMetrics(77), width = GetSystemMetrics(78), height = GetSystemMetrics(79);
         Send(new Injection { Type = 0, Dx = (int)Math.Ceiling((at.X - left) * 65536.0 / width), Dy = (int)Math.Ceiling((at.Y - top) * 65536.0 / height),
             MouseFlags = 0x0001 | 0x4000 | 0x8000 });
-        Send(new Injection { Type = 0, MouseFlags = 0x0002 }, new Injection { Type = 0, MouseFlags = 0x0004 });
     }
 
     // A key or a chord such as Alt+A, as from a keyboard.
@@ -60,7 +66,7 @@ static class FocusChecks
         Chord(Enter);
     }
 
-    static string Describe(nint window)
+    internal static string Describe(nint window)
     {
         if (window == 0) return "none";
         GetWindowThreadProcessId(window, out int pid);
@@ -137,7 +143,7 @@ static class FocusChecks
 
     internal static string Text(nint window) => ActionExecutionChecks.NotepadText(window).Replace("\r\n", "⏎");
 
-    static string Title(nint window)
+    internal static string Title(nint window)
     {
         var text = new StringBuilder(256);
         GetWindowTextW(window, text, text.Capacity);

@@ -289,6 +289,8 @@ final class ListeningTests: XCTestCase {
 
     func testCompleteCommandRunsAfterThePause() async throws {
         let (session, mic) = try await listen()
+        // With the command pause off, as with --command-pause-ms at the pause, every request waits the pause.
+        session.listeningTiming.commandPause = nil
         mic.partial("Can you hear me?")
         try await mic.sound(0.004, for: .milliseconds(500))
         XCTAssertEqual(session.workers.count, 0, "The words are judged only after the pause.")
@@ -505,8 +507,37 @@ final class ListeningTests: XCTestCase {
         session.stop()
     }
 
+    func testHearingCheckRunsAtTheCommandPause() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Can you hear me?")
+        try await mic.sound(0.004, for: .milliseconds(250))
+        XCTAssertNil(session.reply, "Not before the command pause.")
+        try await mic.sound(0.004, for: .milliseconds(400))
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you", "Within 0.65 s: the command pause, not the pause.")
+        session.stop()
+    }
+
+    func testWhatRunsAfterTheCommandPause() throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        defer { session.stop() }
+        for words in ["Scroll down.", "scroll up", "page down", "new tab", "open a new tab", "next tab", "go back",
+                      "zoom in", "select all", "copy that", "undo that", "reload the page", "press escape",
+                      "Can you hear me?", "show my files", "make it a pie chart", "Make it a bar chart.", "check my setup",
+                      "scroll down please"] {
+            XCTAssertTrue(session.endsAsSaid(words), words)
+        }
+        for words in ["copy", "undo", "paste it here", "cut that", "close this tab", "close the window", "quit the app",
+                      "save the file", "press return", "press enter", "press tab", "press delete", "open calculator",
+                      "switch to Safari", "type hello", "click Save", "press 7 8 9", "what is 2 plus 2", "go back one page",
+                      "make a bar chart of 4 8 and 15", "stop", "what's missing", "write a note saying hello",
+                      "make it bigger", "scroll down and"] {
+            XCTAssertFalse(session.endsAsSaid(words), words)
+        }
+    }
+
     func testFinalWithTheSameWordsDoesNotRestartThePause() async throws {
         let (session, mic) = try await listen()
+        session.listeningTiming.commandPause = nil
         mic.partial("Can you hear me?")
         try await mic.sound(0.004, for: .milliseconds(500))
         mic.final("Can you hear me?")
@@ -532,6 +563,8 @@ private struct Timeline {
     var now: ContinuousClock.Instant
     /// Short commands the session recognizes on their own.
     var known: Set<String> = ["open notes", "make it bigger", "write hello", "stop listening"]
+    /// Built-in commands complete as said, which run after the command pause.
+    var quick: Set<String> = []
 
     init() {
         now = start
@@ -540,7 +573,9 @@ private struct Timeline {
     var elapsed: Duration { now - start }
 
     mutating func partial(_ words: String, final: Bool = false) {
-        endpoint.hear(words, at: now, final: final)
+        let quick = self.quick
+        endpoint.hear(words, at: now, final: final,
+                      endsAsSaid: { quick.contains(TaskCompleteness.words($0).joined(separator: " ")) })
     }
 
     mutating func sound(_ level: Double, for milliseconds: Int) {
@@ -951,6 +986,113 @@ final class VoiceEndpointTests: XCTestCase {
         XCTAssertEqual(timing.stall, .seconds(2))
         XCTAssertEqual(timing.hold, .seconds(8))
         XCTAssertEqual(timing.ceiling, .seconds(60))
+        XCTAssertEqual(timing.commandPause, .milliseconds(400))
+    }
+
+    /// A timeline where these words are built-in commands complete as said.
+    private func timeline(quick: Set<String>, known: Set<String> = []) -> Timeline {
+        var line = Timeline()
+        line.quick = quick
+        line.known.formUnion(quick.union(known))
+        return line
+    }
+
+    func testCompleteBuiltInRunsAtTheCommandPause() {
+        for words in ["scroll down", "make it a pie chart", "Scroll down."] {
+            var line = timeline(quick: ["scroll down", "make it a pie chart"])
+            line.partial(words)
+            line.silence(for: 2000)
+            XCTAssertEqual(line.commands, [words], words)
+            XCTAssertEqual(line.submittedAt, [.milliseconds(400)], words)
+        }
+    }
+
+    func testOpeningAnAppKeepsThePauseSoTheRestJoinsIt() {
+        // "Open calculator" is no command complete as said: "and add 2 and 2" 500 ms later is the same request.
+        var line = timeline(quick: [], known: ["open calculator"])
+        line.partial("open calculator")
+        line.silence(for: 500)
+        line.partial("open calculator and add 2 and 2")
+        line.silence(for: 2000)
+        XCTAssertEqual(line.commands, ["open calculator and add 2 and 2"])
+    }
+
+    func testWhatTheRestDoesAfterACommandPause() {
+        // Closing keeps the pause, so "and the next one" 600 ms later joins it, as before.
+        var close = timeline(quick: [], known: ["close this tab"])
+        close.partial("close this tab")
+        close.silence(for: 600)
+        close.partial("close this tab and the next one")
+        close.silence(for: 2000)
+        XCTAssertEqual(close.commands, ["close this tab and the next one"])
+        // A command complete as said runs at the command pause, and words 600 ms later are a request of their own.
+        var scroll = timeline(quick: ["scroll down"])
+        scroll.partial("scroll down")
+        scroll.silence(for: 600)
+        XCTAssertEqual(scroll.commands, ["scroll down"])
+        scroll.endpoint.newTranscript()
+        scroll.partial("and the next one")
+        scroll.silence(for: 2000)
+        XCTAssertEqual(scroll.commands, ["scroll down", "and the next one"])
+    }
+
+    func testTypingKeepsThePause() {
+        var line = timeline(quick: [], known: ["type hello"])
+        line.partial("type hello")
+        line.silence(for: 2000)
+        XCTAssertEqual(line.submittedAt, [.milliseconds(800)])
+    }
+
+    func testBreathInsideACommandDoesNotSplitIt() {
+        var line = timeline(quick: ["scroll down", "scroll down a page"])
+        line.sound(0.01, for: 200)
+        line.partial("scroll")
+        line.sound(0.4, for: 300)
+        line.sound(0.01, for: 350)
+        line.partial("scroll down")
+        line.sound(0.4, for: 300)
+        // A breath of 350 ms is shorter than the command pause.
+        line.sound(0.01, for: 350)
+        line.partial("scroll down a page")
+        line.sound(0.4, for: 300)
+        line.sound(0.01, for: 2000)
+        XCTAssertEqual(line.commands, ["scroll down a page"])
+    }
+
+    func testCommandPauseOnlyRunsACompleteCommand() {
+        // Words taken for a built-in whose parser does not take them wait for the usual pause.
+        var line = Timeline()
+        line.quick = ["full screen"]
+        line.partial("full screen")
+        line.silence(for: 2000)
+        XCTAssertEqual(line.commands, ["full screen"])
+        XCTAssertEqual(line.submittedAt, [.milliseconds(800)])
+        // Words after a held fragment wait the usual pause too.
+        var held = timeline(quick: ["can you scroll down"])
+        held.partial("can you")
+        held.silence(for: 1000)
+        held.partial("can you scroll down")
+        held.silence(for: 2000)
+        XCTAssertEqual(held.submittedAt, [.milliseconds(1800)])
+    }
+
+    func testCommandPauseCanBeSetOrTurnedOffForOneLaunch() {
+        let usual = VoiceEndpoint.Timing()
+        XCTAssertEqual(usual.withCommandPause(nil), usual)
+        XCTAssertEqual(usual.withCommandPause("450").commandPause, .milliseconds(450))
+        XCTAssertEqual(usual.withCommandPause("100").commandPause, .milliseconds(300), "Never under 300 ms.")
+        XCTAssertNil(usual.withCommandPause("800").commandPause, "At the pause it is off.")
+        XCTAssertNil(usual.withCommandPause("1500").commandPause)
+        XCTAssertEqual(usual.withCommandPause("soon"), usual)
+        XCTAssertEqual(VoiceEndpoint.Timing.withPause("500").withCommandPause("450").commandPause, .milliseconds(450))
+        XCTAssertNil(VoiceEndpoint.Timing.withPause("400").withCommandPause("450").commandPause)
+
+        // Off, the same words run exactly as before: after the pause.
+        var off = timeline(quick: ["scroll down"])
+        off.endpoint = VoiceEndpoint(timing: usual.withCommandPause("800"))
+        off.partial("scroll down")
+        off.silence(for: 2000)
+        XCTAssertEqual(off.submittedAt, [.milliseconds(800)])
     }
 
     func testHoldCanBeSetForOneLaunch() {

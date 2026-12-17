@@ -468,7 +468,7 @@ final class Session: ObservableObject {
     private func collect(_ words: String, at now: ContinuousClock.Instant, final: Bool) {
         let opening = !endpoint.isOpen
         if opening { AppCatalog.refreshIfStale() }
-        guard endpoint.hear(words, at: now, final: final) else { return }
+        guard endpoint.hear(words, at: now, final: final, endsAsSaid: { self.endsAsSaid($0) }) else { return }
         // "Stop listening" acts at once, also when said after words that wait for the rest.
         if let stop = [endpoint.text, endpoint.afterHeld].compactMap({ $0 }).first(where: Self.stopsListening) {
             _ = endpoint.finish()
@@ -560,6 +560,31 @@ final class Session: ObservableObject {
                 && !TaskCompleteness.openEndings.contains(last)
         default: return false
         }
+    }
+
+    /// True for a built-in command that is complete as said and that nothing natural goes on from, so it runs after the
+    /// shorter command pause: the hearing check, showing files, the setup check, a chart restyle that names its kind,
+    /// and a shortcut phrase of two words or more that moves, views, copies, undoes or switches tabs. Everything else
+    /// keeps the usual pause: an app to open or switch to ("open Calculator" goes on with "and …"), free text to
+    /// type, write, click or find, any number, a single word ("copy" can take what to copy), and shortcuts that
+    /// close, quit, save, paste, cut, delete, press return or tab, since "close the tab" can go on "in Chrome".
+    func endsAsSaid(_ input: String) -> Bool {
+        let prompt = DisplayRequest(Assignment(input).prompt).prompt
+        // More numbers may follow any number: a chart of numbers, a sum, Calculator keys, a time.
+        let words = TaskCompleteness.words(prompt)
+        guard !words.isEmpty, !words.contains(where: SpokenNumbers.isNumberWord) else { return false }
+        if HearingCheck.matches(prompt, parallel: false) { return true }
+        if let shortcut = ShortcutRequest(prompt), words.count >= 2 {
+            switch shortcut.intent {
+            case .keys(let key):
+                return !key.changesFilesOrApps && !["v", "x", "return", "tab", "delete"].contains(key.key)
+            case .reload, .back, .forward, .nextTab, .previousTab: return true
+            case .closeTab, .closeWindow, .quit: return false
+            }
+        }
+        if let command = MacCommand.direct(prompt) { return [.reveal, .bar, .donut, .pie].contains(command.action) }
+        return SetupCheck.matches(prompt)
+            && CommandPhrase.normalized(prompt).replacingOccurrences(of: "set up", with: "setup").contains("setup")
     }
 
     private func voiceCommand(_ words: String, heard spoken: String? = nil) {

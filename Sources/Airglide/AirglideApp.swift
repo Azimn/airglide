@@ -216,9 +216,18 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         menu()
         shortcuts()
         if windowReport {
-            NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
                 let point = event.window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? NSEvent.mouseLocation
-                self?.report(event.window, "mouse down at \(Int(point.x)),\(Int(point.y))")
+                var target = "no view"
+                // The view AppKit gives the click to: the window's frame view hit-tests in window coordinates.
+                if let frameView = event.window?.contentView?.superview, let hit = frameView.hitTest(event.locationInWindow) {
+                    let box = hit.convert(hit.bounds, to: nil)
+                    let name = String(String(describing: type(of: hit)).prefix(60))
+                    target = "view \(name) at \(Int(box.minX)),\(Int(box.minY)) \(Int(box.width))x\(Int(box.height)) in the window, "
+                        + "accepts first mouse \(hit.acceptsFirstMouse(for: event))"
+                }
+                let kind = event.type == .leftMouseDown ? "mouse down" : "mouse up"
+                self?.report(event.window, "\(kind) at \(Int(point.x)),\(Int(point.y)) on \(target)")
                 return event
             }
         }

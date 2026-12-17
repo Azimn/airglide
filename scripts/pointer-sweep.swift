@@ -617,19 +617,11 @@ func walkthroughControl(_ window: AXUIElement) -> (element: AXUIElement, ancesto
     axFind(window) { axText($0).contains("Quick walkthrough") }
 }
 
-/// Where to click the walkthrough control: the disclosure triangle beside or inside it when there is one,
-/// otherwise the start of its row, where the chevron sits, just before a bare label.
+/// Where to click the walkthrough control: the middle of the element the accessibility tree gives for it.
+/// Its left part can lie in the window's padding, outside what is drawn.
 func walkthroughPoint(_ control: (element: AXUIElement, ancestors: [AXUIElement])) -> CGPoint? {
-    let scope = control.ancestors.last ?? control.element
-    if let triangle = axFind(scope, { axString($0, kAXRoleAttribute) == kAXDisclosureTriangleRole })?.element,
-       let box = axFrame(triangle), box.width > 0 {
-        return CGPoint(x: box.minX + min(8, box.width / 2), y: box.midY)
-    }
-    guard let box = axFrame(control.element), box.width > 0 else { return nil }
-    if axString(control.element, kAXRoleAttribute) == kAXStaticTextRole {
-        return CGPoint(x: box.minX - 8, y: box.midY)
-    }
-    return CGPoint(x: box.minX + min(8, box.width / 2), y: box.midY)
+    guard let box = axFrame(control.element), box.width > 0, box.height > 0 else { return nil }
+    return CGPoint(x: box.midX, y: box.midY)
 }
 
 /// The part of the window where the control can be seen: inside its scroll area if it sits in one, and on the display.
@@ -692,12 +684,23 @@ func checkSetupWindow() {
     }
     var buttons: [String] = []
     _ = axFind(element) { node in
-        if axString(node, kAXRoleAttribute) == kAXButtonRole { buttons.append("\"\(axText(node).prefix(40))\"") }
+        if axString(node, kAXRoleAttribute) == kAXButtonRole {
+            buttons.append("\"\(axText(node).prefix(40))\" at \(axFrame(node).map(describe) ?? "?")")
+        }
         return false
     }
     print("sweep: buttons in the first-run window: \(buttons.prefix(16).joined(separator: ", "))")
 
-    guard var control = walkthroughControl(element) else {
+    var found = walkthroughControl(element)
+    if found == nil, let area = axFind(element, { axString($0, kAXRoleAttribute) == kAXScrollAreaRole })?.element,
+       let box = axFrame(area) {
+        print("sweep: the walkthrough control is not in the accessibility tree; scrolling the window's scroll area")
+        for lines in [Int32(-10), 10] where found == nil {
+            scroll(at: CGPoint(x: box.midX, y: box.midY), lines: lines)
+            found = walkthroughControl(element)
+        }
+    }
+    guard var control = found else {
         fail("the walkthrough control is not in the first-run window's accessibility tree")
         return
     }

@@ -14,6 +14,8 @@ struct Desktop {
         bounds = CGDisplayBounds(id)
         frame = screen.frame
         driver = LiveDesktopDriver()
+        // From the first screen on, Airglide notes when its own windows take the keyboard.
+        OwnKeyboard.shared.start()
     }
 
     init(
@@ -479,14 +481,20 @@ struct Desktop {
     static let keyboardWait: Duration = .milliseconds(600)
 
     /// A posted key goes to the app that has the keyboard. With the app in front, keys are sent at once, except while
-    /// one of Airglide's own windows still holds the keyboard: then it gets a short while to let go. Only an app that
-    /// is not in front is asked to come forward, since asking the front app can move the keyboard elsewhere.
+    /// one of Airglide's own windows holds the keyboard, or took it and may still hold it: then that window lets go,
+    /// the app is asked to take the keyboard back, and it gets a short while to do so. An app that is not in front is
+    /// asked to come forward. The front app is not asked otherwise, since that can move the keyboard elsewhere.
     /// When the keyboard's owner cannot be told, nothing waits for it: the key is sent and the check after it decides
     /// what is said. Every wait ends within `keyboardWait`.
     @MainActor
     func giveKeyboard(to pid: pid_t) async throws {
         let deadline = ContinuousClock.now + Self.keyboardWait
         var asked = false
+        if let released = driver.releaseOwnKeyboard() {
+            KeyReport.write("\(released); asking the app to take the keyboard", code: 0, modifiers: [], pid: pid)
+            driver.bringToFront(pid: pid)
+            asked = true
+        }
         while true {
             let owner = driver.keyboardFocusPID()
             if driver.frontmostPID() == pid {
@@ -500,6 +508,13 @@ struct Desktop {
                     KeyReport.write("keyboard reported with pid \(owner) while the app is in front, sending anyway; "
                                     + "the check after the key decides", code: 0, modifiers: [], pid: pid)
                     return
+                }
+                // Airglide itself has the keyboard: only the app taking it back ends that.
+                if !asked {
+                    KeyReport.write("Airglide has the keyboard; asking the app to take it", code: 0, modifiers: [], pid: pid)
+                    _ = driver.releaseOwnKeyboard()
+                    driver.bringToFront(pid: pid)
+                    asked = true
                 }
             } else if !asked {
                 KeyReport.write("asking the app to come to the front", code: 0, modifiers: [], pid: pid)
@@ -566,13 +581,36 @@ struct Desktop {
 
     /// Presses a key: one key-down with the modifier flags, a short hold, one key-up with the same flags.
     /// A key that went down always comes up, even when the press is stopped during the hold.
+    /// A key that comes back to Airglide itself reached nothing else: the app is asked to take the keyboard and the key
+    /// is pressed once more. When it comes back again, nothing was pressed, and the error says so.
     @MainActor
-    private func pressKey(_ code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar] = [], for pid: pid_t) async throws {
-        KeyReport.write("before", code: code, modifiers: modifiers, pid: pid)
-        try driver.postKeyDown(code: code, modifiers: modifiers, units: units)
-        try? await Task.sleep(for: KeyStroke.hold)
-        try driver.postKeyUp(code: code, modifiers: modifiers, units: units)
-        KeyReport.write("after", code: code, modifiers: modifiers, pid: pid)
+    func pressKey(_ code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar] = [], for pid: pid_t,
+                  note: String? = nil) async throws {
+        for attempt in 1...2 {
+            let echo = driver.watchOwnKeys(code: code)
+            defer { echo.stop() }
+            KeyReport.write("before", code: code, modifiers: modifiers, pid: pid, note: note)
+            try driver.postKeyDown(code: code, modifiers: modifiers, units: units)
+            try? await Task.sleep(for: KeyStroke.hold)
+            try driver.postKeyUp(code: code, modifiers: modifiers, units: units)
+            let cameBack = echo.cameBack
+            KeyReport.write("after", code: code, modifiers: modifiers, pid: pid,
+                            note: (note.map { $0 + ", " } ?? "") + "came back to Airglide \(cameBack ? "yes" : "no")")
+            guard cameBack else { return }
+            let name = driver.appName(pid: pid) ?? "the app"
+            guard attempt == 1 else {
+                throw UserIssue("The keyboard stayed with Airglide, so nothing was pressed in \(name). Click \(name), then try again.")
+            }
+            _ = driver.releaseOwnKeyboard()
+            driver.bringToFront(pid: pid)
+            let deadline = ContinuousClock.now + Self.keyboardWait
+            while driver.frontmostPID() != pid || driver.keyboardFocusPID() == getpid() {
+                guard ContinuousClock.now < deadline else {
+                    throw UserIssue("Couldn’t bring \(name) to the front, so nothing was pressed.")
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
     }
 
     /// Types text into the app: into its focused field over Accessibility, or else one character at a time as keys,

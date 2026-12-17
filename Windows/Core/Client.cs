@@ -61,15 +61,28 @@ sealed partial class Provider
         object? reply = null, string workspace = "", CancellationToken token = default, bool act = false)
     {
         string instruction = Instruction(prompt, previous, history, Settings.Control, reply, workspace, jpeg.Length > 0, act);
-        using var request = Request(instruction, jpeg);
-        return Decode(await Send(request, token, jpeg.Length > 0));
+        return Decode(await Ask(instruction, jpeg, token));
     }
 
     /// One local tool command for a request, from the tools' contract and their last output.
-    public async Task<Step> Plan(string request, string context, CancellationToken token = default)
+    public async Task<Step> Plan(string request, string context, CancellationToken token = default) =>
+        Decode(await Ask(Tools.Instructions + "\nLast output: " + context + "\nUser: " + request, Array.Empty<byte>(), token), true);
+
+    // Sends a prompt. When the server refuses an optional body field, the request goes again without it, once for each
+    // field, and the shape the server takes is kept for this profile.
+    async Task<byte[]> Ask(string prompt, byte[] jpeg, CancellationToken token)
     {
-        using var message = Request(Tools.Instructions + "\nLast output: " + context + "\nUser: " + request, Array.Empty<byte>());
-        return Decode(await Send(message, token), true);
+        var tried = new HashSet<string>();
+        while (true)
+        {
+            using var request = Request(prompt, jpeg);
+            try { return await Send(request, token, jpeg.Length > 0); }
+            catch (UserIssue issue) when (issue.InnerException is ParameterRefused refused && Settings.Kind == Profile.Tools &&
+                tried.Add(refused.Field) && BodyShape.For(Settings).Without(refused.Field) is { } shape)
+            {
+                BodyShape.Learn(Settings, shape);
+            }
+        }
     }
 
     async Task<byte[]> Send(HttpRequestMessage request, CancellationToken token, bool picture = false)
@@ -114,7 +127,9 @@ sealed partial class Provider
                     throw new UserIssue(NoPictures, new PicturesRefused());
                 }
                 var outcome = ProviderLimitParser.Classify(response, data, Settings.Kind);
-                throw ProviderLimitParser.UserIssue(outcome) ?? new UserIssue($"API returned HTTP {status}.");
+                var issue = ProviderLimitParser.UserIssue(outcome) ?? new UserIssue($"API returned HTTP {status}.");
+                if (ParameterRefusal.Refused(status, data) is { } field) throw new UserIssue(issue.Message, new ParameterRefused(field));
+                throw issue;
             }
             return data;
         }
@@ -190,17 +205,27 @@ sealed partial class Provider
             return Result(ProbeStatus.Verified, null, 0, "Offline preview runs locally without a remote endpoint.", true);
 
         const string probePrompt = """Reply with exactly {"action":"done","message":"ok"} and no other text.""";
-        using var probeRequest = Request(probePrompt, Array.Empty<byte>());
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, timeout)));
         var started = Stopwatch.StartNew();
+        var tried = new HashSet<string>();
         try
         {
-            using var response = await session.SendAsync(probeRequest, limit.Token);
-            byte[] data = await response.Content.ReadAsByteArrayAsync(limit.Token);
+            byte[] data;
+            int status;
+            // A server that refuses an optional body field is asked again without it, as a request would be.
+            while (true)
+            {
+                using var probeRequest = Request(probePrompt, Array.Empty<byte>());
+                using var response = await session.SendAsync(probeRequest, limit.Token);
+                data = await response.Content.ReadAsByteArrayAsync(limit.Token);
+                status = (int)response.StatusCode;
+                if (Settings.Kind != Profile.Tools || ParameterRefusal.Refused(status, data) is not { } field || !tried.Add(field) ||
+                    BodyShape.For(Settings).Without(field) is not { } shape) break;
+                BodyShape.Learn(Settings, shape);
+            }
             token.ThrowIfCancellationRequested();
             int latencyMs = (int)started.ElapsedMilliseconds;
-            int status = (int)response.StatusCode;
             switch (status)
             {
                 case >= 200 and <= 299:
@@ -310,13 +335,18 @@ sealed partial class Provider
             case Profile.Demo:
                 throw new UserIssue("Select a provider.");
             case Profile.Tools:
-                body = new JsonObject
-                {
-                    ["model"]=model, ["temperature"]=0, ["max_tokens"]=640,
-                    ["messages"]=new JsonArray(Message(prompt)),
-                    ["response_format"]=new JsonObject { ["type"]="json_object" }
-                };
+            {
+                var shape = BodyShape.For(Settings);
+                var fields = new JsonObject { ["model"]=model };
+                if (shape.Temperature) fields["temperature"] = 0;
+                // A reasoning model spends completion tokens on thinking before its one action, so it gets room for both.
+                if (shape.CompletionTokens) fields["max_completion_tokens"] = 4096;
+                else fields["max_tokens"] = 640;
+                fields["messages"] = new JsonArray(Message(prompt));
+                if (shape.JsonMode) fields["response_format"] = new JsonObject { ["type"]="json_object" };
+                body = fields;
                 break;
+            }
             case Profile.Anthropic:
             {
                 auth = "x-api-key";
@@ -519,7 +549,6 @@ sealed partial class Provider
     public static async Task<Step> Next(Profile p, string prompt, string image, CancellationToken token)
     {
         var client = await Load(p, token);
-        using var request = client.Request(prompt, Convert.FromBase64String(image));
-        return client.Decode(await client.Send(request, token), p.Kind == Profile.Tools);
+        return client.Decode(await client.Ask(prompt, Convert.FromBase64String(image), token), p.Kind == Profile.Tools);
     }
 }

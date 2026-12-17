@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 
@@ -86,8 +87,73 @@ static class PictureRefusal
     public static bool Matches(string body) => patterns.Any(pattern => pattern.IsMatch(body));
 }
 
+/// The optional fields of a Chat Completions body that some servers refuse, and the wordings they refuse them with.
+static class ParameterRefusal
+{
+    public static readonly string[] Fields = { "max_tokens", "max_completion_tokens", "temperature", "response_format" };
+
+    // OpenAI: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."
+    // and "Unsupported value: 'temperature' does not support 0 with this model." vLLM: "Extra inputs are not permitted".
+    // LM Studio: "'response_format.type' must be 'json_schema' or 'text'". Azure: "Unrecognized request argument supplied".
+    public static readonly string[] Wordings =
+    {
+        "unsupported", "not supported", "does not support", "unrecognized", "unknown parameter", "unknown field", "not permitted",
+        "extra_forbidden", "not allowed", "must be"
+    };
+
+    /// The field a refused request names, or nothing. OpenAI names it in error.param; otherwise the first field the message names.
+    public static string? Refused(int status, byte[] body)
+    {
+        if (status is not (400 or 422)) return null;
+        string text = Encoding.UTF8.GetString(body).ToLowerInvariant();
+        if (!Wordings.Any(text.Contains)) return null;
+        if (Param(body) is { } named && Fields.Contains(named)) return named;
+        return Fields.Select(field => (Field: field, Found: Regex.Match(text, $@"(?<![a-z_]){field}(?![a-z_])", RegexOptions.CultureInvariant)))
+            .Where(item => item.Found.Success).OrderBy(item => item.Found.Index).Select(item => item.Field).FirstOrDefault();
+    }
+
+    static string? Param(byte[] body)
+    {
+        try { return JsonNode.Parse(body)?["error"]?["param"]?.GetValue<string>(); }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException or FormatException) { return null; }
+    }
+}
+
+/// The optional fields a Windows tools request carries. api.openai.com takes max_completion_tokens for every chat model,
+/// and its reasoning models take no other limit; other servers start with the long-standing max_tokens. A shape a server
+/// asked for is kept for that profile until Airglide quits.
+sealed record BodyShape(bool CompletionTokens, bool Temperature = true, bool JsonMode = true)
+{
+    static readonly ConcurrentDictionary<string, BodyShape> learned = new();
+
+    public static BodyShape For(Profile settings) =>
+        learned.TryGetValue(Provider.Key(settings), out var shape) ? shape : new(OpenAI(settings));
+
+    static bool OpenAI(Profile settings) =>
+        Uri.TryCreate(settings.Endpoint.Trim(), UriKind.Absolute, out var url) && url.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase);
+
+    public static void Learn(Profile settings, BodyShape shape) => learned[Provider.Key(settings)] = shape;
+
+    /// The shape without a refused field, the token limit under its other name, or nothing when it doesn't send that field.
+    public BodyShape? Without(string field) => field switch
+    {
+        "max_tokens" when !CompletionTokens => this with { CompletionTokens = true },
+        "max_completion_tokens" when CompletionTokens => this with { CompletionTokens = false },
+        "temperature" when Temperature => this with { Temperature = false },
+        "response_format" when JsonMode => this with { JsonMode = false },
+        _ => null
+    };
+}
+
 /// Marks a refused request whose model takes no pictures. It travels as the inner exception of the UserIssue.
 sealed class PicturesRefused : Exception
 {
     public PicturesRefused() : base("The model takes no pictures.") { }
+}
+
+/// Marks a refused request that names one optional body field. It travels as the inner exception of the UserIssue.
+sealed class ParameterRefused : Exception
+{
+    public string Field { get; }
+    public ParameterRefused(string field) : base("The server refused " + field + ".") => Field = field;
 }

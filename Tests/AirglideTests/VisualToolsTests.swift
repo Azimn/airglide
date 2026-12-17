@@ -627,7 +627,9 @@ final class VisualToolsTests: XCTestCase {
         var wide = LiveDiagram()
         wide.start()
         for step in 1...6 { try wide.ingest(label: "Step \(step)", parentLabel: "Plan") }
-        XCTAssertEqual(wide.viewport.width, 6 * 196 + 5 * 32 + 2 * 48, accuracy: 0.001)
+        // Six cards and five gaps between the margins.
+        let wideCanvas: CGFloat = 6 * 196 + 5 * 32 + 2 * 48
+        XCTAssertEqual(wide.viewport.width, wideCanvas, accuracy: 0.001)
         let steps = wide.nodes.filter { $0.parentID != nil }
         XCTAssertEqual(steps.map(\.label), (1...6).map { "Step \($0)" })
         XCTAssertEqual(steps.map(\.frame.minX), steps.map(\.frame.minX).sorted())

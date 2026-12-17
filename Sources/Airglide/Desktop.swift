@@ -91,6 +91,7 @@ struct Desktop {
         try Task.checkCancellation()
         let validated = try input.validated()
         try validateTarget(pid: pid, takeover: takeover)
+        if validated.postsKeys { try await giveKeyboard(to: pid) }
         Timings.acted(.input)
 
         switch validated {
@@ -472,6 +473,59 @@ struct Desktop {
             metrics: tracker?.snapshot(),
             attempts: attempts
         )
+    }
+
+    /// How long an app has to take the keyboard after it is asked to.
+    static let keyboardWait: Duration = .milliseconds(600)
+
+    /// A posted key goes to the app that has the keyboard, which is not always the front app: one of Airglide's own
+    /// panels can hold it while another app stays in front, and a panel just hidden hands it back a moment later.
+    /// So the app is asked to take the keyboard and given a short while. If it still does not have it, nothing is
+    /// posted.
+    @MainActor
+    private func giveKeyboard(to pid: pid_t) async throws {
+        let deadline = ContinuousClock.now + Self.keyboardWait
+        var asked = false
+        while true {
+            // When the keyboard's owner cannot be told, the front app check above stands.
+            if driver.keyboardFocusPID().map({ $0 == pid }) ?? true { return }
+            guard ContinuousClock.now < deadline else {
+                throw UserIssue("Couldn’t bring \(driver.appName(pid: pid) ?? "the app") to the front, so nothing was pressed.")
+            }
+            if !asked {
+                driver.bringToFront(pid: pid)
+                asked = true
+            }
+            try await Task.sleep(for: .milliseconds(25))
+            try validateTarget(pid: pid, takeover: nil)
+        }
+    }
+
+    /// Presses a shortcut in the app and checks, where a cheap check exists, that it did what it is for: a tab or
+    /// window opened or closed, another tab came up, or the page moved.
+    @MainActor
+    func press(_ shortcut: KeyShortcut, for pid: pid_t, takeover: HumanTakeoverMonitor? = nil) async throws -> KeyOutcome {
+        let effect = shortcut.effect
+        let shapeBefore = effect.map { $0 != .pageMoved } == true ? driver.windowShape(pid: pid) : nil
+        let pixelsBefore = effect == .pageMoved && driver.isScreenCaptureAuthorized() ? (try? await thumbnail()) ?? [] : []
+        try await perform(shortcut.input, for: pid, takeover: takeover)
+        guard let effect else { return .unchecked }
+        if effect == .pageMoved {
+            guard !pixelsBefore.isEmpty else { return .unchecked }
+            let observation = try await observeChange(from: pixelsBefore, pid: pid, policy: .default, takeover: takeover)
+            switch observation.outcome {
+            case .changed: return .confirmed
+            case .stalled: return .unseen
+            default: return .unchecked
+            }
+        }
+        guard let before = shapeBefore else { return .unchecked }
+        let deadline = ContinuousClock.now + Self.keyboardWait
+        while true {
+            try await Task.sleep(for: .milliseconds(50))
+            if effect.seen(from: before, to: driver.windowShape(pid: pid)) { return .confirmed }
+            if ContinuousClock.now >= deadline { return .unseen }
+        }
     }
 
     @MainActor

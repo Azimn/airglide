@@ -98,6 +98,8 @@ final class Worker: Identifiable, ObservableObject {
     var followUps: [String] = []
     /// Requests that wait for the current task to end, oldest first.
     @Published private(set) var queue: [QueuedRequest] = []
+    /// The words of the request in hand as submitted, with the rest of "open Calculator and …" while that runs.
+    var inFlightInput = ""
     /// The pointer is over this assistant's panel.
     var hovered = false
     var tools = MacTools()

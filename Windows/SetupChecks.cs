@@ -14,9 +14,11 @@ static class SetupChecks
         public PermissionGrant Microphone = PermissionGrant.NotDetermined, Speech = PermissionGrant.NotDetermined,
             Shortcut = PermissionGrant.NeedsSettings;
         public bool Grants = true;
+        public MicrophoneAccess.Readings? Readings;
         public readonly List<string> Calls = new();
         public PermissionSnapshot Snapshot(bool requestedScreen,bool requestedControl) =>
-            new(Screen,Control,Microphone,Speech,requestedScreen,requestedControl) { Shortcut = Shortcut };
+            new(Screen,Control,Microphone,Speech,requestedScreen,requestedControl)
+                { Shortcut = Shortcut, MicrophoneReadings = Readings, Build = MicrophoneAccess.Build };
         public Task RequestMicrophone() { Calls.Add("mic"); Microphone = Grants ? PermissionGrant.Granted : PermissionGrant.Denied; return Task.CompletedTask; }
         public Task RequestRecognition() { Calls.Add("speech"); Speech = Grants ? PermissionGrant.Granted : PermissionGrant.NeedsSettings; return Task.CompletedTask; }
         public bool RequestAccessibility() { Calls.Add("control"); return Control = Grants; }
@@ -90,7 +92,7 @@ static class SetupChecks
     }
 
     /// Keeps a picture of a window with the check report, on runs that allow Airglide in captures.
-    static void Snap(Window window,string name)
+    internal static void Snap(Window window,string name)
     {
         if (!Environment.GetCommandLineArgs().Contains("--recordable") || window.Content is not FrameworkElement view) return;
         window.UpdateLayout();
@@ -243,105 +245,151 @@ static class SetupChecks
         }
     }
 
+    static IEnumerable<Window> Open() => Application.Current.Windows.Cast<Window>().Where(window => window.IsVisible);
+
+    static StackPanel? Gate(DependencyObject root,string name) =>
+        All<StackPanel>(root).FirstOrDefault(panel => AutomationProperties.GetName(panel) == name && Shown(panel));
+
     [Check]
-    static async Task FirstRunOffersEverythingTogether()
+    static async Task FirstRunIsOneCalmWindow()
     {
         var defaults = new UserDefaults();
-        var client = new ScriptedPermissionClient();
+        var client = new ScriptedPermissionClient { Screen = true, Control = true, Microphone = PermissionGrant.Denied,
+            Speech = PermissionGrant.Granted, Shortcut = PermissionGrant.Granted, Readings = new(null,null,"Deny",null,true) };
         var coordinator = new PermissionsCoordinator(client,defaults,TimeSpan.FromMilliseconds(20));
-        int closed = 0;
-        var window = new AccessSetup(() => closed++,coordinator,defaults);
-        window.Show();
+        var before = Open().ToHashSet();
+        var bar = new Bar(new());
         try
         {
+            // A fresh profile: the launch opens one window and nothing else, not even the mark.
+            bar.Launch(false,defaults,coordinator);
             await Task.Delay(150);
-            Checks.Check(PermissionKind.AllCases.All(kind => Says(window,kind.Title)) && Says(window,"Set up Airglide") &&
-                Named(window,"Set up all") != null && Named(window,"Skip for now") != null && Named(window,"Continue") != null,
-                "First run lists every gate with Set up all, Skip and Continue");
-            var refresh = Named(window,"Refresh")!; var skip = Named(window,"Skip for now")!; var go = Named(window,"Continue")!;
-            double X(Button b) => b.TranslatePoint(new Point(0,0),window).X;
-            var order = All<Button>(window).Where(Shown).ToList();
-            Checks.Check(X(refresh) < X(skip) && X(skip) < X(go) && order.IndexOf(refresh) < order.IndexOf(skip) && order.IndexOf(skip) < order.IndexOf(go),
-                "The footer reads Refresh, Skip for now, Continue, and Tab follows the same order");
-            Checks.Check(Says(window,"Available now: Typed prompts.") && coordinator.Snapshot.CanTypeCommands,
-                "Typed prompts are available before anything is granted");
-            var automatic = All<CheckBox>(window).Single();
-            Snap(window,"setup-first-run");
-            CheckLayout(window,"First-run setup");
-            Checks.Check(automatic.IsChecked == false && !AccessSetup.Automatic(defaults),"Automatic desktop approval starts off");
+            var opened = Open().Where(window => !before.Contains(window)).ToList();
+            var shown = opened.OfType<AccessSetup>().SingleOrDefault();
+            Checks.Check(opened.Count == 1 && shown is { Title: FirstRun.Title } && !bar.IsVisible,
+                $"A fresh profile opens exactly one window, “{FirstRun.Title}”, and the mark waits for it ({opened.Count} opened)");
+            var welcome = shown!;
+            Checks.Check(Says(welcome,FirstRun.Heading) && Says(welcome,FirstRun.Subheading) && Says(welcome,"Ctrl+Alt+G") &&
+                FirstRun.Examples.All(example => Says(welcome,FirstRun.Line(example))),
+                "It starts with what works now, with no model or key, and what to say or type");
+            Checks.Check(Says(welcome,FirstRun.WindowsHeading) && Gate(welcome,"Microphone: Off for desktop apps") != null &&
+                Says(welcome,MicrophoneAccess.Step(MicrophoneAccess.State.DesktopAppsOff,MicrophoneAccess.Build)) &&
+                Gate(welcome,"Speech files: Installed") != null && Gate(welcome,"Screen capture: On") != null &&
+                Gate(welcome,"Desktop control: On") != null && Gate(welcome,"Ctrl+Alt+G: On") != null &&
+                Named(welcome,"Open microphone settings") != null,
+                "Each gate Windows decides shows its state, the microphone its exact switch and its Settings button");
+            Checks.Check(Says(welcome,FirstRun.ModelHeading) && Says(welcome,"Credential Manager") && Named(welcome,"Add a model") != null,
+                "A model is offered as optional, with what it adds and where its key stays");
+            var start = Named(welcome,"Start");
+            Checks.Check(start is { IsDefault: true } && Says(welcome,FirstRun.Again) && Named(welcome,"Skip for now") == null &&
+                Named(welcome,"Set up all") == null,"One default Start button closes it, and the tray opens it again");
+            double Y(UIElement element) => element.TranslatePoint(new Point(0,0),welcome).Y;
+            var first = All<TextBlock>(welcome).First(block => block.Text.Contains(FirstRun.Examples[0].Request));
+            var order = All<Button>(welcome).Where(Shown).ToList();
+            var mic = Named(welcome,"Open microphone settings")!; var model = Named(welcome,"Add a model")!;
+            Checks.Check(Y(first) < Y(mic) && Y(mic) < Y(model) && Y(model) < Y(start!) &&
+                order.IndexOf(mic) < order.IndexOf(model) && order.IndexOf(model) < order.IndexOf(start!) &&
+                order.All(button => AutomationProperties.GetName(button).Length > 0 && button.Focusable && button.IsTabStop),
+                "Examples, Windows, model and Start read top to bottom, Tab follows the same order and every button has a name");
+            Snap(welcome,"first-run");
+            CheckLayout(welcome,"The first-run window");
 
-            // One item at a time, with a refusal that says how to recover.
-            client.Grants = false;
-            Click(window,"Enable Microphone");
-            await Task.Delay(50);
-            Checks.Check(Says(window,"Microphone access was denied") && Named(window,"Open Settings for Microphone") != null,
-                "A refused microphone shows its fix and a way to Settings");
-            Click(window,"Open Settings for Microphone");
-            Checks.Check(client.Calls.Last() == "open privacy-microphone" && Says(window,"Opened Settings for Microphone"),
-                "Open Settings goes to the microphone privacy page");
-            Click(window,"Enable Desktop Control");
-            await Task.Delay(50);
-            Checks.Check(Named(window,"Reveal App") != null && Named(window,"Run Airglide as administrator for Desktop Control") != null,
-                "Refused desktop control offers Reveal App and Run as Administrator");
-            Snap(window,"setup-refused");
-            CheckLayout(window,"Setup with refusals");
-            Click(window,"Run Airglide as administrator for Desktop Control");
-            Checks.Check(client.Calls.Last() == "elevate","Run as Administrator asks the client to relaunch elevated");
+            Click(welcome,"Open microphone settings");
+            Checks.Check(client.Calls.Last() == "open privacy-microphone","The microphone button opens the microphone privacy page");
+            Click(welcome,"Add a model");
+            Checks.Check(await Until(() => Open().OfType<Settings>().Any()) && Says(Open().OfType<Settings>().Single(),"Set up your first model") &&
+                welcome.IsVisible,"Add a model opens the existing model page and the first-run window stays");
+            foreach (var settings in Open().OfType<Settings>().ToList()) settings.Close();
 
-            // Set up all stops at desktop control until it is granted or skipped, and asks for screen capture last.
-            client.Microphone = PermissionGrant.NotDetermined;
-            client.Calls.Clear();
-            Click(window,"Set up all");
-            await Task.Delay(120);
-            Checks.Check(coordinator.SetupAll && coordinator.WaitingForSettings && Named(window,"Stop setup") != null &&
-                Named(window,"Next") != null && !client.Calls.Contains("screen"),"Set up all waits at desktop control with Stop and Next");
-            Snap(window,"setup-guided");
-            CheckLayout(window,"Guided setup");
-            client.Grants = true;
-            client.Control = true;
-            Checks.Check(await Until(() => !coordinator.SetupAll),"Set up all continues once desktop control answers");
-            Checks.Check(client.Calls.Last() == "screen" && client.Calls.Contains("shortcut"),"Screen capture is asked for last");
-            Checks.Check(coordinator.Snapshot.Microphone == PermissionGrant.Denied && coordinator.Snapshot.HasPartialGrants &&
-                Named(window,"Skip for now") != null && Says(window,"Disabled until granted: Voice input"),
-                "A partial grant stays usable and says what is still off");
+            Checks.Check(AccessSetup.NeedsSetup(defaults),"First run is not done while its window is open");
+            Click(welcome,"Start");
+            Checks.Check(await Until(() => bar.IsVisible) && !welcome.IsVisible && !AccessSetup.NeedsSetup(defaults) &&
+                !Open().OfType<Settings>().Any() && !Open().OfType<AccessSetup>().Any(),
+                "Start closes it, shows Airglide and opens no second setup window");
 
-            client.Microphone = PermissionGrant.Granted;
-            client.Speech = PermissionGrant.Granted;
-            Click(window,"Refresh");
-            Checks.Check(coordinator.Snapshot.AllGranted && Says(window,"All permissions enabled.") &&
-                Named(window,"Set up all") == null && Named(window,"Skip for now") == null,"Refresh picks up grants made outside Airglide");
-            Snap(window,"setup-ready");
-            CheckLayout(window,"Finished setup");
-            automatic = All<CheckBox>(window).Single();
-            Checks.Check(automatic.IsChecked == false && !AccessSetup.Automatic(defaults),
-                "Granting every Windows gate leaves automatic approval off");
+            // Later launches open no window: the mark alone, with a note in the bar while a switch keeps the microphone off.
+            var scripted = new MicrophoneChecks.Scripted();
+            MicrophoneAccess.Live = scripted;
+            bar.Hide();
+            bar.Launch(false,defaults,coordinator);
+            await Task.Delay(300);
+            Checks.Check(bar.IsVisible && bar.MicrophoneNote == "" && !Open().Any(window => !before.Contains(window) && window is not Bar),
+                "A later launch with nothing off shows only the mark");
+            bar.Hide();
+            scripted.Present = false;
+            bar.Launch(false,defaults,coordinator);
+            await Task.Delay(300);
+            Checks.Check(bar.IsVisible && bar.MicrophoneNote == "","A missing microphone is not brought up at every launch");
+            bar.Hide();
+            scripted.Present = true;
+            scripted.DesktopApps = "Deny";
+            bar.Launch(false,defaults,coordinator);
+            await Until(() => bar.MicrophoneNote != "");
+            string step = MicrophoneAccess.Step(MicrophoneAccess.State.DesktopAppsOff,MicrophoneAccess.Build);
+            Checks.Check(bar.IsVisible && bar.MicrophoneNote.Contains(step) && bar.Session.Status == "" &&
+                !Open().Any(window => !before.Contains(window) && window is not Bar) && Named(bar,"Don’t remind me at launch") != null &&
+                Named(bar,"Open microphone settings") != null,
+                "A later launch with a microphone switch off opens no window and names the switch in the bar");
+            Snap(bar,"launch-microphone-note");
+            scripted.DesktopApps = "Allow";
+            bar.RecheckMicrophone();
+            Checks.Check(bar.MicrophoneNote == "","Coming back with the switch on clears the note by itself");
+            bar.Hide();
+            scripted.DesktopApps = "Deny";
+            bar.Launch(false,defaults,coordinator);
+            await Until(() => bar.MicrophoneNote != "");
+            Click(bar,"Don’t remind me at launch");
+            Checks.Check(bar.MicrophoneNote == "" && defaults.Bool(FirstRun.RemindersOffKey),"Don’t remind me is remembered");
+            bar.Hide();
+            bar.Launch(false,defaults,coordinator);
+            await Task.Delay(300);
+            Checks.Check(bar.MicrophoneNote == "","After Don’t remind me a launch shows no note");
+        }
+        finally
+        {
+            MicrophoneAccess.Live = MicrophoneAccess.Windows;
+            foreach (var window in Open().Where(window => !before.Contains(window) && window is AccessSetup or Settings).ToList()) window.Close();
+            bar.Dispose();
+            bar.Hide();
+        }
+
+        // From the tray the same window opens once, with Close instead of Start.
+        var store = new UserDefaults();
+        store.Set(true,AccessSetup.CompletedKey);
+        int configured = 0;
+        var again = AccessSetup.Present(new Preferences(),() => configured++,store,
+            new PermissionsCoordinator(new ScriptedPermissionClient(),store));
+        try
+        {
+            Checks.Check(AccessSetup.Present(new Preferences(),() => configured++) == again,"The window opens once");
+            await Task.Delay(100);
+            Checks.Check(Named(again,"Close") != null && Named(again,"Start") == null,"Opened again later it closes with Close");
+            Click(again,"Add a model");
+            Checks.Check(configured == 1 && again.IsVisible,"Add a model asks for the model page only when chosen");
+            var automatic = All<CheckBox>(again).Single();
+            Checks.Check(automatic.IsChecked == false && !AccessSetup.Automatic(store),"Automatic desktop approval starts off");
             automatic.IsChecked = true;
             automatic.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Checks.Check(AccessSetup.Automatic(defaults) && coordinator.Snapshot.AllGranted,
-                "Automatic approval changes only through its own switch");
-
-            Checks.Check(AccessSetup.NeedsSetup(defaults),"Setup is not marked done until Continue or Skip");
-            Click(window,"Continue");
-            Checks.Check(closed == 1 && !AccessSetup.NeedsSetup(defaults),"Continue finishes setup and is remembered");
+            Checks.Check(AccessSetup.Automatic(store),"Automatic approval changes only through its own switch");
+            var refused = new ScriptedPermissionClient { Grants = false };
+            var gates = new PermissionsCoordinator(refused,store,TimeSpan.FromMilliseconds(20));
+            var fixes = new AccessSetup(() => { },gates,store);
+            fixes.Show();
+            try
+            {
+                await Task.Delay(100);
+                Click(fixes,"Try Desktop control again");
+                await Task.Delay(50);
+                Checks.Check(Named(fixes,"Run Airglide as administrator for Desktop control") != null &&
+                    Says(fixes,"Windows refused UI Automation"),"Refused desktop control explains why and offers Run as administrator");
+                Click(fixes,"Run Airglide as administrator for Desktop control");
+                Checks.Check(refused.Calls.Last() == "elevate","Run as administrator asks the client to relaunch elevated");
+                Snap(fixes,"first-run-refused");
+                CheckLayout(fixes,"The first-run window with refusals");
+            }
+            finally { fixes.Close(); }
         }
-        finally { window.Close(); }
-
-        // A first launch with no model goes on to the model page. A later visit from the tray does not.
-        int configured = 0;
-        var first = AccessSetup.Present(new Preferences(),null,() => configured++,new UserDefaults(),
-            new PermissionsCoordinator(new ScriptedPermissionClient(),new UserDefaults()));
-        Checks.Check(AccessSetup.Present(new Preferences(),null,() => configured++) == first,"Setup opens once");
-        await Task.Delay(100);
-        Click(first,"Skip for now");
-        Checks.Check(await Until(() => configured == 1) && !first.IsVisible,"Skipping on a fresh install leads on to the model page");
-        var library = new Preferences();
-        library.Use(new Profile { Model = "fixture" });
-        var later = AccessSetup.Present(library,null,() => configured++,new UserDefaults(),
-            new PermissionsCoordinator(new ScriptedPermissionClient(),new UserDefaults()));
-        await Task.Delay(100);
-        Click(later,"Continue");
-        await Task.Delay(100);
-        Checks.Check(configured == 1 && !later.IsVisible,"With a saved model, setup closes without asking for one again");
+        finally { again.Close(); }
     }
 
     [Check]

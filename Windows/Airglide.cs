@@ -18,6 +18,7 @@ class Program
     [STAThread]
     public static int Main()
     {
+        StartupTimer.Begin();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 #if DEBUG
         if (Option("--test") is string report) return Checks.Run(app,report);
@@ -31,23 +32,21 @@ class Program
         {
             Timings.Active = Timings.Open(Args);
             var launch = Args.Contains("--local") ? Profile.Local : null;
-            var bar = new Bar(Preferences.Load(),launch);
+            var prefs = Preferences.Load();
+            StartupTimer.Mark("profiles read");
+            var bar = new Bar(prefs,launch);
+            StartupTimer.Mark("bar built");
             if (Timings.Active is { } timings) bar.ContentRendered += (_,_) => timings.Visible();
             app.Exit += (_,_) => bar.Dispose();
-            bool preview = Args.Contains("--demo");
-            // The first launch walks through access before anything else opens.
-            if (!preview && launch == null && AccessSetup.NeedsSetup())
+            bar.Launch(Args.Contains("--demo"));
+            StartupTimer.Mark("first window opened");
+            // What only the running app watches starts once the first window is drawn, so it never delays it.
+            app.Dispatcher.BeginInvoke(DispatcherPriority.Background,() =>
             {
-                new WindowInteropHelper(bar).EnsureHandle();
-                // The bar appears once setup closes, whichever way it is closed.
-                bar.Permissions().Closed += (_,_) => bar.Open(expand:false);
-            }
-            else
-            {
-                bar.Open(expand:false);
-                if (preview) bar.Submit("/demo");
-            }
-            bar.StartWatchers();
+                bar.StartWatchers();
+                StartupTimer.Mark("watchers started");
+            });
+            StartupTimer.Watch(app,bar);
             return app.Run();
         }
         catch (Exception e) { MessageBox.Show(e.Message,"Airglide"); return 1; }
@@ -133,6 +132,7 @@ sealed partial class Bar : Window, IDisposable
             var sounds = new SoundMonitor();
             session = new Session(new Host(this),new Speech(sounds),prefs,sounds: sounds,
                 inputLane: Desktop.Lane,takeover: Desktop.Takeover) { LaunchSettings = launch, SpeechModel = LocalSpeech.Model };
+            StartupTimer.Mark("session built");
         }
         assistant = forked ?? session.Current;
         worker = new(this);
@@ -201,6 +201,7 @@ sealed partial class Bar : Window, IDisposable
         usage.Margin = new(0,4,0,0);
         usage.Visibility = Visibility.Collapsed;
         root.Children.Add(usage);
+        root.Children.Add(microphone = MicrophoneHint());
         // Tooltips show on hover only. Keyboard focus on the mark would otherwise keep one over the status and reply.
         ToolTipService.SetShowsToolTipOnKeyboardFocus(this,false);
         ToolTipService.SetShowsToolTipOnKeyboardFocus(launcher,false);
@@ -281,6 +282,7 @@ sealed partial class Bar : Window, IDisposable
         };
         tray = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
             Text = "Airglide · Ctrl+Alt+G", Visible = true };
+        StartupTimer.Mark("tray icon");
         Closing += (_,e) => { if (tray?.Visible == true) { e.Cancel = true; HideSession(); } };
         tray.DoubleClick += (_,_) => Toggle();
         tray.ContextMenuStrip = new Forms.ContextMenuStrip();
@@ -305,6 +307,12 @@ sealed partial class Bar : Window, IDisposable
             items.Add("Quit Airglide",null,(_,_)=>{ tray.Visible = false; Application.Current.Shutdown(); });
         };
         voice.Failure = msg => notice = msg;
+        if (Application.Current is { } app)
+        {
+            EventHandler returned = (_,_) => RecheckMicrophone();
+            app.Activated += returned;
+            Closed += (_,_) => app.Activated -= returned;
+        }
     }
 
     nint Hook(nint hwnd, int msg, nint wParam,nint lParam, ref bool handled)
@@ -325,8 +333,34 @@ sealed partial class Bar : Window, IDisposable
         if (session.Compact) Open(); else session.Fold();
     }
 
-    /// Opens access setup, then the model page when nothing is set up yet.
-    public AccessSetup Permissions() => AccessSetup.Present(prefs,session.LaunchSettings,() => Configure());
+    /// Opens the first-run window. A model is offered there, never asked for.
+    public AccessSetup Permissions(UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null) =>
+        AccessSetup.Present(prefs,() => Configure(),defaults,coordinator);
+
+    /// What a launch shows first: the first-run window on a fresh profile, else the mark, with a note in the bar
+    /// while Windows keeps the microphone switched off. The mark appears once the window closes.
+    public void Launch(bool preview, UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null)
+    {
+        var store = defaults ?? UserDefaults.Standard;
+        bool plain = preview || session.LaunchSettings != null;
+        if (!plain && FirstRun.AtLaunch(!AccessSetup.NeedsSetup(store),false,true) == FirstRun.Launch.Welcome)
+        {
+            new WindowInteropHelper(this).EnsureHandle();
+            var welcome = Permissions(store,coordinator);
+            welcome.Closed += (_,_) => Open(expand:welcome.Started);
+            return;
+        }
+        Open(expand:false);
+        // The microphone is read once the mark is on screen, so the launch never waits for the audio devices.
+        if (!plain) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,() =>
+        {
+            var readings = MicrophoneAccess.Read();
+            if (FirstRun.AtLaunch(true,MicrophoneAccess.SwitchedOff(MicrophoneAccess.Evaluate(readings)),
+                    store.Bool(FirstRun.RemindersOffKey)) == FirstRun.Launch.Microphone)
+                ShowMicrophone(readings,store);
+        });
+        if (preview) Submit("/demo");
+    }
 
     // A display that moved or went away takes the bars on it and the other-screen panels with it.
     void ScreenChanged()
@@ -421,8 +455,13 @@ sealed partial class Bar : Window, IDisposable
         // The person's own mouse and keyboard, so desktop work yields the moment they take over.
         // Airglide's input carries its own tag and is not counted.
         takeoverWatch = HumanInput.Attach(Desktop.Takeover,_ => Dispatcher.BeginInvoke(Refresh));
-        // The local speech model loads while nobody waits for it.
-        if (Program.Option("--whisper") is { } model) _ = session.WarmUpSpeech(model).ContinueWith(_ => { },TaskScheduler.Default);
+        // The local speech model loads once Airglide is on screen and idle, while nobody waits for it, so the
+        // first press of the microphone button does not wait for the decoder and the model to come off the disk.
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,async () =>
+        {
+            string? model = await Task.Run(LocalSpeech.Model);
+            if (model != null && File.Exists(model)) _ = session.WarmUpSpeech(model).ContinueWith(_ => { },TaskScheduler.Default);
+        });
         escape = new EmergencyEscape(new EscapeKeyMonitor());
         escape.Triggered += () => Dispatcher.BeginInvoke(ResetSession);
         escape.Start();
@@ -473,6 +512,7 @@ sealed partial class Bar : Window, IDisposable
 
     void Listen()
     {
+        if (!session.Listening && MicrophoneOff()) return;
         session.Select(assistant);
         session.ToggleMic();
     }

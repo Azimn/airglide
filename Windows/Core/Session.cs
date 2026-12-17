@@ -488,7 +488,7 @@ sealed class Session
         Timing?.MicOn(localModel);
         if (localModel is { } model)
         {
-            Status = "Preparing speech";
+            Status = PreparingSpeech;
             var run = voiceTask = new CancellationTokenSource();
             _ = ListenLocally(model, run.Token);
             return;
@@ -505,25 +505,51 @@ sealed class Session
 
     Task? warmUp;
 
+    public const string PreparingSpeech = "Preparing speech · loading the model";
+
+    /// Decodes a second of silence, which loads the decoder and the model from disk. Tests replace it.
+    public Func<string, Task> PrepareSpeech { get; init; } =
+        model => Task.Run(() => LocalSpeech.Transcribe(new float[16000], 16000, model, CancellationToken.None));
+
     /// Loads the local speech model once, in the background, so the first listen does not wait for it.
     public Task WarmUpSpeech(string model)
     {
         var started = warmUp;
         if (started is { IsFaulted: false, IsCanceled: false }) return started;
-        return warmUp = Task.Run(() => LocalSpeech.Transcribe(new float[16000], 16000, model, CancellationToken.None));
+        return warmUp = PrepareSpeech(model);
     }
 
     async Task ListenLocally(string model, CancellationToken token)
     {
         try
         {
-            // Resolve model access and first-launch checks before starting the audio clock.
-            await WarmUpSpeech(model).WaitAsync(token);
-            token.ThrowIfCancellationRequested();
-            Status = "";
-            Timing?.Listening();
+            // The microphone opens at once. What is said while the model loads waits for it and is not lost.
+            var ready = WarmUpSpeech(model);
+            _ = Prepared(ready, token);
             await localSpeech.Start(model, CommandLine.Value("--voice-file"), sounds, VoiceCommand, UpdateLevel,
-                VoiceError, StopVoice, token);
+                VoiceError, StopVoice, token, ready);
+        }
+        catch (Exception e)
+        {
+            if (!token.IsCancellationRequested) VoiceError(e.Message);
+        }
+    }
+
+    // Counts the seconds while the model loads, so the status moves, then gives way to Listening.
+    async Task Prepared(Task ready, CancellationToken token)
+    {
+        try
+        {
+            for (int seconds = 1; !ready.IsCompleted; seconds++)
+            {
+                await Task.WhenAny(ready, Sleep(1000, token));
+                token.ThrowIfCancellationRequested();
+                if (!ready.IsCompleted && Status.StartsWith(PreparingSpeech, StringComparison.Ordinal))
+                    Status = $"{PreparingSpeech} · {seconds} s";
+            }
+            await ready;
+            Timing?.Listening();
+            if (!token.IsCancellationRequested && Status.StartsWith(PreparingSpeech, StringComparison.Ordinal)) Status = "";
         }
         catch (Exception e)
         {

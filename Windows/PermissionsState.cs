@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
-using Microsoft.Win32;
 using NAudio.Wave;
 using Drawing = System.Drawing;
 
@@ -12,7 +11,6 @@ namespace Airglide;
 // nothing here is remembered as granted.
 sealed partial class LivePermissionClient : PermissionClient
 {
-    const string ConsentStore = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
     const uint ShortcutModifiers = 0x4003; // Ctrl+Alt, no repeat
     const uint ShortcutKey = 0x47; // G
     const int ShortcutProbe = 0x51D;
@@ -47,8 +45,9 @@ sealed partial class LivePermissionClient : PermissionClient
 
     public PermissionSnapshot Snapshot(bool requestedScreen,bool requestedControl)
     {
-        bool device = HasInputDevice();
-        var microphone = MicrophoneConsent(device);
+        var readings = MicrophoneAccess.Read();
+        bool device = readings.HasDevice;
+        var microphone = MicrophoneAccess.Grant(MicrophoneAccess.Evaluate(readings));
         if (microphone.IsGranted && microphoneFailed) microphone = PermissionGrant.NeedsSettings;
         var (reach,elevated) = DesktopReach();
         return new PermissionSnapshot(
@@ -60,6 +59,8 @@ sealed partial class LivePermissionClient : PermissionClient
             RequestedControl: requestedControl)
         {
             InputDevice = device,
+            MicrophoneReadings = readings,
+            Build = MicrophoneAccess.Build,
             CaptureExclusion = SupportsCaptureExclusion,
             ElevatedApps = elevated,
             Shortcut = ShortcutAvailable() ? PermissionGrant.Granted : PermissionGrant.NeedsSettings
@@ -68,28 +69,11 @@ sealed partial class LivePermissionClient : PermissionClient
 
     // Microphone
 
-    static string? Consent(RegistryKey hive,string path)
-    {
-        try
-        {
-            using var key = hive.OpenSubKey(path);
-            return key?.GetValue("Value") as string;
-        }
-        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException) { return null; }
-    }
-
     /// The consent Windows holds for desktop apps, read the way the microphone privacy page writes it.
-    public static PermissionGrant MicrophoneConsent(bool inputDevice) => MapConsent(
-        Consent(Registry.LocalMachine,ConsentStore),
-        Consent(Registry.CurrentUser,ConsentStore),
-        Consent(Registry.CurrentUser,ConsentStore+@"\NonPackaged"),
-        inputDevice);
+    public static PermissionGrant MicrophoneConsent(bool inputDevice) =>
+        MicrophoneAccess.Grant(MicrophoneAccess.Evaluate(MicrophoneAccess.Read() with { HasDevice = inputDevice }));
 
-    public static bool HasInputDevice()
-    {
-        try { return WaveInEvent.DeviceCount > 0; }
-        catch (Exception) { return false; }
-    }
+    public static bool HasInputDevice() => MicrophoneAccess.Live.HasCaptureDevice();
 
     /// Desktop apps get no consent dialog. Asking means opening the device once, and showing the privacy page when Windows refuses.
     public async Task RequestMicrophone()

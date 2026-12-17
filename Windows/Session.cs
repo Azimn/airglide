@@ -218,16 +218,17 @@ partial class Bar
     // While a review waits, its bar has the keyboard, so Alt+A, Alt+U, Alt+D, Tab, Enter and Esc reach it whatever app the
     // request was spoken over, and a screen reader lands on it. Decline takes the focus: a key meant for the other app
     // allows nothing. When the review closes, the keyboard goes back to that app unless the person has moved it.
+    // What Windows has in front decides, not IsActive, which can still say true once another app has the keyboard.
     internal void TakeKeyboard(bool asking)
     {
         reviewing = asking;
         if (!asking)
         {
-            if (IsActive) desktop.ReleaseBar();
+            desktop.ReleaseBar();
             return;
         }
         if (!IsVisible || handle == 0) return;
-        if (!IsActive)
+        if (GetForegroundWindow() != handle)
         {
             desktop.Remember();
             Desktop.Takeover.RecordOwnActivation();
@@ -239,9 +240,10 @@ partial class Bar
 
     async void FocusReview()
     {
-        for (int i = 0; i < 40 && reviewing && !IsActive; i++) await Task.Delay(25);
-        if (reviewing && IsActive && review.Child is ReviewPanel panel) panel.FocusSafeChoice();
+        for (int i = 0; i < 40 && reviewing && (GetForegroundWindow() != handle || !IsActive); i++) await Task.Delay(25);
+        if (reviewing && GetForegroundWindow() == handle && review.Child is ReviewPanel panel) panel.FocusSafeChoice();
     }
+    [DllImport("user32")] static extern nint GetForegroundWindow();
 
     delegate void WinEvent(nint hook, uint type, nint window, int item, int child, uint thread, uint time);
     [DllImport("user32")] static extern nint SetWinEventHook(uint first, uint last, nint module, WinEvent handler, uint process, uint thread, uint flags);

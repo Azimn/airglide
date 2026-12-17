@@ -80,7 +80,7 @@ static class VisualChecks
     }
 
     /// Whether a chart window's picture has a colour at a point of the chart canvas.
-    static bool Shows(System.Windows.Media.Imaging.BitmapSource image, CGPoint at, string hex, int tolerance = 40)
+    internal static bool Shows(System.Windows.Media.Imaging.BitmapSource image, CGPoint at, string hex, int tolerance = 40)
     {
         double scale = Math.Min(image.PixelWidth / ChartArt.Canvas.Width, image.PixelHeight / ChartArt.Canvas.Height);
         int x = (int)((image.PixelWidth - ChartArt.Canvas.Width * scale) / 2 + at.X * scale);

@@ -16,6 +16,15 @@ struct ChartData: Codable {
               values.allSatisfy({ (0...1e12).contains($0) }), values.reduce(0,+) > 0
         else { throw UserIssue("Provide two to eight labeled, nonnegative values.") }
     }
+
+    /// The name the chart is saved under, such as "Pie chart".
+    var name: String {
+        switch action {
+        case .bar: return "Bar chart"
+        case .pie: return "Pie chart"
+        default: return "Donut chart"
+        }
+    }
 }
 
 struct ChartArt: View {
@@ -57,6 +66,13 @@ struct ChartArt: View {
         }
     }
 
+    /// The width of the ring of slices and its inset in the 316 point circle. A donut's ring is 63 points wide.
+    /// A pie's ring is as wide as its own circle, so it fills the donut's outer edge to the center and leaves no hole.
+    private var ring: (width: CGFloat, inset: CGFloat) {
+        data.action == .pie ? (189.5, 63.25) : (63, 0)
+    }
+
+    /// A donut, or a pie when the chart is one: the same slices, colors and legend, without the hole and its total.
     private var donut: some View {
         HStack(spacing: 82) {
             ZStack {
@@ -64,12 +80,15 @@ struct ChartArt: View {
                     let start = data.values.prefix(index).reduce(0,+) / sum
                     let end = start + data.values[index] / sum
                     Circle().trim(from: start, to: max(start, end - 0.004))
-                        .stroke(colors[index], lineWidth: 63).rotationEffect(.degrees(-90))
+                        .stroke(colors[index], lineWidth: ring.width).rotationEffect(.degrees(-90))
+                        .padding(ring.inset)
                 }
-                VStack {
-                    Text("Total").font(.title2).opacity(0.7)
-                    Text(sum.formatted()).font(.system(size: 43, weight: .semibold))
-                        .lineLimit(1).minimumScaleFactor(0.4).frame(width: 224)
+                if data.action != .pie {
+                    VStack {
+                        Text("Total").font(.title2).opacity(0.7)
+                        Text(sum.formatted()).font(.system(size: 43, weight: .semibold))
+                            .lineLimit(1).minimumScaleFactor(0.4).frame(width: 224)
+                    }
                 }
             }.frame(width: 316, height: 316).padding(32)
             VStack(spacing: 17) {

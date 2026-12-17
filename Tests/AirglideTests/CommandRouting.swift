@@ -191,6 +191,21 @@ final class CommandRouting: XCTestCase {
     }
 
     @MainActor
+    func testSpokenChartChangesReachTheChartWithoutAModel() async throws {
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
+        defer { session.stop() }
+        session.launchSettings = Settings()
+        // With no chart drawn yet, each change reaches the chart tool, which asks for the data, and nothing else takes it.
+        for spoken in ["Make it a pie chart.", "Make it a pi chart", "make it a pie", "Turn it into a pie chart",
+                       "Make it a donut.", "Make it a doughnut chart", "Change it back to a bar chart.", "Back to a bar chart"] {
+            session.submit(spoken, spoken: true)
+            for _ in 0..<300 where session.current.running { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(session.pending, spoken)
+            XCTAssertEqual(session.current.error, "Provide two to eight labeled, nonnegative values.", spoken)
+        }
+    }
+
+    @MainActor
     func testMisheardExportsNeverReachTheMovieExportReview() async throws {
         let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
         defer { session.stop() }

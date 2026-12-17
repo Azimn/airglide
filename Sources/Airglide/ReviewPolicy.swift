@@ -557,7 +557,7 @@ enum ReviewPolicy {
         switch command.action {
         case .answer, .open:
             return .allow(notice: nil)
-        case .bar, .donut, .document, .reveal:
+        case .bar, .donut, .pie, .document, .reveal:
             // Local file creation / export / Finder reveal:
             // Show transient safety-check shield (SD-40) when automatic or local tools, or require review when manual.
             let changeDescription: String
@@ -566,6 +566,8 @@ enum ReviewPolicy {
                 changeDescription = "Create bar chart “\(command.title ?? "Bar chart")” in ~/Airglide"
             case .donut:
                 changeDescription = "Create donut chart “\(command.title ?? "Donut chart")” in ~/Airglide"
+            case .pie:
+                changeDescription = "Create pie chart “\(command.title ?? "Pie chart")” in ~/Airglide"
             case .document:
                 changeDescription = "Write local note “\(command.title ?? "Notes")” in TextEdit"
             case .reveal:

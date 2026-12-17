@@ -871,6 +871,7 @@ final class Session: ObservableObject {
                         } else if config.provider == .tools {
                             let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
                             command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
+                                .roundChart(named: prompt)
                         } else {
                             throw UserIssue("Try “write a note saying Hello on the other screen” or select Mac tools.")
                         }
@@ -1545,6 +1546,7 @@ final class Session: ObservableObject {
                 } else {
                     let request = ruleStore.modelRequest(prompt, taskID: worker.id.uuidString)
                     command = try await client(for: worker, config: config).plan(request, context: worker.tools.context)
+                        .roundChart(named: prompt)
                 }
                 try Task.checkCancellation()
                 message = try await execute(command, worker: worker, display: display, confirmNative: false)

@@ -66,6 +66,10 @@ interface ISessionDesktop
     void ReleaseBar(Worker worker);
     /// Hides a worker's bar while its input goes out, and shows it again.
     void SetBarVisible(Worker worker, bool visible);
+    /// Gives the keyboard back to the window a request was read for when one of Airglide's own windows has it, as after
+    /// a click on the review or a request typed in the bar, and waits until that window is in front with its focused
+    /// control. Another app in front is left as it is for the checks that follow. False when the window can't be brought back.
+    Task<bool> Restore(Worker worker, Workspace target, Desktop display, CancellationToken token) => Task.FromResult(true);
     /// True when the app already has a visible window in front on the display.
     bool InFront(AppTarget target, Desktop display);
     /// Brings an app to the front of a display, launching it when it is not running.
@@ -1612,13 +1616,16 @@ sealed class Session
     async Task<Step> InsertText(FocusedEdit edit, Worker worker, Desktop display, StepOrigin origin, CancellationToken token)
     {
         var state = Desktop.Read(display);
-        var selection = Desktop.Selection(state.Front, display);
         var action = new Step("type", Text: edit.Text).Validated() with
             { Source = origin.Chooser == Chooser.Model ? ActionSource.Model : ActionSource.Words };
         return await inputLane.Run(worker.Id, async () =>
         {
+            // The field is read where the keyboard is, so a request typed in the bar first gives it back to the app.
+            await Refocus(worker, state, display, token);
+            var selection = Desktop.Selection(state.Front, display);
             await Confirm(new Step("done", edit.Review(selection.Range.Length, state.FrontName), Text: edit.Text), worker, token,
                 origin, required: true, kind: "type");
+            await Refocus(worker, state, display, token);
             if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), action, display.Bounds))
                 throw new UserIssue("The target window changed. Try again.");
             Timing?.Action(worker.Id, "edit");
@@ -1683,6 +1690,7 @@ sealed class Session
             await Confirm(click, worker, token, origin with { NamedApp = named.App != null || origin.NamedApp, Label = named.Label,
                 Unique = control.ExactMatch }, control.Name, control.Frame, required: review);
             await ActionPace.Current.BeforeInput(token, (wait, cancel) => Sleep((int)wait.TotalMilliseconds, cancel));
+            await Refocus(worker, state, display, token);
             if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), click, display.Bounds))
                 throw new UserIssue("The target window changed. Try again.");
             var before = await Desktop.Observe(control, state, token);
@@ -1720,6 +1728,17 @@ sealed class Session
             string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase));
     }
 
+    /// The window a request was read for gets the keyboard back from Airglide's own windows before anything is checked
+    /// again or sent: after a click on the review, while the review had the keyboard, or when the request was typed in
+    /// the bar. Changing the window in front this way is Airglide's doing, never the person taking control.
+    async Task Refocus(Worker worker, Workspace state, Desktop display, CancellationToken token)
+    {
+        takeover.RecordOwnActivation();
+        if (!await Desktop.Restore(worker, state, display, token))
+            throw new UserIssue($"Bring {state.FrontName} to the front, then try again.");
+        token.ThrowIfCancellationRequested();
+    }
+
     /// Sends one listed shortcut, key, wheel scroll or window command to the app that was in front when the
     /// request was made, after the same review and target checks as a click.
     async Task<string> Press(Step step, Worker worker, Desktop display, bool review, StepOrigin origin, CancellationToken token)
@@ -1727,8 +1746,7 @@ sealed class Session
         if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
         var shortcut = step.Action == "shortcut" ? Shortcut.Find(step.Text) ?? throw new UserIssue("Invalid action from model. Try again.")
             : Shortcut.ForKey(step.Text) ?? throw new UserIssue("Invalid action from model. Try again.");
-        // The app the person was using gets the keyboard back from the bar before it is read.
-        Desktop.ReleaseBar(worker);
+        // While Airglide's bar has the keyboard, the app in front is read as the one the person was using.
         var state = Desktop.Read(display);
         worker.Progress = "Waiting for desktop";
         return await inputLane.Run(worker.Id, async () =>
@@ -1737,6 +1755,7 @@ sealed class Session
                 throw new UserIssue("The target window changed. Try again.");
             await Confirm(step, worker, token, origin, required: review);
             await ActionPace.Current.BeforeInput(token, (wait, cancel) => Sleep((int)wait.TotalMilliseconds, cancel));
+            await Refocus(worker, state, display, token);
             if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), step, display.Bounds))
                 throw new UserIssue("The target window changed. Try again.");
             Desktop.SetBarVisible(worker, false);
@@ -2015,6 +2034,7 @@ sealed class Session
                     state.FrontBundle), ModelSteps: true), control?.Name, control?.Frame, required: control == null && step.Action != "scroll");
                 var pace = ActionPace.Current;
                 await pace.BeforeInput(token, (wait, cancel) => Sleep((int)wait.TotalMilliseconds, cancel));
+                await Refocus(worker, state, display, token);
                 Desktop.SetBarVisible(worker, false);
                 try
                 {

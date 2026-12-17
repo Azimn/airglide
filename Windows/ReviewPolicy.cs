@@ -278,8 +278,16 @@ sealed class ReviewPanel : Border
         Visibility = Visibility.Visible;
         BringIntoView();
         // A stray Enter must never allow anything, so the safe choice gets the focus.
+        safe = decline;
         if (decline != null && Window.GetWindow(this)?.IsActive == true)
             Dispatcher.BeginInvoke(() => { if (shown == request.Id) decline.Focus(); }, DispatcherPriority.Input);
+    }
+    Button? safe;
+
+    /// Puts the keyboard on Decline once the review's window has it, so a key meant for another app allows nothing.
+    internal void FocusSafeChoice()
+    {
+        if (Gate.ActiveRequest != null && shown == Gate.ActiveRequest.Id && !IsKeyboardFocusWithin) safe?.Focus();
     }
 
     Button Choice(string text, char? access, Action action)

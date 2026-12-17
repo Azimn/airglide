@@ -202,7 +202,7 @@ final class ListeningTests: XCTestCase {
         session.stop()
     }
 
-    func testUnfinishedRequestMovesToTheDraftAndContinues() async throws {
+    func testUnfinishedRequestMovesToTheDraftAndTheNextRequestRunsOnItsOwn() async throws {
         let (session, mic) = try await listen()
         session.listeningTiming.hold = .seconds(2)
         mic.partial("Can you")
@@ -213,16 +213,68 @@ final class ListeningTests: XCTestCase {
 
         XCTAssertEqual(session.draft, "Can you")
         // The kept words show in the caption, since the command field is hidden while the bar is folded.
-        XCTAssertEqual(session.status, "Finish the request by voice or typing · Can you")
+        XCTAssertEqual(session.status, "Kept in the command field · Can you")
         XCTAssertEqual(session.workers.count, 0)
         XCTAssertTrue(session.listening)
 
-        // The same recognition task goes on; its transcript still starts with the drafted words.
-        mic.partial("Can you hear me?")
-        try await mic.sound(0.004, for: .seconds(2))
+        // The same recognition task goes on, its transcript still starting with the drafted words: only the new
+        // words run, and the draft stays in the field as it was.
+        mic.partial("Can you can you hear me?")
+        try await waitFor(2) { session.reply != nil }
         XCTAssertEqual(fragments, [])
-        XCTAssertEqual(session.workers.count, 1)
         XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(session.lastHeard, "can you hear me?")
+        XCTAssertEqual(session.draft, "Can you")
+        session.stop()
+    }
+
+    func testDraftIsNeverJoinedToTheNextSpokenCommand() async throws {
+        let (session, mic) = try await listen()
+        session.listeningTiming.hold = .seconds(2)
+        mic.partial("Open notes and")
+        try await waitFor(4) { !session.draft.isEmpty }
+        XCTAssertEqual(session.status, "Kept in the command field · Open notes and")
+        // A new recognition task hears the next request from its first word.
+        mic.final("")
+        try await mic.sound(0.004, for: .milliseconds(300))
+        mic.partial("Can you hear me?")
+        try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(session.lastHeard, "Can you hear me?", "What was heard is what ran.")
+        XCTAssertEqual(session.draft, "Open notes and", "The draft stays in the field untouched.")
+        XCTAssertEqual(fragments, [])
+        session.stop()
+    }
+
+    func testTypedTextIsNeverJoinedToASpokenCommandOrReplacedByADraft() async throws {
+        let (session, mic) = try await listen()
+        session.listeningTiming.hold = .seconds(2)
+        session.draft = "remind me about the"
+        mic.partial("Can you hear me?")
+        try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(session.lastHeard, "Can you hear me?")
+        XCTAssertEqual(session.draft, "remind me about the")
+
+        // Unfinished words do not take the place of the typing either; the caption keeps them.
+        try await mic.sound(0.004, for: .milliseconds(1500))
+        mic.partial("Open notes and")
+        try await waitFor(4) { session.status.hasPrefix("Not run") }
+        XCTAssertEqual(session.status, "Not run · Open notes and")
+        XCTAssertEqual(session.draft, "remind me about the")
+        XCTAssertEqual(session.workers.count, 1)
+        session.stop()
+    }
+
+    func testHeldWordsJoinTheRestSaidWithinTheHold() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Can you")
+        try await mic.sound(0.004, for: .milliseconds(1500))
+        XCTAssertEqual(session.status, "Waiting for the rest · Can you")
+        mic.partial("Can you hear me?")
+        try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(session.lastHeard, "Can you hear me?")
         XCTAssertEqual(session.draft, "")
         session.stop()
     }
@@ -256,7 +308,7 @@ final class ListeningTests: XCTestCase {
         XCTAssertEqual(fragments, [])
         XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
         XCTAssertEqual(session.draft, "")
-        XCTAssertFalse(statuses.contains { $0.hasPrefix("Waiting for the rest") || $0.hasPrefix("Finish the request") })
+        XCTAssertFalse(statuses.contains { $0.hasPrefix("Waiting for the rest") || $0.hasPrefix("Kept in the command field") })
         session.stop()
     }
 
@@ -386,11 +438,10 @@ final class ListeningTests: XCTestCase {
 
     func testHeldSmallTalkDoesNotSpoilTheHearingCheck() async throws {
         let (session, mic) = try await listen()
-        session.listeningTiming.hold = .seconds(2)
         mic.partial("Yes.")
-        try await waitFor(4) { !session.draft.isEmpty }
-        XCTAssertEqual(session.draft, "Yes.")
-        // The recognizer's transcript goes on with the drafted words.
+        try await mic.sound(0.004, for: .milliseconds(1500))
+        XCTAssertEqual(session.status, "Waiting for the rest · Yes.")
+        // The recognizer's transcript goes on with the waiting words.
         mic.partial("Yes. Can you hear me?")
         try await waitFor(2) { session.reply != nil }
         XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
@@ -656,13 +707,13 @@ final class VoiceEndpointTests: XCTestCase {
         line.silence(for: 2000)
         XCTAssertEqual(line.commands, ["can you hear me"])
 
-        // The same once the small talk became a draft that the next speech continues.
+        // Once the small talk became a draft, the recognizer's transcript still starts with it and only the new
+        // words run.
         var later = Timeline()
         later.known.insert("switch to safari")
         later.partial("yes")
         later.silence(for: 9000)
         XCTAssertEqual(later.drafts, ["yes"])
-        later.endpoint.carry("yes")
         later.partial("yes switch to Safari")
         later.silence(for: 2000)
         XCTAssertEqual(later.commands, ["switch to Safari"])
@@ -678,15 +729,15 @@ final class VoiceEndpointTests: XCTestCase {
         line.silence(for: 2000)
         XCTAssertEqual(line.commands, ["open Safari and new tab"])
 
+        // Once the words became a draft after the hold, nothing joins them: the next request runs on its own.
         var later = Timeline()
         later.known.insert("new tab")
         later.partial("open Safari and")
         later.silence(for: 9000)
         XCTAssertEqual(later.drafts, ["open Safari and"])
-        later.endpoint.carry("open Safari and")
         later.partial("open Safari and new tab")
         later.silence(for: 2000)
-        XCTAssertEqual(later.commands, ["open Safari and new tab"])
+        XCTAssertEqual(later.commands, ["new tab"])
     }
 
     func testFillerAloneGivesNoCommand() {
@@ -713,8 +764,8 @@ final class VoiceEndpointTests: XCTestCase {
         line.silence(for: 10_000)
         XCTAssertEqual(line.drafts, ["can you"], "A draft is made once.")
 
-        // The next speech continues the draft.
-        line.endpoint.carry("can you")
+        // The next request runs on its own: a new recognition task hears it whole.
+        line.endpoint.newTranscript()
         line.partial("can you hear me")
         line.silence(for: 2000)
         XCTAssertEqual(line.commands, ["can you hear me"])

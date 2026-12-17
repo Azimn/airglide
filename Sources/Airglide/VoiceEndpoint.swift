@@ -24,8 +24,6 @@ struct VoiceEndpoint {
     }
 
     var timing = Timing()
-    /// A draft the next speech continues.
-    private var carried = ""
     /// Recognizer finals and transcripts the recognizer dropped when it started over.
     private var earlier = ""
     /// The recognizer's current hypothesis.
@@ -36,7 +34,7 @@ struct VoiceEndpoint {
     private var changedAt: ContinuousClock.Instant?
     /// The change that was last judged unfinished.
     private var judgedAt: ContinuousClock.Instant?
-    /// Words judged unfinished, or a draft carried over: the start that the next words continue.
+    /// Words judged unfinished: the start that the next words continue within the hold.
     private var held = ""
     private(set) var lastSound: ContinuousClock.Instant?
 
@@ -48,7 +46,7 @@ struct VoiceEndpoint {
 
     /// Everything heard so far in this request.
     var text: String {
-        [carried, earlier, segment].filter { !$0.isEmpty }.joined(separator: " ")
+        [earlier, segment].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     mutating func heardSound(at now: ContinuousClock.Instant) {
@@ -58,13 +56,6 @@ struct VoiceEndpoint {
     func heardSound(within window: Duration, of now: ContinuousClock.Instant) -> Bool {
         guard let lastSound else { return false }
         return now < lastSound + window
-    }
-
-    /// Continues a draft with the next words heard.
-    mutating func carry(_ draft: String) {
-        guard !isOpen else { return }
-        carried = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        held = carried
     }
 
     /// A new recognition task starts its transcript from nothing.
@@ -187,7 +178,6 @@ struct VoiceEndpoint {
     }
 
     mutating func cancel() {
-        carried = ""
         earlier = ""
         segment = ""
         consumed = []

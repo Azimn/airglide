@@ -9,117 +9,45 @@ struct AccessSetup: View {
         !defaults.bool(forKey: completedKey)
     }
 
+    /// The space around the view, inside the window.
+    static let padding: CGFloat = 24
+    private static let walkthroughID = "walkthrough"
+
     let close: () -> Void
     private let manageModels: () -> Void
     @AppStorage(AccessSetup.automaticKey) private var automatic = false
-    @StateObject private var coordinator = PermissionsCoordinator()
+    @StateObject private var coordinator: PermissionsCoordinator
     @StateObject private var check: SetupCheckModel
+    @ObservedObject private var room: WindowRoom
     @State private var showWalkthrough = false
 
     /// The setup check reads the chosen model from settings. Manage Models leaves this view for the model editor.
-    init(settings: @escaping @MainActor () -> Settings = { Settings() },
+    /// The room is the height the window's display leaves for this view.
+    init(room: WindowRoom = WindowRoom(),
+         permissions: PermissionClient = LivePermissionClient(),
+         settings: @escaping @MainActor () -> Settings = { Settings() },
          manageModels: @escaping () -> Void = {},
          close: @escaping () -> Void) {
         self.close = close
         self.manageModels = manageModels
+        _room = ObservedObject(wrappedValue: room)
+        _coordinator = StateObject(wrappedValue: PermissionsCoordinator(client: permissions))
         _check = StateObject(wrappedValue: SetupCheckModel(settings: settings))
     }
 
-    private var findings: [SetupFinding] {
-        SetupCheck.findings(check.facts(permissions: coordinator.snapshot))
-    }
-
+    /// The header and the buttons stay in place. Between them the findings, the permissions, the switch and the
+    /// walkthrough scroll when the display has too little room to show them all.
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        ScrollingMiddleStack(maxHeight: room.height.map { $0 - 2 * Self.padding }, spacing: 16,
+                             reveal: showWalkthrough ? Self.walkthroughID : nil) {
             header
-            checkBanner
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    sectionHeader("Desktop visibility and control",
-                                  subtitle: "Granted separately in macOS Privacy & Security.")
-                    permissionRow(.screenRecording)
-                    permissionRow(.accessibility)
-                    Divider()
-                    sectionHeader("Voice input (optional)",
-                                  subtitle: "Skip voice to use typed prompts immediately.")
-                    permissionRow(.microphone)
-                    permissionRow(.speechRecognition)
-                }
-                .disabled(coordinator.setupAll)
-            }
-            // The findings above already name what to fix, so a long list leaves less room here.
-            .frame(maxHeight: findings.count > 2 ? 230 : 330)
-
-            if coordinator.setupAll && coordinator.waitingForSettings {
-                HStack(spacing: 10) {
-                    Text("Enable Airglide in System Settings, then return here.")
-                        .font(.callout)
-                    Spacer()
-                    Button("Reveal App") { coordinator.revealAppInFinder() }
-                    Button("Next") { coordinator.advanceFromSettingsWait() }
-                }
-                .padding(10)
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            if !coordinator.statusMessage.isEmpty {
-                Text(coordinator.statusMessage)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if coordinator.snapshot.needsRelaunchHint {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.clockwise.circle")
-                        .foregroundStyle(.orange)
-                    Text("Screen Recording changes on macOS may require relaunching Airglide to take effect.")
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer()
-                    Button("Relaunch") { coordinator.relaunchApp() }
-                }
-                .padding(10)
-                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-            }
-
-            Divider()
-            VStack(alignment: .leading, spacing: 5) {
-                Toggle("Run desktop actions without asking each time", isOn: $automatic)
-                Text("Applies to every model with desktop actions enabled. It can open apps, click, scroll and type in your active window. Use Stop to cancel.")
-                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-
-            DisclosureGroup("Quick walkthrough & shortcuts", isExpanded: $showWalkthrough) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("• Press ⌥⌘G from any app to show or fold the compact mark; press ⌘D to toggle the mic.")
-                    Text("• Start with a typed prompt (for example, \"Open TextEdit\" or \"Design a prop plane\"), switch to voice for follow-ups, or use Stop anytime.")
-                    Text("• Choose \"Play Offline Preview\" in the menu bar to watch the silent visual walkthrough without an API key or microphone.")
-                    Text("• Say or type \"check my setup\" anytime to see what’s missing.")
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
-            }
-
-            Divider()
-            HStack {
-                Text("Revisit from Airglide → Check Setup…").foregroundStyle(.secondary)
-                Spacer()
-                Button("Refresh") {
-                    coordinator.refresh()
-                    check.refresh()
-                }
-                if !coordinator.snapshot.allGranted {
-                    Button("Skip for now") { finish() }
-                }
-                Button("Continue") { finish() }
-                    .keyboardShortcut(.defaultAction)
-                    .controlSize(.large)
-            }
+        } middle: {
+            scrollingPart
+        } bottom: {
+            buttons
         }
-        .padding(24)
+        .padding(Self.padding)
         .frame(width: 640)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             coordinator.refresh()
@@ -128,6 +56,83 @@ struct AccessSetup: View {
         .onDisappear {
             coordinator.cancelSetupAll()
             check.cancelTest()
+        }
+    }
+
+    /// The findings, the permissions, the switch and the walkthrough.
+    @ViewBuilder private var scrollingPart: some View {
+        checkBanner
+        Divider()
+        VStack(alignment: .leading, spacing: 16) {
+            sectionHeader("Desktop visibility and control",
+                          subtitle: "Granted separately in macOS Privacy & Security.")
+            permissionRow(.screenRecording)
+            permissionRow(.accessibility)
+            Divider()
+            sectionHeader("Voice input (optional)",
+                          subtitle: "Skip voice to use typed prompts immediately.")
+            permissionRow(.microphone)
+            permissionRow(.speechRecognition)
+        }
+        .disabled(coordinator.setupAll)
+        Divider()
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle("Run desktop actions without asking each time", isOn: $automatic)
+            Text("Applies to every model with desktop actions enabled. It can open apps, click, scroll and type in your active window. Use Stop to cancel.")
+                .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        walkthrough
+    }
+
+    /// What setup is waiting for, and the buttons that leave it.
+    @ViewBuilder private var buttons: some View {
+        if coordinator.setupAll && coordinator.waitingForSettings {
+            HStack(spacing: 10) {
+                Text("Enable Airglide in System Settings, then return here.")
+                    .font(.callout)
+                Spacer()
+                Button("Reveal App") { coordinator.revealAppInFinder() }
+                Button("Next") { coordinator.advanceFromSettingsWait() }
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+        }
+
+        if !coordinator.statusMessage.isEmpty {
+            Text(coordinator.statusMessage)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if coordinator.snapshot.needsRelaunchHint {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.clockwise.circle")
+                    .foregroundStyle(.orange)
+                Text("Screen Recording changes on macOS may require relaunching Airglide to take effect.")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Relaunch") { coordinator.relaunchApp() }
+            }
+            .padding(10)
+            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        }
+
+        Divider()
+        HStack {
+            Text("Revisit from Airglide → Check Setup…").foregroundStyle(.secondary).lineLimit(1)
+            Spacer()
+            Button("Refresh") {
+                coordinator.refresh()
+                check.refresh()
+            }
+            if !coordinator.snapshot.allGranted {
+                Button("Skip for now") { finish() }
+            }
+            Button("Continue") { finish() }
+                .keyboardShortcut(.defaultAction)
+                .controlSize(.large)
         }
     }
 
@@ -140,6 +145,7 @@ struct AccessSetup: View {
                 Text("Set up Airglide").font(.title.bold())
                 Text("Grant only what you need now, or skip and continue with typed commands.")
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if !coordinator.setupAll && !coordinator.snapshot.allGranted {
@@ -189,6 +195,7 @@ struct AccessSetup: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(finding.title)
                     .font(.callout.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(finding.effect)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -247,6 +254,42 @@ struct AccessSetup: View {
         case .testAgain:
             check.startTest()
         }
+    }
+
+    /// The whole row opens and closes the walkthrough, not only its chevron.
+    private var walkthrough: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                showWalkthrough.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(showWalkthrough ? 90 : 0))
+                        .frame(width: 12)
+                    Text("Quick walkthrough & shortcuts")
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Quick walkthrough & shortcuts")
+            .accessibilityValue(showWalkthrough ? "Shown" : "Hidden")
+            if showWalkthrough {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("• Press ⌥⌘G from any app to show or fold the compact mark; press ⌘D to toggle the mic.")
+                    Text("• Start with a typed prompt (for example, \"Open TextEdit\" or \"Design a prop plane\"), switch to voice for follow-ups, or use Stop anytime.")
+                    Text("• Choose \"Play Offline Preview\" in the menu bar to watch the silent visual walkthrough without an API key or microphone.")
+                    Text("• Say or type \"check my setup\" anytime to see what’s missing.")
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 18)
+            }
+        }
+        .id(Self.walkthroughID)
     }
 
     private func sectionHeader(_ title: String, subtitle: String) -> some View {

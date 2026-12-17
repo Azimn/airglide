@@ -391,7 +391,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
                 self?.preferences?.close()
                 DispatchQueue.main.async { self?.configure() }
             }
-            window = TitledWindow.make(title: title, on: airglideScreen) { room in
+            // Setup's first click acts, so its Enable buttons answer the click that brings it back from System Settings.
+            window = TitledWindow.make(title: title, on: airglideScreen, firstClick: true) { room in
                 AccessSetup(room: room, settings: { [weak self] in
                     self?.session?.settings ?? Settings()
                 }, manageModels: manageModels) { [weak self] in
@@ -410,6 +411,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             window = TitledWindow.make(title: title, on: airglideScreen) { _ in view }
         }
         window.delegate = self
+        if windowReport {
+            window.firstClickReport = { [weak self, weak window] text in self?.report(window, text) }
+        }
         preferences = window
         window.present()
         report(window, "opened")

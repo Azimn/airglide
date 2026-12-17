@@ -169,7 +169,7 @@ final class TitledWindowTests: XCTestCase {
     @MainActor
     func testSetupWindowOpensInsideTheMainDisplayAndTakesTheFirstClick() throws {
         let screen = try XCTUnwrap(NSScreen.main)
-        let window = TitledWindow.make(title: "Airglide Permissions", on: screen) { room in
+        let window = TitledWindow.make(title: "Airglide Permissions", on: screen, firstClick: true) { room in
             AccessSetup(room: room, permissions: NothingGranted(), close: {})
         }
         defer { window.close() }
@@ -185,8 +185,135 @@ final class TitledWindowTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(window.contentView).acceptsFirstMouse(for: nil))
     }
 
+    // MARK: - The first click
+
     @MainActor
-    func testHostingViewOfATitledWindowTakesTheFirstClick() {
-        XCTAssertTrue(FirstClickHostingView(rootView: Text("Continue")).acceptsFirstMouse(for: nil))
+    func testRulesAndSettingsWindowsTakeNoFirstClickAndSetupDoes() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let rules = TitledWindow.make(title: "Airglide Rules", on: screen) { _ in Text("Rules") }
+        let settings = TitledWindow.make(title: "Airglide Settings", on: screen) { _ in Text("Settings") }
+        let setup = TitledWindow.make(title: "Airglide Permissions", on: screen, firstClick: true) { _ in Text("Setup") }
+        defer {
+            for window in [rules, settings, setup] { window.close() }
+        }
+        for window in [rules, settings] {
+            XCTAssertFalse(window.clicks.takesFirstClick, window.title)
+            XCTAssertFalse(try XCTUnwrap(window.contentView).acceptsFirstMouse(for: nil), window.title)
+        }
+        XCTAssertTrue(setup.clicks.takesFirstClick)
+        XCTAssertTrue(try XCTUnwrap(setup.contentView).acceptsFirstMouse(for: nil))
+    }
+
+    /// As everywhere on macOS, a click in the content of a window that is not active only brings it forward,
+    /// and the rest of that click goes nowhere. The next click acts.
+    func testClickThatBringsSettingsOrRulesForwardActsOnNothing() {
+        var routing = ClickRouting(takesFirstClick: false)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: true), .bringForwardOnly)
+        XCTAssertEqual(routing.route(.leftMouseDragged, inContent: true, windowIsKey: true, appIsActive: true), .drop)
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .drop)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        // A key window of an app that is not in front counts as not active.
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: false), .bringForwardOnly)
+        XCTAssertFalse(routing.activating)
+    }
+
+    func testTitleBarTakesTheFirstClickSoTheWindowCanBeDragged() {
+        var routing = ClickRouting(takesFirstClick: false)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: false, windowIsKey: false, appIsActive: false), .bringForwardAndDeliver)
+        XCTAssertEqual(routing.route(.leftMouseDragged, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        XCTAssertFalse(routing.activating)
+    }
+
+    func testSetupTakesTheFirstClickAndMarksItUntilTheNextClickOrKeyPress() {
+        var routing = ClickRouting(takesFirstClick: true)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false), .bringForwardAndPress)
+        XCTAssertTrue(routing.activating)
+        // The button was pressed for the click, so its release goes nowhere.
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .drop)
+        XCTAssertTrue(routing.activating)
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+        XCTAssertFalse(routing.activating)
+
+        _ = routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: true)
+        XCTAssertTrue(routing.activating)
+        _ = routing.route(.keyDown, inContent: false, windowIsKey: true, appIsActive: true)
+        XCTAssertFalse(routing.activating)
+
+        // With no button under it, the click and its release go to the window after all.
+        XCTAssertEqual(routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false), .bringForwardAndPress)
+        routing.deliverRest()
+        XCTAssertEqual(routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true), .deliver)
+    }
+
+    private func element(_ role: NSAccessibility.Role, in parent: NSAccessibilityElement?, enabled: Bool = true) -> NSAccessibilityElement {
+        let element = NSAccessibilityElement()
+        element.setAccessibilityRole(role)
+        element.setAccessibilityEnabled(enabled)
+        element.setAccessibilityParent(parent)
+        return element
+    }
+
+    private func pressed(_ hit: Any?) -> AnyObject? {
+        if case .press(let target) = FirstClickPress.decide(hit) { return target }
+        return nil
+    }
+
+    private func leftAlone(_ hit: Any?) -> Bool {
+        if case .leave = FirstClickPress.decide(hit) { return true }
+        return false
+    }
+
+    /// The click that activates the setup window presses the button it lands on, also when it lands on the button's
+    /// label, and never a checkbox or a disabled button. Off any control the click goes to the window.
+    func testActivatingClickPressesTheButtonUnderItButNeverASwitch() {
+        let window = element(.window, in: nil)
+        let group = element(.group, in: window)
+        let enable = element(.button, in: group)
+        let enableLabel = element(.staticText, in: enable)
+        let runWithoutAsking = element(.checkBox, in: group)
+        let switchLabel = element(.staticText, in: runWithoutAsking)
+        let stopped = element(.button, in: group, enabled: false)
+        let text = element(.staticText, in: group)
+
+        XCTAssertTrue(pressed(enable) === enable)
+        XCTAssertTrue(pressed(enableLabel) === enable)
+        XCTAssertTrue(leftAlone(runWithoutAsking))
+        XCTAssertTrue(leftAlone(switchLabel))
+        XCTAssertTrue(leftAlone(stopped))
+        XCTAssertNil(pressed(text))
+        XCTAssertFalse(leftAlone(text))
+        XCTAssertNil(pressed(nil))
+    }
+
+    /// "Run desktop actions without asking each time" turns off reviews for every model. The click that brings the
+    /// setup window forward, as when coming back from System Settings, must not change it; a click on the window
+    /// once it has the keyboard does.
+    @MainActor
+    func testRunWithoutAskingIgnoresTheActivatingClickAndTakesANormalOne() {
+        final class Stored {
+            var on = false
+        }
+        let stored = Stored()
+        let value = Binding(get: { stored.on }, set: { stored.on = $0 })
+        let room = WindowRoom()
+        var refusals = 0
+        var routing = ClickRouting(takesFirstClick: true)
+
+        _ = routing.route(.leftMouseDown, inContent: true, windowIsKey: false, appIsActive: false)
+        room.activatingClick = routing.activating
+        AccessSetup.keyWindowOnly(value, room: room) { refusals += 1 }.wrappedValue = true
+        XCTAssertFalse(stored.on)
+        XCTAssertEqual(refusals, 1)
+
+        _ = routing.route(.leftMouseUp, inContent: true, windowIsKey: true, appIsActive: true)
+        _ = routing.route(.leftMouseDown, inContent: true, windowIsKey: true, appIsActive: true)
+        room.activatingClick = routing.activating
+        AccessSetup.keyWindowOnly(value, room: room) { refusals += 1 }.wrappedValue = true
+        XCTAssertTrue(stored.on)
+        AccessSetup.keyWindowOnly(value, room: room) { refusals += 1 }.wrappedValue = false
+        XCTAssertFalse(stored.on)
+        XCTAssertEqual(refusals, 1)
     }
 }

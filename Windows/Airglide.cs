@@ -27,8 +27,10 @@ class Program
         if (instance == null) { MessageBox.Show("Airglide is running. Press Ctrl+Alt+G to toggle it."); return 0; }
         try
         {
+            Timings.Active = Timings.Open(Args);
             var launch = Args.Contains("--local") ? Profile.Local : null;
             var bar = new Bar(Preferences.Load(),launch);
+            if (Timings.Active is { } timings) bar.ContentRendered += (_,_) => timings.Visible();
             app.Exit += (_,_) => bar.Dispose();
             bool preview = Args.Contains("--demo");
             // The first launch walks through access before anything else opens.

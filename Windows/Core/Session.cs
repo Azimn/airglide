@@ -375,6 +375,7 @@ sealed class Session
         SilenceReply();
         Annotations.DismissAll();
         team.StopAll(inputLane: inputLane);
+        Timing?.Stopped();
         foreach (var pending in closing.Values) pending.Cancel();
         closing.Clear();
         closeTimes.Clear();
@@ -441,6 +442,7 @@ sealed class Session
         PendingWorker = worker;
         Pending = new Step("done", request.ActionLabel, step.X, step.Y);
         Publish();
+        Timing?.Review(worker.Id);
         ApprovalResolution resolution;
         try { resolution = await reviewGate.RequestApproval(request, worker.Id, token); }
         finally
@@ -456,6 +458,7 @@ sealed class Session
         if (resolution is not ApprovalResolution.Approved approved) throw new UserIssue("Review dismissed.");
         reviewGate.Consume(approved.Ticket, Target());
         worker.SetStatus(WorkerStatus.Running, "Approved once");
+        Timing?.Approved(worker.Id);
         takeover.ResumeAssistantControl();
     }
 
@@ -479,6 +482,7 @@ sealed class Session
         ListenForSounds();
         Fold();
         localModel = SpeechModel();
+        Timing?.MicOn(localModel);
         if (localModel is { } model)
         {
             Status = "Preparing speech";
@@ -514,6 +518,7 @@ sealed class Session
             await WarmUpSpeech(model).WaitAsync(token);
             token.ThrowIfCancellationRequested();
             Status = "";
+            Timing?.Listening();
             await localSpeech.Start(model, CommandLine.Value("--voice-file"), sounds, VoiceCommand, UpdateLevel,
                 VoiceError, StopVoice, token);
         }
@@ -548,6 +553,7 @@ sealed class Session
             {
                 if (voiceTurn == turn) VoiceError(message);
             }, token);
+            Timing?.Listening();
             // Renew an idle recognition task without disturbing a live utterance.
             await Sleep(45000, token);
             while (endpoint.IsOpen || endpoint.HeardSound(TimeSpan.FromSeconds(1), VoiceNow)) await Sleep(1000, token);
@@ -623,7 +629,7 @@ sealed class Session
             case VoiceEndpoint.Decision.Submit submit:
                 bool fresh = freshTurn;
                 freshTurn = false;
-                VoiceCommand(submit.Text);
+                Timings.Heard(Timing, Timings.Recogniser(null), ListeningTiming.Pause, VoiceCommand)(submit.Text);
                 if (Listening && !fresh) StartDictation();
                 return true;
             case VoiceEndpoint.Decision.Drop:
@@ -701,6 +707,7 @@ sealed class Session
     public void Submit(string input, bool spoken = false)
     {
         if (string.IsNullOrWhiteSpace(input)) return;
+        using var timed = Timing?.Submit(input, spoken);
         if (!spoken)
         {
             if (Listening)
@@ -832,6 +839,7 @@ sealed class Session
         if (Selected == worker) SilenceReply();
         Annotations.DismissWorker(worker.Id);
         team.CancelWorker(worker.Id, "Stopped by user", inputLane);
+        Timing?.End(worker);
         worker.Progress = "Stopped";
         Publish();
         if (clearWaiting) ScheduleClose(worker);
@@ -1022,6 +1030,7 @@ sealed class Session
             worker.ClearCursor();
         }
         ulong generation = worker.BeginTask(prompt);
+        Timing?.Begin(worker.Id);
         if (kept != null)
         {
             worker.Result = kept;
@@ -1040,6 +1049,7 @@ sealed class Session
         worker.Task = WorkerTask.Run(async token =>
         {
             await begin.Task;
+            Timing?.Enter(worker.Id);
             try
             {
                 var display = Desktop.Display(worker);
@@ -1271,6 +1281,7 @@ sealed class Session
     /// Starts what waits on an assistant once its task has ended, or else lets it close by itself.
     void TaskEnded(Worker worker)
     {
+        Timing?.End(worker);
         while (!worker.Running && Workers.Contains(worker) && worker.Waiting.Count > 0)
         {
             var next = worker.Waiting[0];
@@ -1335,6 +1346,9 @@ sealed class Session
 
     /// Loads the model client for a request. Tests replace it.
     public Func<Profile, CancellationToken, Task<Provider>> LoadProvider = (profile, token) => Provider.Load(profile, token);
+    Timings? timing = Timings.Active;
+    /// Writes how long each request takes when Airglide runs with --timings. Tests give it a recorder of their own.
+    public Timings? Timing { get => timing; set { timing = value; localSpeech.Timing = value; } }
     /// The apps a request can name. Tests set it; otherwise the installed and running apps are read.
     public Func<AppCatalog>? Apps { get; set; }
 
@@ -1435,6 +1449,7 @@ sealed class Session
                         throw new UserIssue("Select between 1 and 200,000 characters in an editable document.");
                     text = selection;
                 }
+                Timing?.Action(worker.Id, "tool");
                 return await tool.Perform(worker.Title, worker, display, Desktop, config, text, token);
             }
             finally { inputLane.DidChangeDesktop(worker.Id); }
@@ -1475,6 +1490,7 @@ sealed class Session
         }
         if (PendingWorker == worker) ResolveApproval(false);
         team.RemoveWorker(worker.Id, inputLane: inputLane);
+        Timing?.End(worker);
         if (byItself && wasSelected && (Workers.FirstOrDefault(other => !Busy(other)) ?? Workers.FirstOrDefault()) is { } next)
             team.Select(next);
         UpdatePanels();
@@ -1517,6 +1533,7 @@ sealed class Session
             if (Desktop.InFront(target, display)) return new Result($"{target.Name} is already in front");
             worker.Progress = $"Opening {target.Name}";
             token.ThrowIfCancellationRequested();
+            Timing?.Action(worker.Id, "open");
             try
             {
                 var opened = await Desktop.Open(target, display, token);
@@ -1537,6 +1554,7 @@ sealed class Session
             await Confirm(new Step("done", edit.Review(selection.Range.Length, state.FrontName)), worker, token, required: true);
             if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), action, display.Bounds))
                 throw new UserIssue("The target window changed. Try again.");
+            Timing?.Action(worker.Id, "edit");
             try { await selection.Insert(edit.Text, state.Front, token); }
             finally { inputLane.DidChangeDesktop(); }
             return new Step("done", $"Edited {state.FrontName}");
@@ -1582,6 +1600,7 @@ sealed class Session
             var before = await Desktop.Observe(control, state, token);
             try
             {
+                Timing?.Action(worker.Id, "click");
                 await control.Press(state.Front, token);
                 worker.ExpireCursor(1.2);
                 worker.Progress = $"Checking {control.Name}";
@@ -1638,6 +1657,7 @@ sealed class Session
         {
             if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
             await Confirm(new Step("done", Tools.Progress(command.Action)), worker, token, command: command);
+            Timing?.Action(worker.Id, command.Action);
             try { return (await Desktop.Perform(command, worker, display, token)).Message; }
             finally { inputLane.DidChangeDesktop(); }
         }, token);
@@ -1780,6 +1800,7 @@ sealed class Session
                         worker.ClearCursor();
                         throw new UserIssue("The target window changed. Try again.");
                     }
+                    Timing?.Action(worker.Id, step.Action);
                     if (control != null) await control.Press(state.Front, token);
                     else
                     {

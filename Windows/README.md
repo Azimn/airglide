@@ -16,7 +16,7 @@ Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigne
 
 ## Try it offline
 
-Try “calculate 84 * 36”, “write a note saying Hello”, “make it a pie chart” or “make it a donut chart” after a chart, and “show my files”. Other requests, such as a new chart or a summary, go to the selected model. Charts and calculations use native Airglide windows. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
+Try “calculate 84 * 36”, “write a note saying Hello”, “make a bar chart with Live 2, Fixture 44, Partial 20”, “make it a pie chart” or “make it a donut chart” after a chart, and “show my files”. A new bar, pie or donut chart is drawn offline when the request names each label and its number. Other requests, such as a summary, go to the selected model. Charts and calculations use native Airglide windows. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
 
 ### Point and click by name
 

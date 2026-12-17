@@ -1089,4 +1089,70 @@ final class ActionExecutionTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(KeyShortcut.named("cmd+c")).reply(in: "Safari", outcome: .unchecked), "Sent ⌘C to Safari")
     }
+
+    // MARK: Keys as a keyboard presses them
+
+    @MainActor
+    func testEachKeyIsOneDownAndOneUpWithItsFlagsHeldThirtyMilliseconds() async throws {
+        let driver = MockDesktopDriver()
+        let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
+        var times: [ContinuousClock.Instant] = []
+        driver.onEvent = { _ in times.append(.now) }
+        // One key-down and one key-up, both with the modifier flags, and no events for the modifier keys themselves.
+        try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "cmd+shift+z")), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(6, [.shift, .command], []), .keyUp(6, [.shift, .command], [])])
+        XCTAssertEqual(times.count, 2)
+        XCTAssertGreaterThanOrEqual(times[1] - times[0], KeyStroke.hold)
+        XCTAssertEqual(KeyStroke.hold, .milliseconds(30))
+
+        // Page down goes out with no flags at all.
+        driver.events.removeAll()
+        try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "pagedown")), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(121, [], []), .keyUp(121, [], [])])
+        XCTAssertEqual(KeyStroke.flags(121, []), [])
+        XCTAssertEqual(KeyStroke.flags(125, []), [])
+        XCTAssertEqual(KeyStroke.flags(17, [.command]), .maskCommand)
+
+        // Typed characters sent as keys are held the same way.
+        driver.events.removeAll()
+        times.removeAll()
+        driver.axWritable = false
+        try await desktop.perform(.type(text: "hi"), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(0, [], [104]), .keyUp(0, [], [104]), .keyDown(0, [], [105]), .keyUp(0, [], [105])])
+        XCTAssertGreaterThanOrEqual(times[1] - times[0], KeyStroke.hold)
+
+        // A key that went down comes up even when the press is stopped during the hold.
+        driver.events.removeAll()
+        let stopped = Task { @MainActor in
+            try await desktop.perform(.key(name: "t", modifiers: [.command]), for: 4242)
+        }
+        try await Task.sleep(for: .milliseconds(10))
+        stopped.cancel()
+        _ = try? await stopped.value
+        XCTAssertEqual(driver.events.filter { if case .keyDown = $0 { return true }; return false }.count,
+                       driver.events.filter { if case .keyUp = $0 { return true }; return false }.count)
+
+        XCTAssertEqual(KeyStroke.name(17, [.command]), "⌘ key 17")
+        XCTAssertEqual(KeyStroke.name(121, []), "key 121")
+        // The report is off unless the app is launched with --key-report.
+        XCTAssertFalse(KeyReport.enabled)
+    }
+
+    func testCalculatorsDisplaySaysWhetherItsKeysTook() {
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: ["7"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["12"], now: ["127"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "789", before: nil, now: ["789"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: ["0"]), .unseen)
+        XCTAssertEqual(Calculator.outcome(after: "7", before: ["0"], now: nil), .unchecked)
+        // Pressing 0 on a 0 leaves the display as it was, so it cannot tell.
+        XCTAssertEqual(Calculator.outcome(after: "0", before: ["0"], now: ["0"]), .unchecked)
+        // A sum ends on its result, grouping and the minus sign read as Calculator writes them.
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["12"], now: ["4"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C999+1=", before: ["0"], now: ["1,000"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C2-5=", before: ["0"], now: ["−3"]), .confirmed)
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["12"], now: ["12"]), .unseen)
+        XCTAssertEqual(Calculator.outcome(after: "C1/3=", before: ["0"], now: ["0.3333333333"]), .confirmed)
+        // A display that changed some other way cannot tell, so it is never called a failure.
+        XCTAssertEqual(Calculator.outcome(after: "C2+2=", before: ["0"], now: ["5"]), .unchecked)
+    }
 }

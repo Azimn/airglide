@@ -468,7 +468,7 @@ final class Session: ObservableObject {
     private func collect(_ words: String, at now: ContinuousClock.Instant, final: Bool) {
         let opening = !endpoint.isOpen
         if opening { AppCatalog.refreshIfStale() }
-        guard endpoint.hear(words, at: now, final: final) else { return }
+        guard endpoint.hear(words, at: now, final: final, endsAsSaid: { self.endsAsSaid($0) }) else { return }
         // "Stop listening" acts at once, also when said after words that wait for the rest.
         if let stop = [endpoint.text, endpoint.afterHeld].compactMap({ $0 }).first(where: Self.stopsListening) {
             _ = endpoint.finish()
@@ -560,6 +560,31 @@ final class Session: ObservableObject {
                 && !TaskCompleteness.openEndings.contains(last)
         default: return false
         }
+    }
+
+    /// True for a built-in command that is complete as said and that nothing natural goes on from, so it runs after the
+    /// shorter command pause: the hearing check, showing files, the setup check, a chart restyle that names its kind,
+    /// and a shortcut phrase of two words or more that moves, views, copies, undoes or switches tabs. Everything else
+    /// keeps the usual pause: an app to open or switch to ("open Calculator" goes on with "and …"), free text to
+    /// type, write, click or find, any number, a single word ("copy" can take what to copy), and shortcuts that
+    /// close, quit, save, paste, cut, delete, press return or tab, since "close the tab" can go on "in Chrome".
+    func endsAsSaid(_ input: String) -> Bool {
+        let prompt = DisplayRequest(Assignment(input).prompt).prompt
+        // More numbers may follow any number: a chart of numbers, a sum, Calculator keys, a time.
+        let words = TaskCompleteness.words(prompt)
+        guard !words.isEmpty, !words.contains(where: SpokenNumbers.isNumberWord) else { return false }
+        if HearingCheck.matches(prompt, parallel: false) { return true }
+        if let shortcut = ShortcutRequest(prompt), words.count >= 2 {
+            switch shortcut.intent {
+            case .keys(let key):
+                return !key.changesFilesOrApps && !["v", "x", "return", "tab", "delete"].contains(key.key)
+            case .reload, .back, .forward, .nextTab, .previousTab: return true
+            case .closeTab, .closeWindow, .quit: return false
+            }
+        }
+        if let command = MacCommand.direct(prompt) { return [.reveal, .bar, .donut, .pie].contains(command.action) }
+        return SetupCheck.matches(prompt)
+            && CommandPhrase.normalized(prompt).replacingOccurrences(of: "set up", with: "setup").contains("setup")
     }
 
     private func voiceCommand(_ words: String, heard spoken: String? = nil) {
@@ -1547,11 +1572,22 @@ final class Session: ObservableObject {
     private func enterCalculatorKeys(_ keys: String, worker: Worker, display: Desktop, review: Bool,
                                      offline: Bool) async throws -> Action? {
         if let done = standIn?(.calculatorKeys(keys)) { return done }
-        guard Workspace(display).frontBundle?.lowercased() == Calculator.bundle else {
+        let front = Workspace(display).frontBundle ?? "none"
+        KeyReport.route("Calculator route started for keys \(keys), front app \(front)")
+        guard front.lowercased() == Calculator.bundle else {
+            KeyReport.route("Calculator route ended: Calculator is not in front, nothing pressed"
+                            + (offline ? ", the reply asks to bring it forward" : ", the request goes on to the model"))
             if offline { throw UserIssue("Bring Calculator to the front, then try again.") }
             return nil
         }
-        return try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+        do {
+            let pressed = try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+            KeyReport.route("Calculator route ended with the reply “\(pressed.message ?? "")”")
+            return pressed
+        } catch {
+            KeyReport.route("Calculator route ended without pressing all keys: \(error.localizedDescription)")
+            throw error
+        }
     }
 
     /// Enters "add 2 and 2" in Calculator when it is in front, after the same review as pressing its keys, and answers
@@ -1567,10 +1603,12 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
-            try await Calculator.enter(expression, display: display) { [weak worker] action in
+            let seen = try await Calculator.enter(expression, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
             }
+            // The answer is worked out here; it is said as entered only when Calculator's display did not stay as it was.
+            if seen == .unseen { throw UserIssue("Sent \(said) to Calculator, but its display didn’t change.") }
             return Action(action: .done, message: sum.answer)
         }
     }
@@ -1584,11 +1622,15 @@ final class Session: ObservableObject {
             guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
             try await confirm(Action(action: .done, message: "Press \(keys) in Calculator"), worker: worker, required: review)
             defer { inputLane.didChangeDesktop() }
-            try await Calculator.press(keys, display: display) { [weak worker] action in
+            let seen = try await Calculator.press(keys, display: display) { [weak worker] action in
                 guard !Task.isCancelled else { return }
                 worker?.fly(action, in: display.bounds.size, duration: 3)
             }
-            return Action(action: .done, message: "Pressed \(keys) in Calculator")
+            switch seen {
+            case .confirmed: return Action(action: .done, message: "Pressed \(keys) in Calculator")
+            case .unchecked: return Action(action: .done, message: "Sent \(keys) to Calculator")
+            case .unseen: throw UserIssue("Sent \(keys) to Calculator, but its display didn’t change.")
+            }
         }
     }
 

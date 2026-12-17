@@ -176,7 +176,7 @@ struct Desktop {
                 try Task.checkCancellation()
                 try validateTarget(pid: pid, takeover: takeover)
                 takeover?.recordSyntheticInput()
-                try sendKey(code, modifiers: modifiers)
+                try await pressKey(code, modifiers: modifiers, for: pid)
                 if count + 1 < repeatCount {
                     try await Task.sleep(for: .milliseconds(16))
                 }
@@ -210,7 +210,7 @@ struct Desktop {
             released = true
 
         case .type(let text):
-            try insert(text, into: pid, takeover: takeover)
+            try await type(text, into: pid, takeover: takeover)
         }
     }
 
@@ -483,16 +483,23 @@ struct Desktop {
     /// So the app is asked to take the keyboard and given a short while. If it still does not have it, nothing is
     /// posted.
     @MainActor
-    private func giveKeyboard(to pid: pid_t) async throws {
+    func giveKeyboard(to pid: pid_t) async throws {
         let deadline = ContinuousClock.now + Self.keyboardWait
         var asked = false
         while true {
-            // When the keyboard's owner cannot be told, the front app check above stands.
-            if driver.keyboardFocusPID().map({ $0 == pid }) ?? true { return }
+            // When the keyboard's owner cannot be told, the key is sent and the check after it decides what is said.
+            guard let owner = driver.keyboardFocusPID() else {
+                KeyReport.write("keyboard owner unknown, sending anyway; the check after the key decides", code: 0,
+                                modifiers: [], pid: pid)
+                return
+            }
+            if owner == pid { return }
             guard ContinuousClock.now < deadline else {
+                KeyReport.write("gave up", code: 0, modifiers: [], pid: pid, note: "the app never took the keyboard")
                 throw UserIssue("Couldn’t bring \(driver.appName(pid: pid) ?? "the app") to the front, so nothing was pressed.")
             }
             if !asked {
+                KeyReport.write("asking the app to take the keyboard", code: 0, modifiers: [], pid: pid)
                 driver.bringToFront(pid: pid)
                 asked = true
             }
@@ -509,6 +516,17 @@ struct Desktop {
         let shapeBefore = effect.map { $0 != .pageMoved } == true ? driver.windowShape(pid: pid) : nil
         let pixelsBefore = effect == .pageMoved && driver.isScreenCaptureAuthorized() ? (try? await thumbnail()) ?? [] : []
         try await perform(shortcut.input, for: pid, takeover: takeover)
+        let outcome = try await check(effect, shapeBefore: shapeBefore, pixelsBefore: pixelsBefore, pid: pid, takeover: takeover)
+        if let code = DesktopKeyCode.code(for: shortcut.key) {
+            KeyReport.write("checked", code: code, modifiers: shortcut.modifiers, pid: pid,
+                            note: "check \(effect.map { "\($0)" } ?? "none") saw \(outcome)")
+        }
+        return outcome
+    }
+
+    @MainActor
+    private func check(_ effect: ShortcutEffect?, shapeBefore: WindowShape?, pixelsBefore: [UInt8], pid: pid_t,
+                       takeover: HumanTakeoverMonitor?) async throws -> KeyOutcome {
         guard let effect else { return .unchecked }
         if effect == .pageMoved {
             guard !pixelsBefore.isEmpty else { return .unchecked }
@@ -525,6 +543,37 @@ struct Desktop {
             try await Task.sleep(for: .milliseconds(50))
             if effect.seen(from: before, to: driver.windowShape(pid: pid)) { return .confirmed }
             if ContinuousClock.now >= deadline { return .unseen }
+        }
+    }
+
+    /// Presses a key: one key-down with the modifier flags, a short hold, one key-up with the same flags.
+    /// A key that went down always comes up, even when the press is stopped during the hold.
+    @MainActor
+    private func pressKey(_ code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar] = [], for pid: pid_t) async throws {
+        KeyReport.write("before", code: code, modifiers: modifiers, pid: pid)
+        try driver.postKeyDown(code: code, modifiers: modifiers, units: units)
+        try? await Task.sleep(for: KeyStroke.hold)
+        try driver.postKeyUp(code: code, modifiers: modifiers, units: units)
+        KeyReport.write("after", code: code, modifiers: modifiers, pid: pid)
+    }
+
+    /// Types text into the app: into its focused field over Accessibility, or else one character at a time as keys,
+    /// each pressed the way `pressKey` presses a key.
+    @MainActor
+    private func type(_ text: String, into pid: pid_t, takeover: HumanTakeoverMonitor?) async throws {
+        takeover?.recordSyntheticInput()
+        if try driver.insertAXText(text, into: pid) {
+            return
+        }
+        for character in text {
+            try Task.checkCancellation()
+            let currentFront = driver.frontmostPID()
+            try takeover?.ensureAssistantControl(expectedFrontPID: pid, currentFrontPID: currentFront)
+            guard currentFront == pid else {
+                throw UserIssue("Stopped typing because the active app changed.")
+            }
+            takeover?.recordSyntheticInput()
+            try await pressKey(0, modifiers: [], units: Array(character.utf16), for: pid)
         }
     }
 

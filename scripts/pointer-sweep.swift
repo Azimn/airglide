@@ -481,6 +481,37 @@ func setupWindow() -> ListedWindow? {
         .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
 }
 
+/// The first-run window's frame and its display's visible area as the app last reported them (Cocoa coordinates).
+/// The app reads the visible area when it changes, as when the Dock resizes for an app that opened; the sweep's
+/// own copy is read once when it starts.
+func reportedFrames() -> (frame: CGRect, visible: CGRect)? {
+    guard let shots else { return nil }
+    let text = ["app-errors.log", "app.log"].compactMap { try? String(contentsOfFile: "\(shots)/\($0)", encoding: .utf8) }
+        .joined(separator: "\n")
+    let pattern = #"window "Airglide Permissions".*frame (-?\d+),(-?\d+) (\d+)x(\d+), visible area (-?\d+),(-?\d+) (\d+)x(\d+)"#
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    var last: (CGRect, CGRect)?
+    for line in text.split(separator: "\n") {
+        let line = String(line)
+        guard let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)), match.numberOfRanges == 9 else { continue }
+        let numbers = (1...8).compactMap { Range(match.range(at: $0), in: line).flatMap { Double(line[$0]) } }
+        guard numbers.count == 8 else { continue }
+        last = (CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]),
+                CGRect(x: numbers[4], y: numbers[5], width: numbers[6], height: numbers[7]))
+    }
+    return last
+}
+
+/// Whether the first-run window lies inside the visible area: by the app's latest report when there is one,
+/// otherwise by the window server's bounds against the sweep's own copy of the visible area.
+func windowInside(_ listed: ListedWindow) -> Bool {
+    if let reported = reportedFrames() {
+        print("sweep: the app reports the window at \(describe(reported.frame)) in a visible area of \(describe(reported.visible)) (Cocoa)")
+        return reported.visible.insetBy(dx: -0.5, dy: -0.5).contains(reported.frame)
+    }
+    return visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(listed.bounds)
+}
+
 /// The display's visible area (without menu bar and Dock) in Quartz coordinates.
 var visibleQuartz: CGRect {
     CGRect(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY, width: visible.width, height: visible.height)
@@ -661,7 +692,7 @@ func checkSetupWindow() {
     }
     print("sweep: first-run window \(window.text)")
     print("sweep: visible area \(describe(visibleQuartz)) (Quartz), \(describe(visible)) (Cocoa); display \(describe(frame))")
-    let inside = visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(window.bounds)
+    let inside = windowInside(window)
     print("sweep: first-run window inside the visible area: \(inside)")
     if !inside { fail("the first-run window at \(describe(window.bounds)) is not inside the visible area \(describe(visibleQuartz))") }
     _ = captureWindow(window.id, "setup-1-window")
@@ -730,8 +761,8 @@ func checkSetupWindow() {
         return
     }
     // As on a Mac where another app is in front: the click below is the one that brings the window forward.
-    if !bringFinderForward(element) {
-        fail("Finder could not be put in front before the first click on the walkthrough")
+    if !bringAnotherAppForward(element) {
+        fail("another app could not be put in front before the first click on the walkthrough")
     }
     reportHits(point)
     let before = captureWindow(window.id, "setup-2-window-before-click")
@@ -751,7 +782,7 @@ func checkSetupWindow() {
     let now = after.map { describe($0.bounds) } ?? "gone"
     print("sweep: after one click: walkthrough open \(opened), window image changed \(changed), window \(now) (was \(describe(window.bounds)))")
     reportKeyState("after one click", element)
-    if let after, !visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(after.bounds) {
+    if let after, !windowInside(after) {
         fail("after the click the first-run window at \(describe(after.bounds)) is not inside the visible area")
     }
     if !opened {
@@ -769,20 +800,50 @@ func checkSetupWindow() {
     if mode == "setup-only" { checkButtonClick(element) }
 }
 
-/// Puts Finder in front through accessibility, as when the person clicked another app, and tells whether the
-/// first-run window then lacks the keyboard.
-func bringFinderForward(_ window: AXUIElement) -> Bool {
-    guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
-        print("sweep: Finder is not running")
-        return false
+/// Puts another app in front, as when the person switches to it: Calculator, opened through Launch Services with
+/// its window minimised so nothing covers the first-run window. A click on the wallpaper would not do: macOS can
+/// move every window aside to show the desktop. Waits until the first-run window has lost the keyboard, then
+/// watches that Airglide leaves the front to the other app for 2.5 seconds.
+/// True when the next click on the window is the one that brings it forward.
+func bringAnotherAppForward(_ window: AXUIElement) -> Bool {
+    guard let listed = setupWindow() else { return false }
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = ["-a", "Calculator"]
+    try? task.run()
+    task.waitUntilExit()
+    var lost = false
+    for _ in 0..<15 where !lost {
+        usleep(200_000)
+        lost = !isKey(window)
     }
-    let finderElement = AXUIElementCreateApplication(finder.processIdentifier)
-    let result = AXUIElementSetAttributeValue(finderElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    usleep(900_000)
-    let key = isKey(window)
-    print("sweep: Finder put in front (AX result \(result.rawValue)): Finder frontmost \(axBool(finderElement, kAXFrontmostAttribute)), "
-          + "Airglide frontmost \(axBool(application, kAXFrontmostAttribute)), first-run window key \(key)")
-    return axBool(finderElement, kAXFrontmostAttribute) == "true" && !key
+    if let calculator = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator").first {
+        let app = AXUIElementCreateApplication(calculator.processIdentifier)
+        for other in (axValue(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] {
+            _ = AXUIElementSetAttributeValue(other, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        }
+    }
+    usleep(800_000)
+    var kept = lost
+    for _ in 0..<10 where kept {
+        usleep(250_000)
+        kept = !isKey(window) && axBool(application, kAXFrontmostAttribute) != "true"
+    }
+    // Still on screen where it was: listed by the window server, at the same left edge and width. Its height may
+    // follow a visible area that changed when the Dock resized; macOS moving windows aside removes it from the list.
+    let now = setupWindow()
+    let shown = now.map { abs($0.bounds.minX - listed.bounds.minX) < 2 && abs($0.bounds.width - listed.bounds.width) < 2
+        && $0.bounds.intersection(listed.bounds).height >= listed.bounds.height * 0.9 } ?? false
+    if let now, now.bounds != listed.bounds {
+        print("sweep: the window resized itself from \(describe(listed.bounds)) to \(describe(now.bounds))")
+    }
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
+    print("sweep: Calculator opened and minimised: front app \(front), the window lost the keyboard \(lost), "
+          + "Airglide left the front to it for 2.5 s \(kept), the window still on screen where it was \(shown)")
+    if lost && !kept { fail("Airglide took the front back after another app was brought forward") }
+    if !shown { fail("the first-run window is no longer on screen where it was after another app came forward") }
+    return lost && kept && shown
 }
 
 /// One click on "Run desktop actions without asking each time" while another app is in front must not change it:
@@ -799,8 +860,9 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
         return
     }
     let before = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
-    if !bringFinderForward(window) {
-        fail("Finder could not be put in front before the click on the checkbox")
+    guard bringAnotherAppForward(window) else {
+        fail("another app could not be put in front, so the checkbox was not clicked")
+        return
     }
     // The box itself, at the start of the control, where a person aims.
     let point = CGPoint(x: shown.minX + min(8, shown.width / 2), y: shown.midY)
@@ -813,29 +875,42 @@ func checkSwitchIgnoresActivatingClick(_ window: AXUIElement, window listed: Lis
     usleep(1_000_000)
     capture("setup-4-after-one-click-on-the-checkbox")
     let after = (axValue(found.element, kAXValueAttribute) as? NSNumber)?.intValue
-    print("sweep: checkbox before \(before.map(String.init) ?? "?"), after one click while Finder was in front \(after.map(String.init) ?? "?")")
+    print("sweep: checkbox before \(before.map(String.init) ?? "?"), after one click while another app was in front \(after.map(String.init) ?? "?")")
     reportKeyState("after the click on the checkbox", window)
     if before == nil || before != after {
         fail("one click on Run desktop actions without asking each time, while another app was in front, changed it")
     }
 }
 
-/// One click on Skip for now, a plain button whose effect can't be missed: the first-run window closes.
+/// One click on the findings' Manage Models… button, a plain button of the same kind as the Enable buttons, whose
+/// effect can't be missed and raises no system prompt: the first-run window closes and Settings opens.
 func checkButtonClick(_ window: AXUIElement) {
-    guard let skip = axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix("Skip for now") })?.element,
-          let box = axFrame(skip) else {
-        fail("there is no Skip for now button in the first-run window")
+    let title = "Manage Models"
+    let find = { axFind(window, { axString($0, kAXRoleAttribute) == kAXButtonRole && axText($0).hasPrefix(title) }) }
+    guard var found = find(), var box = axFrame(found.element) else {
+        fail("there is no \(title)… button in the first-run window")
         return
+    }
+    // The findings sit at the top of the region the walkthrough check scrolled down: scroll back up first.
+    if let listed = setupWindow(), !shownArea(found.ancestors, window: listed).insetBy(dx: 2, dy: 2).intersects(box) {
+        let over = shownArea(found.ancestors, window: listed)
+        print("sweep: \(title)… at \(describe(box)) is out of view; scrolling up")
+        scroll(at: CGPoint(x: over.midX, y: over.midY), lines: 10)
+        scroll(at: CGPoint(x: over.midX, y: over.midY), lines: 10)
+        if let again = find(), let frame = axFrame(again.element) {
+            found = again
+            box = frame
+        }
     }
     let shown = box.intersection(visibleQuartz)
     guard !shown.isNull, shown.width >= 4, shown.height >= 4 else {
-        fail("Skip for now at \(describe(box)) is not on screen")
+        fail("\(title)… at \(describe(box)) is not on screen")
         return
     }
     let point = CGPoint(x: shown.midX, y: shown.midY)
-    print("sweep: Skip for now at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
-    if !bringFinderForward(window) {
-        fail("Finder could not be put in front before the click on Skip for now")
+    print("sweep: \(title)… at \(describe(box)); clicking \(Int(point.x)),\(Int(point.y))")
+    if !bringAnotherAppForward(window) {
+        fail("another app could not be put in front before the click on \(title)…")
     }
     reportHits(point)
     glide(from: pointer(), to: point, steps: 16)
@@ -844,8 +919,10 @@ func checkButtonClick(_ window: AXUIElement) {
     usleep(60_000)
     post(.leftMouseUp, point)
     usleep(1_500_000)
-    capture("setup-5-after-one-click-on-skip")
+    capture("setup-5-after-one-click-on-manage-models")
     let names = listedWindows().filter { $0.pid == pid && $0.layer == 0 }.map { "\"\($0.name)\"" }
-    print("sweep: after one click on Skip for now, the app's windows: \(names.joined(separator: ", "))")
-    if names.contains("\"Airglide Permissions\"") { fail("one click on Skip for now did not close the first-run window") }
+    print("sweep: after one click on \(title)…, the app's windows: \(names.joined(separator: ", "))")
+    if names.contains("\"Airglide Permissions\"") || !names.contains("\"Airglide Settings\"") {
+        fail("one click on \(title)… on a window without the keyboard did not close setup and open Settings")
+    }
 }

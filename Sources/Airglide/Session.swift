@@ -1313,14 +1313,8 @@ final class Session: ObservableObject {
         guard AXIsProcessTrusted() else { throw UserIssue(ShortcutRequest.needsAccessibility) }
         releaseBar()
         if let name = request.app {
-            guard let target = AppTarget.resolve("open " + name) else { throw UserIssue("Bring \(name) to the front, then try again.") }
             // Closing or quitting an app that is not running would first launch it, so nothing is pressed.
-            guard !NSRunningApplication.runningApplications(withBundleIdentifier: target.bundle).isEmpty else {
-                throw UserIssue("\(target.name) isn’t open.")
-            }
-            if Workspace(display).frontBundle != target.bundle {
-                _ = try await openApp(target, worker: worker, display: display)
-            }
+            try await bringForward(name, worker: worker, display: display, launching: false)
         }
         let state = Workspace(display)
         guard state.front > 0, state.front != getpid() else { throw UserIssue(ShortcutRequest.needsFrontApp) }
@@ -1353,6 +1347,21 @@ final class Session: ObservableObject {
             defer { inputLane.didChangeDesktop(by: worker.id) }
             try await display.perform(shortcut.input, for: state.front, takeover: takeover)
             return Action(action: .done, message: "Pressed \(shortcut.command ? shortcut.symbols : shortcut.name) in \(state.frontName)")
+        }
+    }
+
+    /// Brings the app a request names to the front the way "open" does, with no review. An unclear or missing name gets
+    /// the plain not-found line instead. Without `launching`, an app that is not running is reported rather than opened.
+    private func bringForward(_ name: String, worker: Worker, display: Desktop, launching: Bool) async throws {
+        let resolution = AppTarget.resolveResult("open " + name)
+        guard let target = resolution.target else {
+            throw resolution.failureIssue ?? UserIssue("Bring \(name) to the front, then try again.")
+        }
+        if !launching, NSRunningApplication.runningApplications(withBundleIdentifier: target.bundle).isEmpty {
+            throw UserIssue("\(target.name) isn’t open.")
+        }
+        if Workspace(display).frontBundle != target.bundle {
+            _ = try await openApp(target, worker: worker, display: display)
         }
     }
 
@@ -1438,6 +1447,10 @@ final class Session: ObservableObject {
         if asksToAct, let blocker = capabilities.actingBlocker {
             throw UserIssue(blocker)
         }
+        // A request to act that names its app, as in "scroll down in Chrome", starts with that app in front.
+        if asksToAct, let name = DesktopRequest.namedApp(in: worker.title, isApp: { AppTarget.isKnownOrRunning($0) }) {
+            try await bringForward(name, worker: worker, display: display, launching: true)
+        }
         var request = ruleStore.modelRequest(prompt, activeApp: NSWorkspace.shared.frontmostApplication?.localizedName,
                                              taskID: worker.id.uuidString)
         // Without a picture the model can still act through Accessibility: the front app, its windows and its
@@ -1485,6 +1498,12 @@ final class Session: ObservableObject {
             strict = false
             // Without a picture a place on the screen would be a guess.
             if !seeing { _ = try capabilities.blindStep(proposed) }
+            if proposed.action == .open {
+                // The app comes forward the way "open Calculator" does, with no review, and the next step looks again.
+                _ = try await openApp(try MacTools.app(proposed.text ?? ""), worker: worker, display: display)
+                history.append(proposed)
+                continue
+            }
             try Task.checkCancellation()
             guard revision == inputLane.revision else { continue }
             let control = try NativeControl.target(for: proposed, in: controls, display: display.bounds)

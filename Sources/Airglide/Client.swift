@@ -123,8 +123,8 @@ struct Client {
                                                hasImage: !jpeg.isEmpty, withoutSight: withoutSight)
         if strict {
             let blind = withoutSight && settings.allowActions
-            let allowed = blind ? "click with a listed control ID, type, key, done" : jpeg.isEmpty ? "done" : settings.allowActions
-                ? "point, highlight, click, scroll, type, key, done" : "point, highlight, done"
+            let allowed = blind ? "click with a listed control ID, type, key, open, done" : jpeg.isEmpty ? "done"
+                : settings.allowActions ? "point, highlight, click, scroll, type, key, open, done" : "point, highlight, done"
             instruction += "\n" + ModelReply.stricter(allowed: allowed)
         }
         let request = try request(prompt: instruction, jpeg: jpeg)
@@ -377,7 +377,8 @@ struct Client {
         A key can also be one shortcut in the front app, e.g. {"action":"key","text":"cmd+w"}, from: \(KeyShortcut.menu).
         To do something a shortcut does, press it instead of explaining how.
         Only act inside the front app. Prefer a listed control ID over coordinates, e.g. {"action":"click","control":2}.
-        Use IDs from this step only. Never guess a target. If the intended app is in the background, ask the user to bring it forward.
+        Use IDs from this step only. Never guess a target. If the intended app is not in front, switch to it first with
+        {"action":"open","text":"Calculator"} (an app name only), then act on the next screenshot.
         Inputs can run immediately. Only act on explicit user requests. Check results against the screenshot. Avoid repeating unsuccessful steps.
         """ : "Guide only. Use point or highlight to show the user where to act."
         let desktop = """
@@ -406,7 +407,8 @@ struct Client {
         Press a key: {"action":"key","text":"return"} (one of \(Action.keys)), or one shortcut in the front app from: \(KeyShortcut.menu).
         To do something a shortcut does, press it instead of explaining how.
         You cannot point, highlight, click at a position or scroll by pixels. Only act inside the front app.
-        If the intended app is in the background, ask the user to bring it forward. Only act on explicit user requests.
+        If the intended app is not in front, switch to it first with {"action":"open","text":"Calculator"} (an app name only).
+        Only act on explicit user requests.
         """
         return """
         \(hasImage ? desktop : withoutSight && control ? blind : conversation)

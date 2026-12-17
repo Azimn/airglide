@@ -32,6 +32,8 @@ struct UserIssue: LocalizedError {
 struct Action: Codable, Equatable {
     enum Kind: String, Codable {
         case point, highlight, click, scroll, type, key, done
+        /// Switches to an app, or opens it, by its name. Only an app: no file, link or command.
+        case open
     }
 
     let action: Kind
@@ -57,6 +59,7 @@ struct Action: Codable, Equatable {
         case .type: return "Type “\(text ?? "")”"
         case .key: return text.flatMap(KeyShortcut.named)?.label ?? "Press \(text ?? "")"
         case .done: return message ?? "Done"
+        case .open: return "Open \(text ?? "")"
         default: return message ?? "Here"
         }
     }
@@ -88,6 +91,10 @@ struct Action: Codable, Equatable {
             guard let text, !text.isEmpty, text.utf16.count <= 240,
                   text.rangeOfCharacter(from: .controlCharacters) == nil else { throw malformed }
         case .done: break
+        case .open:
+            guard let text, (1...60).contains(text.count),
+                  text.range(of: #"[/\\:;&~$`|<>]|\.\.|https?|www\."#, options: [.regularExpression, .caseInsensitive]) == nil,
+                  text.rangeOfCharacter(from: .controlCharacters) == nil else { throw malformed }
         }
         return self
     }

@@ -191,6 +191,19 @@ enum DesktopRequest {
     }
 }
 
+extension DesktopRequest {
+    /// The app a request names as the place to act, as in "scroll down in Chrome" or "search for cats on Safari".
+    /// - Parameter isApp: true when the words name an app. It runs only on the words after the last "in" or "on".
+    static func namedApp(in prompt: String, isApp: (String) -> Bool) -> String? {
+        let text = prompt.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+        guard let regex = try? NSRegularExpression(pattern: #"(?i)\s(?:in|on)\s+(?:the\s+)?([\w .-]{1,40}?)(?:\s+(?:app|application|window))?$"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        let name = String(text[range])
+        return isApp(name) ? name : nil
+    }
+}
+
 extension PlannerCapabilities {
     /// What stops Airglide from acting for this model, in one plain sentence, or nil when nothing does.
     /// Acting needs desktop actions turned on and Accessibility allowed. Screen context only adds sight.

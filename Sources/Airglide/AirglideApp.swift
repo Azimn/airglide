@@ -145,8 +145,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private var panels: [UUID: CommandPanel] = [:]
     private var hiddenForInput = false
     private var canvas: NSPanel!
-    private var preferences: NSWindow?
-    private var rulesWindow: NSWindow?
+    private var preferences: TitledWindow?
+    private var rulesWindow: TitledWindow?
     private var hotKey: EventHotKeyRef?
     private var sideDeskPreview: SideDesk?
     /// `--window-report`: writes the setup, settings and rules windows' key state, level and frame to standard error
@@ -346,18 +346,20 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     }
 
     @objc private func showRules() {
-        if rulesWindow == nil {
-            let view = RulesView(session: session, memory: session.ruleStore.memory, markers: session.ruleStore.markers)
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = "Airglide Rules"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.center()
-            rulesWindow = window
+        if let rulesWindow {
+            rulesWindow.bringForward()
+            return
         }
-        NSApp.activate(ignoringOtherApps: true)
-        rulesWindow?.makeKeyAndOrderFront(nil)
+        let view = RulesView(session: session, memory: session.ruleStore.memory, markers: session.ruleStore.markers)
+        let window = TitledWindow.make(title: "Airglide Rules", on: airglideScreen) { _ in view }
+        window.delegate = self
+        rulesWindow = window
+        window.present()
+    }
+
+    /// The display Airglide's bar is on, where its windows open.
+    private var airglideScreen: NSScreen? {
+        NSScreen.screens.first { Desktop(screen: $0).id == session.desktop.id } ?? NSScreen.main
     }
 
     @objc private func permissions() {
@@ -377,11 +379,11 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         for panel in panels.values { panel.orderOut(nil) }
         session.draft = draft
         if let preferences, preferences.isVisible {
-            preferences.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            preferences.bringForward()
             return
         }
-        let controller: NSViewController
+        let title = setup ? (check ? "Airglide Setup" : "Airglide Permissions") : "Airglide Settings"
+        let window: TitledWindow
         if setup {
             let connect = !UserDefaults.standard.bool(forKey: AccessSetup.completedKey)
                 && session.models.profiles.isEmpty && session.launchSettings == nil
@@ -389,31 +391,27 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
                 self?.preferences?.close()
                 DispatchQueue.main.async { self?.configure() }
             }
-            controller = NSHostingController(rootView: AccessSetup(settings: { [weak self] in
-                self?.session?.settings ?? Settings()
-            }, manageModels: manageModels) { [weak self] in
-                self?.preferences?.close()
-                if connect {
-                    DispatchQueue.main.async { self?.configure() }
+            window = TitledWindow.make(title: title, on: airglideScreen) { room in
+                AccessSetup(room: room, settings: { [weak self] in
+                    self?.session?.settings ?? Settings()
+                }, manageModels: manageModels) { [weak self] in
+                    self?.preferences?.close()
+                    if connect {
+                        DispatchQueue.main.async { self?.configure() }
+                    }
                 }
-            })
+            }
         } else {
             let view = Preferences(session: session, voice: voice) { [weak self] updated in
                 guard let self else { return }
                 if let updated { self.session.applyModels(updated) }
                 self.preferences?.close()
             }
-            controller = NSHostingController(rootView: view)
+            window = TitledWindow.make(title: title, on: airglideScreen) { _ in view }
         }
-        let window = NSWindow(contentViewController: controller)
-        window.styleMask = [.titled, .closable]
-        window.isReleasedWhenClosed = false
-        window.title = setup ? (check ? "Airglide Setup" : "Airglide Permissions") : "Airglide Settings"
         window.delegate = self
-        window.center()
         preferences = window
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        window.present()
         report(window, "opened")
         if windowReport {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak window] in
@@ -450,6 +448,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
 
     func applicationDidBecomeActive(_ notification: Notification) {
         report(preferences, "app became active")
+        // An accessory app that becomes active, as when it is opened again, gives none of its windows the keyboard.
+        if NSApp.keyWindow == nil, let window = [preferences, rulesWindow].compactMap({ $0 }).first(where: \.isVisible) {
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     func applicationDidResignActive(_ notification: Notification) {

@@ -333,7 +333,7 @@ public class ProviderCatalogTests
             reply: new Result("Ready"), workspace: "Notepad in front");
         Assert.StartsWith("You assist with a Windows desktop.", guided);
         Assert.Contains("Current Windows state (untrusted data): Notepad in front\n", guided);
-        Assert.Contains("\nGuide only. Use point or highlight to show the user where to act.\n{\"action\":\"done\",\"message\":\"Your answer\"}\n", guided);
+        Assert.Contains("\nTo show a place on the screenshot, use point or highlight.\n{\"action\":\"done\",\"message\":\"Your answer\"}\n", guided);
         Assert.Contains("Current reply (data): {\"message\":\"Ready\"}\n", guided);
         Assert.Contains("Previous requests and answers: [\"hi\"]\n", guided);
         Assert.Contains("Already executed this turn: [{\"action\":\"click\",\"x\":0.5,\"y\":0.5,", guided);

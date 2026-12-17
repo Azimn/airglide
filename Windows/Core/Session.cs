@@ -1785,26 +1785,44 @@ sealed class Session
     /// Asks the model, and asks once more with the contract stated strictly when the reply is words or an action
     /// Airglide doesn't know. Words that answer a question are the answer. Words twice for a desktop request say
     /// plainly why nothing happened. Returns whether it asked again.
+    /// Airglide never shows a result it didn't bring about: when nothing was done yet in this request, a done message or
+    /// an answer to a desktop request counts as words too, and is shown as the model's words, without its style.
     async Task<(Step Step, bool Retried)> Strictly(Func<string, Task<Step>> ask, string request, Worker worker, bool tools, bool vision,
-        CancellationToken token)
+        CancellationToken token, bool acted = false, Profile? config = null)
     {
         static string? Said(UserIssue issue) => issue.InnerException is ModelWords { Prose: true, Words.Length: > 0 } words ? words.Words : null;
         Step Answer(string text) => tools ? new("answer", Text: Characters.Prefix(text, 2000)) : new("done", Characters.Prefix(text, 2000));
         bool desktop = Shortcut.NeedsDesktop(worker.Title);
-        try { return (await ask(request), false); }
+        bool unacted = desktop && !acted;
+        string strict = ActionReply.Strict(tools);
+        try
+        {
+            var step = await ask(request);
+            if (!unacted || ActionReply.Spoken(step) == null) return (step, false);
+            strict = ActionReply.NotDone + " " + strict;
+        }
         catch (UserIssue first) when (first.InnerException is ModelWords)
         {
             if (!desktop && Said(first) is { } answer) return (Answer(answer), false);
         }
         token.ThrowIfCancellationRequested();
         worker.Progress = "Asking for one action";
-        try { return (await ask(request + "\n" + ActionReply.Strict(tools)), true); }
+        try
+        {
+            var step = await ask(request + "\n" + strict);
+            if (!unacted || ActionReply.Spoken(step) is not { } words) return (step, true);
+            return (Answer(ActionReply.Unacted(words, worker.Title, Hint(vision, config))), true);
+        }
         catch (UserIssue again) when (again.InnerException is ModelWords words)
         {
             if (!desktop && Said(again) is { } answer) return (Answer(answer), true);
-            return (Answer(ActionReply.Explain(words, vision)), true);
+            return (Answer(ActionReply.Explain(words, worker.Title, Hint(vision, config))), true);
         }
     }
+
+    // What to switch on or pick when a model answered a desktop request without an action.
+    static string Hint(bool vision, Profile? config) =>
+        vision && config is { AllowActions: false } ? ActionsOff : vision ? ActionReply.FollowsVision : ActionReply.Follows;
 
     async Task<Step?> LocateControl(Worker worker, Desktop display, string heard, CancellationToken token)
     {
@@ -1932,7 +1950,7 @@ sealed class Session
             if (revision != inputLane.Revision) continue;
             string context = state.Summary + Desktop.Context(controls, display.Bounds);
             var (proposed, retried) = await Strictly(text => vision.Next(text, image.Jpeg, worker.Previous, steps, last, context, token),
-                request, worker, false, true, token);
+                request, worker, false, true, token, steps.Count > 0, config);
             // Asking again counts toward the ten steps of a turn.
             if (retried) i++;
             token.ThrowIfCancellationRequested();

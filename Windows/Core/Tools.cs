@@ -19,7 +19,7 @@ partial class Tools
     Show files or folder in File Explorer: {"action":"reveal"}
     Use Calculator: {"action":"calculate","text":"45*9"} (digits and + - * / only, no equals).
     {{Shortcut.Contract}}
-    Other: {"action":"answer","text":"Short reply"}
+    To answer a question: {"action":"answer","text":"Short reply"}
     """;
 
     /// The chart actions, and every local tool action a model may return.

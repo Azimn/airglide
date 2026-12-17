@@ -565,9 +565,15 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Whole commands that no longer request begins with, so the command pause cannot cut one in two.
+    private static let wholeCommands: Set<String> = [
+        "emergency stop", "listen in english", "listen in mandarin", "用英语听", "用中文听", "go ahead and take control"
+    ]
+
     /// True for a built-in command that is complete as said and that nothing natural goes on from, so it runs after the
     /// shorter command pause: the hearing check, showing files, the setup check, a chart restyle that names its kind,
-    /// and a shortcut phrase of two words or more that moves, views, copies, undoes or switches tabs. Everything else
+    /// the selected-data phrases such as "chart the selected table", a few whole session commands, and a shortcut
+    /// phrase of two words or more that moves, views, copies, undoes or switches tabs. Everything else
     /// keeps the usual pause: an app to open or switch to ("open Calculator" goes on with "and …"), free text to
     /// type, write, click or find, any number, a single word ("copy" can take what to copy), and shortcuts that
     /// close, quit, save, paste, cut, delete, press return or tab, since "close the tab" can go on "in Chrome".
@@ -576,7 +582,8 @@ final class Session: ObservableObject {
         // More numbers may follow any number: a chart of numbers, a sum, Calculator keys, a time.
         let words = TaskCompleteness.words(prompt)
         guard !words.isEmpty, !words.contains(where: SpokenNumbers.isNumberWord) else { return false }
-        if HearingCheck.matches(prompt, parallel: false) { return true }
+        if HearingCheck.matches(prompt, parallel: false) || Self.wholeCommands.contains(CommandPhrase.normalized(prompt))
+            || SelectionImport(phrase: prompt) != nil { return true }
         if let shortcut = ShortcutRequest(prompt), words.count >= 2 {
             switch shortcut.intent {
             case .keys(let key):

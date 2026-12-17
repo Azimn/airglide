@@ -241,7 +241,7 @@ static class VisualChecks
             var art = new ChartArt(tools.LastChart!);
             Checks.Check(Views().Count == 1 && Views()[0] == views[0] && tools.LastChart is { Action: "pie" } chart &&
                 chart.Values.SequenceEqual(new[] { 32d, 45d }) && chart.Labels.SequenceEqual(new[] { "May", "June" }) &&
-                second.Message == first.Message && tools.Context.Contains("\"pie\"") && Views()[0].Content is Image { Source: var source } &&
+                second.Message == "Changed Overview to a pie chart" && tools.Context.Contains("\"pie\"") && Views()[0].Content is Image { Source: var source } &&
                 source == shown && !Shows(shown, ChartArt.Centre, "#111B2D", 40) && Shows(shown, InSegment(art, 0, 60), ChartArt.Colors[0]),
                 "“Make it a pie chart” replaces the bar chart in the same window with a filled pie and keeps its data");
             Checks.Check(files.Length == 2 && files.All(f => Png.Size(File.ReadAllBytes(f)) == (1560, 930)) &&

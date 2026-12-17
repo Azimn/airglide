@@ -58,12 +58,13 @@ partial class Tools
             {
                 case "bar": case "pie": case "donut":
                     var chart = Chart(step);
+                    string said = Shown(chart);
                     var rendered = ChartArtRenderer.RenderPNG(new ChartArt(chart));
                     KeepChart(step, chart, rendered.Data);
                     lastImage = Render(LastOutput!);
                     if (side != null) { side.Show(LastOutput!); break; }
                     ShowChart(chart.Title, lastImage, desktop);
-                    message = $"Opened {chart.Title} in Airglide";
+                    message = said;
                     break;
                 case "document":
                     var (title, file) = KeepDocument(step);

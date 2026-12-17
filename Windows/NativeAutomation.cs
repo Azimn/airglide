@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
 namespace Airglide;
@@ -7,6 +8,88 @@ namespace Airglide;
 /// so it is created and used on threads of the multithreaded apartment.
 static class NativeAutomation
 {
+    /// How long the client waits for an app to connect and to answer one call.
+    public const int ConnectionMilliseconds = 1000, TransactionMilliseconds = 2000;
+
+    public static UserIssue Late => new("Couldn’t read the selection in time. Try again.");
+
+    // Every read runs on one thread of the multithreaded apartment that owns the one client, so no
+    // interface pointer ever crosses an apartment and reads never pile up on the thread pool. A read
+    // that runs out of time is told to stop at its next call, and each call is bounded by the
+    // client's timeouts, so an app that stops answering holds the thread for seconds at most.
+    static readonly Lazy<BlockingCollection<Action>> reads = new(() =>
+    {
+        var queue = new BlockingCollection<Action>(4);
+        var thread = new Thread(() => { foreach (var read in queue.GetConsumingEnumerable()) read(); })
+            { IsBackground = true, Name = "UI Automation" };
+        thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start();
+        return queue;
+    });
+    static IUIAutomation? client;
+
+    /// Runs one read on the automation thread. The caller waits at most the limit, and the read stops
+    /// at its next step once the caller has stopped waiting.
+    public static async Task<T> Run<T>(Func<IUIAutomation, CancellationToken, T> read, TimeSpan limit, CancellationToken token)
+    {
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var abandon = new CancellationTokenSource();
+        var stop = abandon.Token;
+        if (!reads.Value.TryAdd(() =>
+        {
+            if (stop.IsCancellationRequested) { done.TrySetCanceled(); return; }
+            try { done.TrySetResult(read(Client(), stop)); }
+            catch (OperationCanceledException) { done.TrySetCanceled(); }
+            catch (COMException e) when (e.HResult == TimedOut) { done.TrySetException(Late); }
+            catch (Exception e) { done.TrySetException(e); }
+        })) throw Late;
+        try { return await done.Task.WaitAsync(limit, token); }
+        catch (TimeoutException) { throw Late; }
+        finally { abandon.Cancel(); }
+    }
+
+    /// UIA_E_TIMEOUT, what a call gives when the app does not answer within the client's timeouts.
+    public const int TimedOut = unchecked((int)0x80131505);
+
+    static IUIAutomation Client()
+    {
+        if (client != null) return client;
+        var made = (IUIAutomation)new CUIAutomation8();
+        Limit(made, ConnectionMilliseconds, TransactionMilliseconds);
+        return client = made;
+    }
+
+    /// The connection and transaction timeouts the automation thread's client uses, read back from it.
+    public static Task<(int Connection, int Transaction)> Limits() =>
+        Run((made, _) => Limit(made, ConnectionMilliseconds, TransactionMilliseconds), TimeSpan.FromSeconds(5), default);
+
+    // IUIAutomation2 adds AutoSetFocus, ConnectionTimeout and TransactionTimeout, a getter and a setter
+    // each, after the 3 entries of IUnknown and the 55 of IUIAutomation: entries 60 to 63 get and set the two timeouts.
+    static readonly Guid automation2 = new("34723aff-0c9d-49d0-9896-7ab52df8cd8a");
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int SetTimeout(nint self, int milliseconds);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int GetTimeout(nint self, out int milliseconds);
+
+    static (int, int) Limit(IUIAutomation made, int connection, int transaction)
+    {
+        nint unknown = Marshal.GetIUnknownForObject(made);
+        try
+        {
+            var id = automation2;
+            if (Marshal.QueryInterface(unknown, ref id, out nint second) != 0) return (0, 0);
+            try
+            {
+                nint table = Marshal.ReadIntPtr(second);
+                T Entry<T>(int index) => Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(table, index * IntPtr.Size));
+                int connected = 0, transacted = 0;
+                bool set = Entry<SetTimeout>(61)(second, connection) == 0 && Entry<SetTimeout>(63)(second, transaction) == 0 &&
+                    Entry<GetTimeout>(60)(second, out connected) == 0 && Entry<GetTimeout>(62)(second, out transacted) == 0;
+                return set ? (connected, transacted) : (0, 0);
+            }
+            finally { Marshal.Release(second); }
+        }
+        finally { Marshal.Release(unknown); }
+    }
+
     public const int ProcessIdProperty = 30002, IsSelectionPatternAvailable = 30037, IsTextPatternAvailable = 30040;
     public const int SelectionPattern = 10001, ValuePattern = 10002, GridItemPattern = 10007, TextPattern = 10014;
     public const int HeaderControl = 50034, HeaderItemControl = 50035;

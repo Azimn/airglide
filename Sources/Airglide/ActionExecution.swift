@@ -808,6 +808,8 @@ protocol DesktopDriver: Sendable {
     @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho
     /// The app's name, for what Airglide says.
     @MainActor func appName(pid: pid_t) -> String?
+    /// The app's bundle identifier, which tells a password dialog or Spotlight holding the keyboard.
+    @MainActor func appBundle(pid: pid_t) -> String?
     /// How many windows the app has, and its focused window's title and tabs, read over Accessibility.
     @MainActor func windowShape(pid: pid_t) -> WindowShape?
     /// Finds the page the keyboard scrolls in the app's focused window and returns a reading of where it is scrolled,
@@ -830,6 +832,7 @@ extension DesktopDriver {
     @MainActor func releaseOwnKeyboard() -> String? { nil }
     @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho { KeyEcho() }
     @MainActor func appName(pid: pid_t) -> String? { nil }
+    @MainActor func appBundle(pid: pid_t) -> String? { nil }
     @MainActor func windowShape(pid: pid_t) -> WindowShape? { nil }
     @MainActor func pageReader(pid: pid_t) -> PageReader? { nil }
 
@@ -1173,6 +1176,10 @@ struct LiveDesktopDriver: DesktopDriver {
 
     @MainActor func appName(pid: pid_t) -> String? {
         NSRunningApplication(processIdentifier: pid)?.localizedName
+    }
+
+    @MainActor func appBundle(pid: pid_t) -> String? {
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
     }
 
     @MainActor func windowShape(pid: pid_t) -> WindowShape? {

@@ -481,15 +481,19 @@ struct Desktop {
     static let keyboardWait: Duration = .milliseconds(600)
 
     /// A posted key goes to the app that has the keyboard. With the app in front, keys are sent at once, except while
-    /// one of Airglide's own windows holds the keyboard, or took it and may still hold it: then that window lets go,
-    /// the app is asked to take the keyboard back, and it gets a short while to do so. An app that is not in front is
-    /// asked to come forward. The front app is not asked otherwise, since that can move the keyboard elsewhere.
-    /// When the keyboard's owner cannot be told, nothing waits for it: the key is sent and the check after it decides
-    /// what is said. Every wait ends within `keyboardWait`.
+    /// one of Airglide's own windows holds the keyboard, or took it and may still have it, or another process holds
+    /// it: then the app is asked once to take the keyboard back, and it gets a short while to do so. An app that is not
+    /// in front is asked to come forward. The front app is not asked otherwise, since that can move the keyboard
+    /// elsewhere. A password dialog or Spotlight holding the keyboard is left alone, and nothing is pressed. When the
+    /// keyboard's owner cannot be told, nothing waits for it: the key is sent and the check after it decides what is
+    /// said. Every wait ends within `keyboardWait`.
     @MainActor
     func giveKeyboard(to pid: pid_t) async throws {
-        let deadline = ContinuousClock.now + Self.keyboardWait
+        let started = ContinuousClock.now
+        let deadline = started + Self.keyboardWait
         var asked = false
+        var holder: pid_t?
+        func waited() -> String { KeyReport.ago(started, never: "").replacingOccurrences(of: " ago", with: "") }
         if let released = driver.releaseOwnKeyboard() {
             KeyReport.write("\(released); asking the app to take the keyboard", code: 0, modifiers: [], pid: pid)
             driver.bringToFront(pid: pid)
@@ -500,17 +504,43 @@ struct Desktop {
             if driver.frontmostPID() == pid {
                 guard let owner else {
                     KeyReport.write("keyboard owner unknown, sending anyway; the check after the key decides", code: 0,
-                                    modifiers: [], pid: pid)
+                                    modifiers: [], pid: pid,
+                                    note: holder.map { "\(holderName($0)) held the keyboard until \(waited()) after asking" })
                     return
                 }
-                if owner == pid { return }
+                if owner == pid {
+                    if let holder {
+                        KeyReport.write("\(holderName(holder)) held the keyboard; asking the app to take it worked after \(waited())",
+                                        code: 0, modifiers: [], pid: pid)
+                    }
+                    return
+                }
                 if owner != getpid() {
-                    KeyReport.write("keyboard reported with pid \(owner) while the app is in front, sending anyway; "
-                                    + "the check after the key decides", code: 0, modifiers: [], pid: pid)
-                    return
-                }
-                // Airglide itself has the keyboard: only the app taking it back ends that.
-                if !asked {
+                    let bundle = driver.appBundle(pid: owner)
+                    // An input method's own window can show as the owner while its keys still reach the app.
+                    if Self.passesKeysOn(bundle) {
+                        KeyReport.write("keyboard reported with input method \(bundle ?? "") while the app is in front, sending",
+                                        code: 0, modifiers: [], pid: pid)
+                        return
+                    }
+                    // A password dialog or Spotlight is in use: keys would go into it, and asking the app forward would
+                    // close or fight it.
+                    if Self.mustBeLeftAlone(bundle) {
+                        KeyReport.write("\(holderName(owner)) holds the keyboard; left alone, nothing pressed", code: 0,
+                                        modifiers: [], pid: pid)
+                        throw UserIssue(Self.holding(holderName(owner), app: driver.appName(pid: pid)))
+                    }
+                    if holder == nil {
+                        KeyReport.write("\(holderName(owner)) pid \(owner) holds the keyboard while the app is in front; "
+                                        + "asking the app to take it", code: 0, modifiers: [], pid: pid)
+                    }
+                    holder = owner
+                    if !asked {
+                        driver.bringToFront(pid: pid)
+                        asked = true
+                    }
+                } else if !asked {
+                    // Airglide itself has the keyboard: only the app taking it back ends that.
                     KeyReport.write("Airglide has the keyboard; asking the app to take it", code: 0, modifiers: [], pid: pid)
                     _ = driver.releaseOwnKeyboard()
                     driver.bringToFront(pid: pid)
@@ -522,11 +552,55 @@ struct Desktop {
                 asked = true
             }
             guard ContinuousClock.now < deadline else {
+                if let holder, driver.frontmostPID() == pid, driver.keyboardFocusPID() == holder {
+                    KeyReport.write("\(holderName(holder)) still held the keyboard after \(waited()); asking did not work, "
+                                    + "nothing pressed", code: 0, modifiers: [], pid: pid)
+                    throw UserIssue(Self.holding(holderName(holder), app: driver.appName(pid: pid)))
+                }
                 KeyReport.write("gave up", code: 0, modifiers: [], pid: pid, note: "the app never had the keyboard")
                 throw UserIssue("Couldn’t bring \(driver.appName(pid: pid) ?? "the app") to the front, so nothing was pressed.")
             }
             try await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    /// What holds the keyboard, as the reply names it: the app's name, Screen Sharing for its menu agent, a password
+    /// dialog for the system's password prompts, or nil when it has no name.
+    @MainActor
+    private func holderName(_ pid: pid_t) -> String {
+        Self.holderName(name: driver.appName(pid: pid), bundle: driver.appBundle(pid: pid)) ?? "Another app"
+    }
+
+    nonisolated static func holderName(name: String?, bundle: String?) -> String? {
+        switch bundle?.lowercased() ?? "" {
+        case "com.apple.securityagent", "com.apple.localauthentication.uiagent", "com.apple.loginwindow":
+            return "A password dialog"
+        case "com.apple.spotlight": return "Spotlight"
+        default: break
+        }
+        if name == "SSMenuAgent" || bundle?.lowercased().hasSuffix("ssmenuagent") == true { return "Screen Sharing" }
+        guard let name, !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Processes that hold the keyboard because a person is using them, where keys would go into them: password
+    /// prompts and Spotlight. Assumed from their bundle identifiers.
+    nonisolated static func mustBeLeftAlone(_ bundle: String?) -> Bool {
+        ["com.apple.securityagent", "com.apple.localauthentication.uiagent", "com.apple.loginwindow", "com.apple.spotlight"]
+            .contains(bundle?.lowercased() ?? "")
+    }
+
+    /// Input methods, whose candidate windows can show as the keyboard's owner while keys still reach the app.
+    /// Assumed from their bundle identifiers.
+    nonisolated static func passesKeysOn(_ bundle: String?) -> Bool {
+        let id = bundle?.lowercased() ?? ""
+        return id.hasPrefix("com.apple.inputmethod.") || id.contains(".inputmethod.") || id == "com.apple.textinputmenuagent"
+    }
+
+    /// The reply when another process keeps the keyboard, as "Screen Sharing is holding the keyboard, so nothing was
+    /// pressed in Safari."
+    nonisolated static func holding(_ holder: String, app: String?) -> String {
+        "\(holder) is holding the keyboard, so nothing was pressed in \(app ?? "the app")."
     }
 
     /// Presses a shortcut in the app and checks, where a cheap check exists, that it did what it is for: a tab or

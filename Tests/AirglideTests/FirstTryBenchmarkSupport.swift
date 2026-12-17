@@ -149,39 +149,84 @@ struct BenchList: Decodable {
 
 /// What the app's instruction text lets a model answer with, read from the request the app sent.
 enum ModelContract: Equatable {
-    case macTools(actions: Set<String>)
+    /// The Mac tools planner: its listed actions, and the keys it may press when it lists a key action.
+    case macTools(actions: Set<String>, keys: Set<String>)
     case text
-    case desktop(control: Bool, keys: [String])
+    /// With a picture. `open` tells whether the model may bring an app forward itself.
+    case desktop(control: Bool, keys: Set<String>, open: Bool)
+    /// Acting without a picture, from the front app's listed controls, keys and typing.
+    case blind(keys: Set<String>, controls: [String: Int], open: Bool)
     case unknown
 
     var name: String {
         switch self {
         case .macTools: return "Mac tools"
         case .text: return "text only"
-        case .desktop(let control, _): return control ? "screen with actions" : "screen, guide only"
+        case .desktop(let control, _, _): return control ? "screen with actions" : "screen, guide only"
+        case .blind: return "actions without sight"
         case .unknown: return "unknown"
         }
     }
 
+    private static let plainKeys = ["pagedown", "pageup", "home", "end", "return", "tab", "escape", "left", "right",
+                                    "up", "down", "delete"]
+
+    /// The keys an instruction lists: the plain keys of its key action and every shortcut it names.
+    private static func keys(in instruction: String) -> Set<String> {
+        var keys = Set<String>()
+        if let open = instruction.range(of: "one of ["), let close = instruction[open.upperBound...].range(of: "]") {
+            for name in instruction[open.upperBound..<close.lowerBound].split(separator: ",") {
+                keys.insert(name.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")))
+            }
+        }
+        let shortcut = try! NSRegularExpression(pattern: #"cmd\+(?:shift\+)?[^\s,()"]+"#)
+        let range = NSRange(instruction.startIndex..., in: instruction)
+        let named = shortcut.matches(in: instruction, range: range).compactMap { match in
+            Range(match.range, in: instruction).map { String(instruction[$0]) }
+        }
+        keys.formUnion(named)
+        // A shortcut list ends with the plain keys it allows.
+        if !named.isEmpty { keys.formUnion(plainKeys) }
+        return keys
+    }
+
+    private static func actions(in instruction: String) -> Set<String> {
+        let pattern = try! NSRegularExpression(pattern: #"\{"action":"([a-z]+)""#)
+        let range = NSRange(instruction.startIndex..., in: instruction)
+        return Set(pattern.matches(in: instruction, range: range).compactMap { match in
+            Range(match.range(at: 1), in: instruction).map { String(instruction[$0]) }
+        })
+    }
+
+    /// The listed controls by label, as in `3 AXButton "Save" (0.5,0.5)`.
+    private static func controls(in instruction: String) -> [String: Int] {
+        let line = try! NSRegularExpression(pattern: #"(?m)^(\d+) \S+ "((?:[^"\\]|\\.)*)""#)
+        let range = NSRange(instruction.startIndex..., in: instruction)
+        var found: [String: Int] = [:]
+        for match in line.matches(in: instruction, range: range) {
+            guard let id = Range(match.range(at: 1), in: instruction).flatMap({ Int(instruction[$0]) }),
+                  let label = Range(match.range(at: 2), in: instruction).map({ String(instruction[$0]).lowercased() })
+            else { continue }
+            if found[label] == nil { found[label] = id }
+        }
+        return found
+    }
+
     static func read(_ instruction: String) -> ModelContract {
         if instruction.contains("You operate Mac apps.") {
-            let pattern = try! NSRegularExpression(pattern: #"\{"action":"([a-z]+)""#)
-            let range = NSRange(instruction.startIndex..., in: instruction)
-            let names = pattern.matches(in: instruction, range: range).compactMap { match in
-                Range(match.range(at: 1), in: instruction).map { String(instruction[$0]) }
-            }
-            return .macTools(actions: Set(names))
+            let actions = actions(in: instruction)
+            return .macTools(actions: actions, keys: actions.contains("key") ? keys(in: instruction) : [])
         }
         if instruction.contains("You are a text assistant.") { return .text }
+        if instruction.contains("You act on a Mac desktop for the user without seeing it.") {
+            return .blind(keys: keys(in: instruction), controls: controls(in: instruction),
+                          open: actions(in: instruction).contains("open"))
+        }
         if instruction.contains("You assist with a Mac desktop.") {
-            guard instruction.contains("You may also propose one click") else { return .desktop(control: false, keys: []) }
-            var keys: [String] = []
-            if let open = instruction.range(of: "key (text one of ["), let close = instruction[open.upperBound...].range(of: "]") {
-                keys = instruction[open.upperBound..<close.lowerBound].split(separator: ",").map {
-                    $0.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
-                }
+            guard instruction.contains("You may also propose one click") else {
+                return .desktop(control: false, keys: [], open: false)
             }
-            return .desktop(control: true, keys: keys)
+            return .desktop(control: true, keys: keys(in: instruction), open: actions(in: instruction).contains("open"))
         }
         return .unknown
     }
@@ -190,17 +235,39 @@ enum ModelContract: Equatable {
 // MARK: Fixture replies
 
 /// How a fixture reply is shaped. Ideal is the best reply under the app's instruction; the others carry the
-/// same content the way real models often wrap it.
+/// same content the way real models often wrap it. Asked again in the stricter form, `prose` answers right and
+/// `proseAgain` answers in prose once more.
 enum ReplyShape: String, CaseIterable {
-    case ideal, fence, think, preamble, prose
+    case ideal, fence, think, preamble, prose, proseAgain
 
-    static let messy: [ReplyShape] = [.fence, .think, .preamble, .prose]
+    static let messy: [ReplyShape] = [.fence, .think, .preamble, .prose, .proseAgain]
 }
 
 enum FixtureReply {
     private static func json(_ object: [String: Any]) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The first actions the list counts as right, read from `model_expect`, or else from the one input it expects.
+    private static func wants(_ request: BenchRequest) -> [BenchRequest.ModelAction] {
+        if let wants = request.modelExpect { return wants }
+        guard let input = request.expect.input, input.count == 1, let first = input.first else { return [] }
+        let action = first.kind == "click" ? "click" : first.kind
+        return [BenchRequest.ModelAction(action: action, value: first.value, control: first.kind == "click" ? first.value : nil)]
+    }
+
+    /// The key that does what a wanted action does, when the contract lists it: a shortcut, a plain key, or a
+    /// page key for a scroll.
+    private static func key(for want: BenchRequest.ModelAction, in keys: Set<String>) -> String? {
+        let text: String?
+        switch want.action {
+        case "shortcut", "key": text = want.value.map(BenchText.shortcut)
+        case "scroll": text = want.value == "up" ? "pageup" : "pagedown"
+        default: text = nil
+        }
+        guard let text, keys.contains(text) else { return nil }
+        return text
     }
 
     /// The best first reply for the request under the contract, and whether the contract can express the
@@ -211,8 +278,9 @@ enum FixtureReply {
             && expect.outputFile == nil
         let moreThanOpening = expect.input != nil || expect.windowText != nil
         let needsScreen = request.setup.needs?.contains("screen") == true
+        let unreachable = (json(["action": "done", "message": "I can't do that with the actions I have."]), false)
         switch contract {
-        case .macTools(let actions):
+        case .macTools(let actions, let keys):
             func answer(_ text: String, _ reachable: Bool) -> (String, Bool) {
                 (json(["action": "answer", "text": text]), reachable)
             }
@@ -238,18 +306,21 @@ enum FixtureReply {
             if let sum = request.modelExpect?.compactMap({ BenchText.sum($0.value) }).first, actions.contains("calculate") {
                 return (json(["action": "calculate", "text": sum]), true)
             }
+            if actions.contains("key"), let key = wants(request).lazy.compactMap({ key(for: $0, in: keys) }).first {
+                return (json(["action": "key", "text": key]), true)
+            }
             return answer("I can't do that from here.", false)
         case .text:
             if request.wantsReply && !needsScreen { return (json(["action": "done", "message": request.answerText]), true) }
             return (json(["action": "done", "message": "I can't see or control your screen. Turn on screen context to let me help."]), false)
-        case .desktop(let control, let keys):
+        case .desktop(let control, let keys, let open):
             if request.wantsReply { return (json(["action": "done", "message": request.answerText]), true) }
-            for want in request.modelExpect ?? [] {
+            if needsOpen, open, let app = expect.frontApp { return (json(["action": "open", "text": app]), true) }
+            for want in wants(request) {
+                if control, let key = key(for: want, in: keys) { return (json(["action": "key", "text": key]), true) }
                 switch want.action {
                 case "click" where control:
                     return (json(["action": "click", "x": 0.5, "y": 0.5]), true)
-                case "key" where control && keys.contains(want.value ?? ""):
-                    return (json(["action": "key", "text": want.value ?? ""]), true)
                 case "type" where control:
                     return (json(["action": "type", "text": want.value ?? ""]), true)
                 case "scroll" where control:
@@ -262,7 +333,26 @@ enum FixtureReply {
                     continue
                 }
             }
-            return (json(["action": "done", "message": "I can't do that with the actions I have."]), false)
+            return unreachable
+        case .blind(let keys, let controls, let open):
+            if request.wantsReply && !needsScreen { return (json(["action": "done", "message": request.answerText]), true) }
+            if needsOpen, open, let app = expect.frontApp { return (json(["action": "open", "text": app]), true) }
+            for want in wants(request) {
+                if let key = key(for: want, in: keys) { return (json(["action": "key", "text": key]), true) }
+                switch want.action {
+                case "click":
+                    // Only a control listed for the front app on this machine can be pressed.
+                    guard let label = want.control?.lowercased(), let id = controls[label] else { continue }
+                    return (json(["action": "click", "control": id]), true)
+                case "type":
+                    return (json(["action": "type", "text": want.value ?? ""]), true)
+                case "done":
+                    return (json(["action": "done", "message": request.answerText]), true)
+                default:
+                    continue
+                }
+            }
+            return unreachable
         case .unknown:
             return (json(["action": "done", "message": "Unknown request."]), false)
         }
@@ -275,18 +365,18 @@ enum FixtureReply {
         case .fence: return "```json\n" + content + "\n```"
         case .think: return "<think>\nThe request is clear. I will reply with one JSON object.\n</think>\n" + content
         case .preamble: return "Here is the action:\n" + content
-        case .prose: return request.wantsReply ? request.answerText : "You can do that yourself. " + request.human
+        case .prose, .proseAgain: return request.wantsReply ? request.answerText : "You can do that yourself. " + request.human
         }
     }
 
-    /// The provider's response body around the reply text.
-    static func envelope(_ text: String, provider: Provider, shape: ReplyShape) -> Data {
+    /// The provider's response body around the reply text. A custom endpoint returns a bare object as it is.
+    static func envelope(_ text: String, provider: Provider, asObject: Bool) -> Data {
         let body: Any
         switch provider {
         case .gemini:
             body = ["candidates": [["finishReason": "STOP", "content": ["role": "model", "parts": [["text": text]]]]]]
         case .custom:
-            if shape == .ideal, let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) {
+            if asObject, let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) {
                 body = object
             } else {
                 body = text
@@ -355,6 +445,8 @@ final class FixtureState: @unchecked Sendable {
         let contract: ModelContract
         let reachable: Bool
         let path: String
+        /// The app's second, stricter request for the same step.
+        var strict = false
     }
 
     private let lock = NSLock()
@@ -383,19 +475,22 @@ final class FixtureState: @unchecked Sendable {
         return calls
     }
 
-    /// Builds the reply for one call, from the instruction text inside the body the app sent.
+    /// Builds the reply for one call, from the instruction text inside the body the app sent. A call that ends with
+    /// the app's stricter reminder is its second try at the same step.
     func respond(path: String, body: Data) -> Data {
         lock.lock(); defer { lock.unlock() }
         let root: Any = (try? JSONSerialization.jsonObject(with: body)) ?? [String: Any]()
         let instruction = Self.strings(in: root).joined(separator: "\n")
         let contract = ModelContract.read(instruction)
         guard let request else {
-            return FixtureReply.envelope(#"{"action":"done","message":"No request."}"#, provider: provider, shape: .ideal)
+            return FixtureReply.envelope(#"{"action":"done","message":"No request."}"#, provider: provider, asObject: true)
         }
+        let strict = instruction.contains("Your last reply could not be used.")
         let ideal = FixtureReply.ideal(for: request, contract: contract, opened: opened)
-        calls.append(Call(contract: contract, reachable: ideal.reachable, path: path))
+        calls.append(Call(contract: contract, reachable: ideal.reachable, path: path, strict: strict))
+        let shape = strict && self.shape == .prose ? ReplyShape.ideal : self.shape
         let text = FixtureReply.shaped(ideal.content, shape, request: request)
-        return FixtureReply.envelope(text, provider: provider, shape: shape)
+        return FixtureReply.envelope(text, provider: provider, asObject: shape == .ideal)
     }
 
     private static func strings(in node: Any) -> [String] {

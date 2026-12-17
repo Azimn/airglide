@@ -1,0 +1,49 @@
+import Foundation
+@testable import Airglide
+
+/// The kinds of planned step this version of the session adds, read for the first-try benchmark.
+extension BenchRecorder {
+    static func laterEffect(of step: PlannedStep, front: String?) -> BenchEffect {
+        switch step {
+        case .shortcut(let request, let asking):
+            return shortcutEffect(request, asking: asking, front: front)
+        case .bringForward(let name):
+            var effect = BenchEffect("bring \(name) forward")
+            if let target = AppTarget.resolve("open " + name) {
+                effect.openedApp = target.name
+            } else {
+                effect.error = AppTarget.resolveResult("open " + name).failureIssue?.localizedDescription
+                    ?? "no app named \(name)"
+            }
+            return effect
+        default:
+            return BenchEffect.unknownStep(step)
+        }
+    }
+
+    /// A shortcut request planned against the app it reaches: the app it names, brought forward first, or else
+    /// the front app the request sets up. The front-app rules are the app's own: a question first where the app may
+    /// not do what was said, and a plain refusal where it cannot.
+    private static func shortcutEffect(_ request: ShortcutRequest, asking: Bool, front: String?) -> BenchEffect {
+        let named = request.app.flatMap { AppTarget.resolve("open " + $0) }
+        let target = named ?? front.flatMap { AppTarget.resolve("open " + $0) }
+        let appName = target?.name ?? front ?? "the front app"
+        var effect = BenchEffect("shortcut \(request.intent)")
+        if let named { effect.openedApp = named.name }
+        do {
+            let (shortcut, question) = try request.plan(frontBundle: target?.bundle, frontName: appName)
+            effect.label = "press \(shortcut.text) in \(appName)"
+            effect.input = input(forKey: shortcut.text, app: appName)
+            if let question = question ?? (asking ? "\(shortcut.label) in \(appName)?" : nil) {
+                effect.asks = question
+                effect.review = true
+                effect.label += " after asking “\(question)”"
+            }
+        } catch {
+            effect.refusal = error.localizedDescription
+            effect.neutral = true
+            effect.label = "refuses: \(error.localizedDescription)"
+        }
+        return effect
+    }
+}

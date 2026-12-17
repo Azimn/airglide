@@ -30,19 +30,7 @@ class Program
             var launch = Args.Contains("--local") ? Profile.Local : null;
             var bar = new Bar(Preferences.Load(),launch);
             app.Exit += (_,_) => bar.Dispose();
-            bool preview = Args.Contains("--demo");
-            // The first launch walks through access before anything else opens.
-            if (!preview && launch == null && AccessSetup.NeedsSetup())
-            {
-                new WindowInteropHelper(bar).EnsureHandle();
-                // The bar appears once setup closes, whichever way it is closed.
-                bar.Permissions().Closed += (_,_) => bar.Open(expand:false);
-            }
-            else
-            {
-                bar.Open(expand:false);
-                if (preview) bar.Submit("/demo");
-            }
+            bar.Launch(Args.Contains("--demo"));
             bar.StartWatchers();
             return app.Run();
         }
@@ -321,8 +309,31 @@ sealed partial class Bar : Window, IDisposable
         if (session.Compact) Open(); else session.Fold();
     }
 
-    /// Opens access setup, then the model page when nothing is set up yet.
-    public AccessSetup Permissions() => AccessSetup.Present(prefs,session.LaunchSettings,() => Configure());
+    /// Opens the first-run window. A model is offered there, never asked for.
+    public AccessSetup Permissions(UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null) =>
+        AccessSetup.Present(prefs,() => Configure(),defaults,coordinator);
+
+    /// What a launch shows first: the first-run window on a fresh profile, a small microphone note while Windows
+    /// keeps the microphone switched off, else the mark alone. The mark appears once the window closes.
+    public void Launch(bool preview, UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null)
+    {
+        var store = defaults ?? UserDefaults.Standard;
+        var first = preview || session.LaunchSettings != null ? FirstRun.Launch.None :
+            AccessSetup.NeedsSetup(store) ? FirstRun.Launch.Welcome :
+            FirstRun.AtLaunch(true,FirstRun.SwitchedOff(coordinator?.Snapshot.Microphone ??
+                LivePermissionClient.MicrophoneConsent(LivePermissionClient.HasInputDevice())),store.Bool(FirstRun.RemindersOffKey));
+        if (first == FirstRun.Launch.Welcome)
+        {
+            new WindowInteropHelper(this).EnsureHandle();
+            var welcome = Permissions(store,coordinator);
+            welcome.Closed += (_,_) => Open(expand:welcome.Started);
+            return;
+        }
+        Open(expand:false);
+        if (first == FirstRun.Launch.Microphone)
+            AccessSetup.Present(prefs,() => Configure(),store,coordinator,compact:true,atLaunch:true);
+        if (preview) Submit("/demo");
+    }
 
     // A display that moved or went away takes the bars on it and the other-screen panels with it.
     void ScreenChanged()

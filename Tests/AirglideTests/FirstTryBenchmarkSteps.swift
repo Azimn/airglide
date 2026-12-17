@@ -7,6 +7,12 @@ extension BenchRecorder {
         switch step {
         case .shortcut(let request, let asking):
             return shortcutEffect(request, asking: asking, front: front)
+        case .calculatorKeys(let keys):
+            var effect = BenchEffect("press \(keys) in Calculator")
+            effect.input = .init(kind: "type", value: keys, app: "Calculator")
+            effect.windowText = BenchText.shown(typing: keys)
+            effect.review = true
+            return effect
         case .bringForward(let name):
             var effect = BenchEffect("bring \(name) forward")
             if let target = AppTarget.resolve("open " + name) {

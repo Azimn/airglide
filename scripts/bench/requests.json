@@ -861,7 +861,8 @@
         "front_app": "Calculator",
         "window_text": [
           "789"
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": [
         {

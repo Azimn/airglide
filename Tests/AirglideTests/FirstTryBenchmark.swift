@@ -59,6 +59,10 @@ final class BenchRecorder {
     }
 
     func answer(_ step: PlannedStep) -> Action? {
+        if case .calculatorKeys = step, !BenchText.same(front, "Calculator") {
+            // Away from Calculator the app looks at the real front app, which in this test process is not Calculator.
+            return nil
+        }
         var effect = Self.effect(of: step, prompt: session?.selected?.title ?? "", front: front)
         if case .command(let command) = step, noEarlierChart, Self.chartKinds.contains(command.action.rawValue),
            command.labels == nil, command.values == nil {

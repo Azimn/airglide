@@ -249,3 +249,69 @@ enum SpokenSum {
     }
 }
 
+/// Keys to press in Calculator, as "press 7, 8, 9", "press seven eight nine" or "enter 2 plus 2 equals" say them.
+enum CalculatorKeys {
+    private static let signs: [([String], Character)] = [
+        (["multiplied", "by"], "*"), (["divided", "by"], "/"), (["plus"], "+"), (["+"], "+"), (["minus"], "-"),
+        (["-"], "-"), (["times"], "*"), (["x"], "*"), (["×"], "*"), (["*"], "*"), (["/"], "/"), (["÷"], "/"),
+        (["equals"], "="), (["equal"], "="), (["="], "=")
+    ]
+
+    /// The keys a "press", "enter", "hit", "tap" or "type" request names, in Calculator's own signs, such as "789" or
+    /// "2+2=". Nil unless every word after the verb is a whole number, a sign or a separator, and a digit is among them.
+    static func request(_ words: String) -> String? {
+        let core = SpokenNumbers.core(words)
+        guard core.count >= 2, ["press", "enter", "hit", "tap", "type"].contains(core[0]) else { return nil }
+        return keys(Array(core.dropFirst()))
+    }
+
+    /// The keys typed text names, as "7 8 9" or "2+2=".
+    static func typed(_ text: String) -> String? {
+        keys(SpokenNumbers.core(spacedSigns(text)))
+    }
+
+    private static func spacedSigns(_ text: String) -> String {
+        text.replacingOccurrences(of: #"([x×*/÷+=−-])(?=\d|$|\s)|(?<=\d)([x×*/÷+=−-])"#, with: " $1$2 ",
+                                  options: .regularExpression)
+    }
+
+    private static func keys(_ given: [String]) -> String? {
+        var words = given
+        if words.first == "the" { words.removeFirst() }
+        var keys = ""
+        var part: [String] = []
+        func digits() -> Bool {
+            guard !part.isEmpty else { return true }
+            guard let numbers = SpokenNumbers.numbers(part) else { return false }
+            for number in numbers {
+                guard number >= 0, number < 1_000_000_000, isWhole(number) else { return false }
+                keys += SpokenNumbers.text(number)
+            }
+            part = []
+            return true
+        }
+        var index = 0
+        while index < words.count {
+            if let entry = signs.first(where: { entry in
+                index + entry.0.count <= words.count && Array(words[index..<(index + entry.0.count)]) == entry.0
+            }) {
+                guard digits() else { return nil }
+                keys.append(entry.1)
+                index += entry.0.count
+            } else {
+                part.append(words[index])
+                index += 1
+            }
+        }
+        // Keys start with a digit, so a sign alone or words such as "x = 1" press nothing.
+        guard digits(), keys.count <= 32, keys.first?.isNumber == true else { return nil }
+        return keys
+    }
+
+    private static func isWhole(_ value: Decimal) -> Bool {
+        var source = value
+        var whole = Decimal()
+        NSDecimalRound(&whole, &source, 0, .plain)
+        return whole == value
+    }
+}

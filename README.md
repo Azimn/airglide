@@ -12,6 +12,8 @@ click a row to play it.
 
 ### mac
 
+these mac clips and the video above were recorded with an earlier build. their requests were played from recorded audio or typed, and the video above is sped up and cut. clips spoken live in one take will replace them.
+
 <details>
 <summary><b>voice</b> · talk to it and it answers out loud</summary>
 

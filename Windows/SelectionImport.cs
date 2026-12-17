@@ -245,6 +245,245 @@ static class SelectionImportChecks
         finally { window.Close(); }
     }
 
+    // Selects all the text of a window's first text control, as a person would, without sending input.
+    static bool SelectAll(nint window)
+    {
+        var editor = Element.FromHandle(window).FindFirst(TreeScope.Subtree,
+            new PropertyCondition(Element.IsTextPatternAvailableProperty, true));
+        if (editor == null || !editor.TryGetCurrentPattern(TextPattern.Pattern, out object text)) return false;
+        ((TextPattern)text).DocumentRange.Select();
+        return true;
+    }
+
+    /// Reads the trees of some windows the way a screen reader does, through the native client with
+    /// event handlers of its own, from two threads until it is told to stop. Gives the number of reads.
+    internal static int Poll(nint[] windows, Func<bool> running, out int events)
+    {
+        int calls = 0, heard = 0;
+        var host = new Thread(() =>
+        {
+            var ui = (NativeAutomation.IUIAutomation)new NativeAutomation.CUIAutomation();
+            var listener = new Listener();
+            try
+            {
+                ui.AddFocusChangedEventHandler(0, listener);
+                foreach (nint window in windows)
+                    if (ui.ElementFromHandle(window) is { } root)
+                        ui.AddAutomationEventHandler(NativeAutomation.TextSelectionChangedEvent, root, NativeAutomation.Subtree, 0, listener);
+            }
+            catch (Exception e) when (e is COMException or InvalidCastException or ArgumentException) { }
+            var pollers = Enumerable.Range(0, 2).Select(_ => new Thread(() =>
+            {
+                var all = ui.CreateTrueCondition();
+                while (running())
+                    foreach (nint window in windows) Interlocked.Add(ref calls, PollOnce(ui, all, window));
+            }) { IsBackground = true }).ToList();
+            foreach (var poller in pollers) { poller.SetApartmentState(ApartmentState.MTA); poller.Start(); }
+            foreach (var poller in pollers) poller.Join();
+            try { ui.RemoveAllEventHandlers(); } catch (COMException) { }
+            heard = listener.Events;
+        }) { IsBackground = true };
+        host.SetApartmentState(ApartmentState.MTA);
+        host.Start();
+        host.Join();
+        events = heard;
+        return calls;
+    }
+
+    static int PollOnce(NativeAutomation.IUIAutomation ui, NativeAutomation.IUIAutomationCondition all, nint window)
+    {
+        int calls = 0;
+        try
+        {
+            _ = ui.GetFocusedElement()?.GetCurrentName();
+            calls++;
+            if (ui.ElementFromHandle(window)?.FindAll(NativeAutomation.Subtree, all) is not { } found) return calls;
+            for (int i = 0, count = found.GetLength(); i < count; i++)
+            {
+                if (found.GetElement(i) is not { } element) continue;
+                _ = element.GetCurrentName();
+                _ = element.GetCurrentControlType();
+                _ = element.GetCurrentBoundingRectangle();
+                calls += 3;
+                if (element.GetCurrentPattern(NativeAutomation.TextPattern) is NativeAutomation.IUIAutomationTextPattern text &&
+                    text.GetSelection() is { } ranges)
+                    for (int j = 0, length = ranges.GetLength(); j < length; j++, calls++) _ = ranges.GetElement(j)?.GetText(-1);
+                if (element.GetCurrentPattern(NativeAutomation.SelectionPattern) is NativeAutomation.IUIAutomationSelectionPattern selection &&
+                    selection.GetCurrentSelection() is { } items)
+                    for (int j = 0, length = items.GetLength(); j < length; j++, calls++) _ = items.GetElement(j)?.GetCurrentName();
+                if (element.GetCurrentIsPassword() == 0 &&
+                    element.GetCurrentPattern(NativeAutomation.ValuePattern) is NativeAutomation.IUIAutomationValuePattern value)
+                {
+                    _ = value.GetCurrentValue();
+                    calls++;
+                }
+            }
+        }
+        catch (Exception e) when (e is COMException or InvalidCastException or ArgumentException) { }
+        return calls;
+    }
+
+    // The same reads through the managed client, as Airglide's own control discovery makes them.
+    static int PollManaged(nint[] windows, Func<bool> running)
+    {
+        int calls = 0;
+        while (running())
+            foreach (nint window in windows)
+                try
+                {
+                    foreach (Element element in Element.FromHandle(window).FindAll(TreeScope.Subtree, UICondition.TrueCondition))
+                    {
+                        _ = element.Current.Name;
+                        calls++;
+                        if (element.TryGetCurrentPattern(TextPattern.Pattern, out object text))
+                            calls += ((TextPattern)text).GetSelection().Select(range => range.GetText(-1)).Count();
+                        if (element.TryGetCurrentPattern(SelectionPattern.Pattern, out object selection))
+                            calls += ((SelectionPattern)selection).Current.GetSelection().Select(item => item.Current.Name).Count();
+                    }
+                }
+                catch (Exception e) when (e is ElementNotAvailableException or InvalidOperationException or COMException or ArgumentException) { }
+        return calls;
+    }
+
+    [ComVisible(true)]
+    public sealed class Listener : NativeAutomation.IUIAutomationEventHandler, NativeAutomation.IUIAutomationFocusChangedEventHandler
+    {
+        int events;
+        public int Events => events;
+        public void HandleAutomationEvent(NativeAutomation.IUIAutomationElement sender, int eventId) => Touch(sender);
+        public void HandleFocusChangedEvent(NativeAutomation.IUIAutomationElement sender) => Touch(sender);
+        void Touch(NativeAutomation.IUIAutomationElement sender)
+        {
+            Interlocked.Increment(ref events);
+            try { _ = sender.GetCurrentName(); } catch (COMException) { }
+        }
+    }
+
+    /// The second process of the stress check, started with --uia-poller: polls the windows given after
+    /// the flag until a stop file appears, then writes how many reads and events it had.
+    internal static int Poller(string result)
+    {
+        var args = Environment.GetCommandLineArgs();
+        int at = Array.IndexOf(args, "--uia-poller");
+        string stop = args[at + 2];
+        nint[] windows = args.Skip(at + 3).Select(item => (nint)long.Parse(item, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var clock = Stopwatch.StartNew();
+        int calls = Poll(windows, () => !File.Exists(stop) && clock.Elapsed < TimeSpan.FromSeconds(60), out int events);
+        File.WriteAllText(result, calls + " " + events);
+        return 0;
+    }
+
+    /// Reads selections from a table in Airglide and from Notepad hundreds of times while another
+    /// UI Automation client polls the same windows from threads here and from two other processes.
+    [Check]
+    static async Task SelectionReadsHoldUpWhileAnotherClientPolls()
+    {
+        var grid = new DataGrid { AutoGenerateColumns = true, IsReadOnly = true, CanUserAddRows = false,
+            ItemsSource = new[] { new { Name = "Andrew Chen", Email = "andrew.chen@example.test" },
+                new { Name = "Leah Brooks", Email = "leah.brooks@example.test" } } };
+        var window = new Window { Content = grid, Width = 460, Height = 220, Topmost = true, ShowActivated = false,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        string folder = Path.Combine(Path.GetTempPath(), "airglide-polled-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "contacts.txt"), stop = Path.Combine(folder, "stop");
+        File.WriteAllText(file, Rows.Replace("\n", "\r\n"));
+        Process? notepad = null;
+        var pollers = new List<(Process Process, string Result)>();
+        bool running = true;
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        try
+        {
+            window.Show();
+            await Task.Delay(300);
+            grid.SelectAll();
+            var targets = new List<nint> { new System.Windows.Interop.WindowInteropHelper(window).Handle };
+            var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "notepad.exe"));
+            start.ArgumentList.Add(file);
+            notepad = Process.Start(start)!;
+            for (int i = 0; i < 50 && !notepad.HasExited && notepad.MainWindowHandle == 0; i++)
+            {
+                await Task.Delay(100);
+                notepad.Refresh();
+            }
+            nint pad = notepad.HasExited ? 0 : notepad.MainWindowHandle;
+            if (pad != 0 && await Task.Run(() => SelectAll(pad)).WaitAsync(TimeSpan.FromSeconds(5))) targets.Add(pad);
+            else Checks.Skip("Notepad did not open with its text exposed here, so only Airglide's table is read under load");
+            nint[] windows = targets.ToArray();
+
+            for (int i = 0; i < 2; i++)
+            {
+                var poll = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+                string result = Path.Combine(folder, $"poller-{i}.txt");
+                foreach (string argument in new[] { "--uia-poller", result, stop }.Concat(windows.Select(item => ((long)item).ToString())))
+                    poll.ArgumentList.Add(argument);
+                pollers.Add((Process.Start(poll)!, result));
+            }
+            int events = 0;
+            var inside = Task.Run(() => Poll(windows, () => Volatile.Read(ref running), out events));
+            var managed = Task.Run(() => PollManaged(windows, () => Volatile.Read(ref running)));
+            await Task.Delay(500);
+
+            // The interface thread keeps its timer ticking while the reads wait.
+            var ticks = Stopwatch.StartNew();
+            long gap = 0;
+            timer.Tick += (_, _) => { gap = Math.Max(gap, ticks.ElapsedMilliseconds); ticks.Restart(); };
+            timer.Start();
+            int reads = 0, wrong = 0;
+            long slowest = 0;
+            string? first = null;
+            var clock = Stopwatch.StartNew();
+            while ((reads < 300 || clock.ElapsedMilliseconds < 6000) && clock.ElapsedMilliseconds < 45_000)
+            {
+                nint target = windows[reads % windows.Length];
+                var one = Stopwatch.StartNew();
+                string text;
+                try { text = (await new FocusedSelection(target, true).SelectedText(default)).ReplaceLineEndings("\n"); }
+                catch (UserIssue issue) { text = issue.Message; }
+                slowest = Math.Max(slowest, one.ElapsedMilliseconds);
+                reads++;
+                if (text != Rows) { wrong++; first ??= text; }
+                // Selecting again raises selection events for the other clients.
+                if (windows.Length > 1 && reads % 50 == 0) await Task.Run(() => SelectAll(windows[1])).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            double seconds = clock.Elapsed.TotalSeconds;
+            timer.Stop();
+            Volatile.Write(ref running, false);
+            File.WriteAllText(stop, "");
+            int insideCalls = await inside.WaitAsync(TimeSpan.FromSeconds(30)), managedCalls = await managed.WaitAsync(TimeSpan.FromSeconds(30));
+            var outside = new List<string>();
+            foreach (var (process, result) in pollers)
+            {
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                outside.Add(process.ExitCode == 0 && File.Exists(result) ? File.ReadAllText(result) : "exit " + process.ExitCode);
+            }
+            string summary = $"{reads} reads of {windows.Length} windows in {seconds:0.0} s, slowest {slowest} ms, " +
+                $"longest pause of the interface thread {gap} ms; polls here {insideCalls} native ({events} events) and {managedCalls} managed, " +
+                $"other processes (reads events) {string.Join(", ", outside)}";
+            string artifacts = Path.Combine(Environment.CurrentDirectory, "artifacts");
+            Directory.CreateDirectory(artifacts);
+            File.AppendAllText(Path.Combine(artifacts, "selection-under-load.txt"), summary + "\n");
+            Checks.Check(wrong == 0 && reads >= 300, "Every selection read is right while other clients poll the same windows: " + summary +
+                (wrong == 0 ? "" : $"; {wrong} wrong, first: {first}"));
+            Checks.Check(slowest < 3000, $"No selection read waits for the time limit while other clients poll ({slowest} ms)");
+            Checks.Check(insideCalls > 0 && managedCalls > 0 && outside.All(item => item.Split(' ') is [var calls, _] && int.TryParse(calls, out int n) && n > 0),
+                "Two other processes and two threads here polled the same windows the whole time and exited cleanly");
+        }
+        finally
+        {
+            timer.Stop();
+            Volatile.Write(ref running, false);
+            try { File.WriteAllText(stop, ""); } catch (IOException) { }
+            foreach (var (process, _) in pollers)
+                try { if (!process.WaitForExit(5000)) process.Kill(); process.Dispose(); }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            try { if (notepad is { HasExited: false }) { notepad.Kill(); await notepad.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); } }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException) { }
+            notepad?.Dispose();
+            window.Close();
+            try { Directory.Delete(folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
     [Check]
     static async Task PasswordsAreNeverReadAsASelection()
     {

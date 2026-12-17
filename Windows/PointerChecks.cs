@@ -231,95 +231,117 @@ static class PointerChecks
         }
         Checks.Check(all, "Result windows show above the app the request was made in:\n  " + string.Join("\n  ", lines));
     }
-}
 
-static partial class ProviderChecks
-{
-    [DllImport("user32")] static extern bool GetCursorPos(out System.Drawing.Point point);
-    [DllImport("user32")] static extern bool GetWindowRect(nint window, out PointerEdges rect);
-    [StructLayout(LayoutKind.Sequential)] struct PointerEdges { public int L, T, R, B; }
+    [DllImport("user32")] static extern uint SendInput(uint count, Key[] inputs, int size);
+    [StructLayout(LayoutKind.Explicit, Size = 40)] struct Key { [FieldOffset(0)] public int Type; [FieldOffset(8)] public ushort Code; [FieldOffset(12)] public uint Flags; }
 
-    // A click and a wheel scroll a model chose at a point in Notepad, allowed with a click on Allow once. The person moves
-    // the pointer while Airglide is still watching what the input did: the work pauses, as it always has.
+    // A key no app uses, pressed and let go as by a hand on the keyboard.
+    static void Unassigned() => SendInput(2, new[] { new Key { Type = 1, Code = 0xE8 }, new Key { Type = 1, Code = 0xE8, Flags = 2 } }, Marshal.SizeOf<Key>());
+
+    // A click or a wheel scroll at a point in Notepad, watched for three seconds for what it did, as Airglide watches its
+    // input; or a drag across the text a step every 100 ms. While it runs, the person moves the real pointer, presses a
+    // key or brings another app to the front: each pauses the work, as it always has. A pause there ends with the request.
     [Check(Order = 1)]
-    static async Task ThePointerMovedDuringAClickOrAScrollStillPauses()
+    static async Task ThePointerMovedAKeyPressedOrTheAppSwitchedWhileAClickScrollOrDragRunsStillPauses()
     {
-        var replies = new Queue<string>();
-        string Answer(string action) => "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":" +
-            System.Text.Json.JsonSerializer.Serialize(action) + "}}]}";
-        using var server = new Loopback((_, _) => (200, Answer(replies.Count > 0 ? replies.Dequeue() : """{"action":"done","message":"Done"}"""), null, 0));
-        var vision = new Profile { Kind = Profile.Chat, Endpoint = server.Origin + "/v1/chat/completions", Model = "fixture-vision",
-            ScreenContext = true, Control = true, KeyScope = Guid.NewGuid() };
-        using var stage = new FocusChecks.Stage();
+        var started = new List<Process>();
+        var lines = new List<string>();
+        bool all = true;
+        nint front = GetForegroundWindow();
+        var monitor = Desktop.Takeover;
+        IDisposable? watch = null;
         try
         {
-            Vault.Save(vision.Account, "pointer-fixture-key");
-            if (await stage.Open() is { } missing)
+            if (await ActionExecutionChecks.OpenNotepad(started) is not var (_, behind))
             {
-                Checks.Skip(missing);
+                Checks.Skip("No classic Notepad opened a window in front");
                 return;
             }
-            nint notepad = stage.Notepad;
-            var session = stage.Bar.Session;
-            if (!session.Desktop.CanCapture)
+            if (await ActionExecutionChecks.OpenNotepad(started) is not var (app, notepad))
             {
-                Checks.Skip("Screen capture is not available here, so the vision loop did not run");
+                Checks.Skip("Notepad did not open a second window in front");
                 return;
             }
-            session.LaunchSettings = vision;
-            var bounds = stage.Bar.Display.Bounds;
-            foreach (var kind in new[] { "click", "scroll" })
+            SendMessageW(FocusChecks.Field(notepad), 0x000C, 0, "a few words");
+            SendMessageW(FocusChecks.Field(notepad), 0x00B1, 11, 11);
+            var desktop = new Desktop { Screen = Forms.Screen.FromHandle(notepad).Bounds };
+            var bounds = desktop.Bounds;
+            GetWindowRect(FocusChecks.Field(notepad), out var field);
+            // Blank space in the text area, well below the one line of text, where a click changes nothing to see.
+            var point = new CGPoint(((field.L + field.R) / 2.0 - bounds.MinX) / bounds.Width, (field.T + (field.B - field.T) * 0.7 - bounds.MinY) / bounds.Height);
+            var target = desktop.GlobalPoint(point);
+            bool There() => Distance(Pointer(), new((int)Math.Floor(target.X), (int)Math.Floor(target.Y))) <= 2;
+            watch = HumanInput.Attach(monitor, _ => { });
+            var watched = ObservationPolicy.Default with { Timeout = TimeSpan.FromSeconds(3) };
+            foreach (var (what, hand) in new (string, Action)[]
+                     {
+                         ("the pointer moved during a click", () => Away()), ("a key pressed during a click", Unassigned),
+                         ("another app brought to the front during a click", () => LiveDesktopDriver.Foreground(behind)),
+                         ("the pointer moved during a wheel scroll", () => Away())
+                     })
             {
-                FocusChecks.Reset(notepad, "a few words", 11, 11);
-                await FocusChecks.Front(notepad);
-                // A point in the middle of the text area, in fractions of the display.
-                GetWindowRect(FocusChecks.Field(notepad), out var field);
-                double x = ((field.L + field.R) / 2.0 - bounds.MinX) / bounds.Width, y = ((field.T + field.B) / 2.0 - bounds.MinY) / bounds.Height;
-                var target = stage.Bar.Display.GlobalPoint(new(x, y));
-                replies.Clear();
-                replies.Enqueue(kind == "click" ? FormattableString.Invariant($"{{\"action\":\"click\",\"x\":{x:0.0000},\"y\":{y:0.0000}}}")
-                    : FormattableString.Invariant($"{{\"action\":\"scroll\",\"x\":{x:0.0000},\"y\":{y:0.0000},\"pixels\":-360}}"));
-                PointerChecks.Away();
-                bool There() => GetCursorPos(out var at) && Math.Abs(at.X - Math.Floor(target.X)) <= 2 && Math.Abs(at.Y - Math.Floor(target.Y)) <= 2;
-                session.Submit("In Notepad, look at the middle of the text.", true);
-                await Checks.Until(() => session.Pending != null || session.Running, 3000);
-                await Checks.Until(() => session.Pending != null || !session.Running || There(), 20000);
-                string asked = session.Pending?.Message ?? "no review";
-                if (session.Pending != null)
-                {
-                    await Checks.Until(() => stage.Bar.Team.Exists(agent => agent.Asking));
-                    await Task.Delay(700);
-                    var asking = stage.Bar.Team.Find(agent => agent.Asking);
-                    Button? allow = null;
-                    void Look(DependencyObject parent)
-                    {
-                        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent) && allow == null; i++)
-                        {
-                            var child = VisualTreeHelper.GetChild(parent, i);
-                            if (child is Button button && AutomationProperties.GetName(button) == "Allow once" && button.IsVisible) allow = button;
-                            else Look(child);
-                        }
-                    }
-                    if (asking != null) Look(asking);
-                    if (allow != null) FocusChecks.Click(allow.PointToScreen(new Point(allow.ActualWidth / 2, allow.ActualHeight / 2)));
-                }
-                // Airglide puts the pointer on the point, then watches the screen: the hand moves the pointer away then.
-                string moved = await Checks.Until(There, 5000) ? PointerChecks.Away() + " while it watched" : "the pointer never reached the point";
-                await Checks.Until(() => !session.Running, 15000);
-                string said = session.Current.Error ?? session.Reply?.Text ?? session.Status;
-                bool ok = moved.EndsWith("while it watched") &&
-                    (said == "You have control." || said.StartsWith("Paused because you took control"));
-                stage.All &= ok;
-                stage.Lines.Add($"{(ok ? "OK " : "BAD")} a {kind} a model chose · {asked} · {moved} · {said}");
-                await Task.Delay(1000);
+                LiveDesktopDriver.Foreground(notepad);
+                await Checks.Until(() => GetForegroundWindow() == notepad);
+                await Task.Delay(400);
+                Away();
+                await Task.Delay(300);
+                monitor.BeginRequest();
+                monitor.ResumeAssistantControl();
+                var baseline = (await desktop.Screenshot()).Pixels;
+                DesktopInput input = what.Contains("scroll") ? new DesktopInput.Scroll(point, -360) : new DesktopInput.Click(point);
+                var running = desktop.ExecuteAndObserve(input, app.Id, baseline, watched, takeover: monitor);
+                bool reached = await Checks.Until(There, 2000);
+                hand();
+                var result = await running;
+                bool ok = reached && result.Observation.Outcome == ObservationOutcome.HumanTakeover;
+                all &= ok;
+                lines.Add($"{(ok ? "OK " : "BAD")} {what} · {result.Observation.Outcome} · {result.Observation.Takeover?.Detail ?? "no takeover"} · " +
+                    $"{result.Observation.Elapsed.TotalMilliseconds:0} ms watched");
             }
+
+            // A drag across the text, a step every 100 ms, with the pointer taken by hand after the second step.
+            LiveDesktopDriver.Foreground(notepad);
+            await Checks.Until(() => GetForegroundWindow() == notepad);
+            await Task.Delay(400);
+            monitor.BeginRequest();
+            monitor.ResumeAssistantControl();
+            var path = Enumerable.Range(0, 10).Select(step => new CGPoint(point.X - 0.1 + step * 0.02, point.Y)).ToList();
+            var second = desktop.GlobalPoint(path[1]);
+            var dragging = desktop.Perform(new DesktopInput.Drag(path, stepInterval: TimeSpan.FromMilliseconds(100)), app.Id, monitor);
+            bool moved = await Checks.Until(() => Distance(Pointer(), new((int)Math.Floor(second.X), (int)Math.Floor(second.Y))) <= 2, 3000);
+            Away();
+            string paused = "";
+            try { await dragging; }
+            catch (UserIssue issue) { paused = issue.Message; }
+            bool released = (GetAsyncKeyState(0x01) & 0x8000) == 0;
+            bool dragOk = moved && paused.StartsWith("Paused because you took control (Pointer moved") && released;
+            all &= dragOk;
+            lines.Add($"{(dragOk ? "OK " : "BAD")} the pointer moved during a drag · {(paused.Length > 0 ? paused : "not paused")} · " +
+                $"{(released ? "button let go" : "BUTTON STILL DOWN")}");
+
+            // A pause there does not carry into the next request: a key then runs.
+            monitor.BeginRequest();
+            LiveDesktopDriver.Foreground(notepad);
+            await Checks.Until(() => GetForegroundWindow() == notepad);
+            string next = "";
+            try { await desktop.Perform(new DesktopInput.Key("end"), app.Id, monitor); }
+            catch (UserIssue issue) { next = issue.Message; }
+            all &= next.Length == 0;
+            lines.Add($"{(next.Length == 0 ? "OK " : "BAD")} a key in the next request · {(next.Length == 0 ? "sent" : next)}");
         }
         finally
         {
-            FocusChecks.Save("pointer-during-input.txt", stage.Lines);
-            Vault.Save(vision.Account, "");
+            watch?.Dispose();
+            monitor.ResumeAssistantControl();
+            FocusChecks.Save("pointer-during-input.txt", lines);
+            ActionExecutionChecks.CloseNotepads(started);
+            if (front != 0) SetForegroundWindow(front);
         }
-        Checks.Check(stage.All, "The pointer moved during a click or a scroll still pauses:\n  " + string.Join("\n  ", stage.Lines));
+        Checks.Check(all, "Moving the pointer, pressing a key or switching apps while a click, scroll or drag runs still pauses:\n  " +
+            string.Join("\n  ", lines));
     }
+
+    [DllImport("user32")] static extern short GetAsyncKeyState(int key);
 }
+
 #endif

@@ -960,6 +960,8 @@ struct LiveDesktopDriver: DesktopDriver {
     }
 
     @MainActor func keyboardFocusPID() -> pid_t? {
+        // One of Airglide's own panels with the keyboard, told without asking Accessibility.
+        if let key = NSApp?.keyWindow, key.isVisible, key.styleMask.contains(.nonactivatingPanel) { return getpid() }
         let system = AXUIElementCreateSystemWide()
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
@@ -992,10 +994,12 @@ struct LiveDesktopDriver: DesktopDriver {
         }
         let window = focused as! AXUIElement
         // The tab bar sits in the window's own controls, never inside a page, so pages are not searched.
+        // This runs on the main actor, so the search stops after a quarter second whatever it has found.
+        let deadline = ContinuousClock.now + .milliseconds(250)
         var queue = [window]
         var tabs: Int?
         var visited = 0
-        while !queue.isEmpty, visited < 150, tabs == nil {
+        while !queue.isEmpty, visited < 150, tabs == nil, ContinuousClock.now < deadline {
             let node = queue.removeFirst()
             visited += 1
             let role = read(node, kAXRoleAttribute) as? String

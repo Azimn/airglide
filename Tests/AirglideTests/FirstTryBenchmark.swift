@@ -6,6 +6,8 @@ import XCTest
 struct BenchEffect {
     var label: String
     var neutral = false
+    /// A step of a kind this benchmark does not know yet. It is shown by its description and never scored.
+    var unknown = false
     var openedApp: String?
     var input: BenchRequest.Input?
     /// A click whose target a fixture chose, so any target counts.
@@ -23,6 +25,12 @@ struct BenchEffect {
     init(_ label: String) {
         self.label = label
     }
+
+    static func unknownStep(_ step: Any) -> BenchEffect {
+        var effect = BenchEffect("unknown step \(String(describing: step).prefix(80))")
+        effect.unknown = true
+        return effect
+    }
 }
 
 /// Collects each step the session hands to the desktop and answers it in its place.
@@ -31,9 +39,31 @@ final class BenchRecorder {
     var effects: [BenchEffect] = []
     var state: FixtureState?
     weak var session: Session?
+    /// True for a request with no earlier step, so no chart exists for a chart change to use.
+    var noEarlierChart = false
+    /// Set when a step was let through to run as it is, so a review it meets may be approved.
+    private(set) var ranAsIs = false
+
+    func reset(noEarlierChart: Bool) {
+        effects = []
+        self.noEarlierChart = noEarlierChart
+        ranAsIs = false
+    }
 
     func answer(_ step: PlannedStep) -> Action? {
-        let effect = Self.effect(of: step, prompt: session?.selected?.title ?? "")
+        var effect = Self.effect(of: step, prompt: session?.selected?.title ?? "")
+        if case .command(let command) = step, noEarlierChart, Self.chartKinds.contains(command.action.rawValue),
+           command.labels == nil, command.values == nil {
+            // A chart change with no chart behind it runs as it is: the app refuses it before anything is
+            // drawn, and the refusal is what the request gets.
+            effect.label += " (run as it is, no chart yet)"
+            effect.neutral = true
+            effect.openedApp = nil
+            effect.outputFile = nil
+            effects.append(effect)
+            ranAsIs = true
+            return nil
+        }
         effects.append(effect)
         if effect.openedApp != nil { state?.markOpened() }
         if case .command(let command) = step {
@@ -48,6 +78,8 @@ final class BenchRecorder {
         }
         return Action(action: .done, message: "Done")
     }
+
+    static let chartKinds: Set<String> = ["bar", "donut", "pie"]
 
     static func effect(of step: PlannedStep, prompt: String) -> BenchEffect {
         switch step {
@@ -78,6 +110,8 @@ final class BenchRecorder {
             return toolEffect(tool, prompt: prompt)
         case .action(let action):
             return actionEffect(action)
+        default:
+            return BenchEffect.unknownStep(step)
         }
     }
 
@@ -99,10 +133,12 @@ final class BenchRecorder {
         case "open":
             let name = command.text ?? ""
             effect.openedApp = AppTarget.resolve("open " + name)?.name ?? name
-        default:
+        case _ where chartKinds.contains(kind):
             // Charts open in Preview, named after their kind.
             effect.openedApp = "Preview"
             effect.outputFile = String(kind.prefix(1)).uppercased() + String(kind.dropFirst()) + " chart 0000.png"
+        default:
+            return BenchEffect.unknownStep(command)
         }
         return effect
     }
@@ -152,8 +188,8 @@ final class BenchRecorder {
             effect = BenchEffect("task history")
         case .comments:
             effect = BenchEffect("read comments")
-        case .setupCheck:
-            effect = BenchEffect("setup check")
+        default:
+            effect = BenchEffect.unknownStep(tool)
         }
         effect.review = effect.review ?? (tool.review != nil)
         return effect
@@ -174,10 +210,19 @@ final class BenchRecorder {
             effect.input = .init(kind: "key", value: action.text ?? "", app: nil)
         case .point, .highlight:
             effect.pointsAt = action.message ?? "a point"
-        case .open:
-            effect.openedApp = action.text
         case .done:
             effect.neutral = true
+        default:
+            // Kinds added later are read by their names: a key combination, or an app to bring forward.
+            switch action.action.rawValue {
+            case "shortcut", "keys", "hotkey":
+                effect.input = .init(kind: "shortcut", value: action.text ?? "", app: nil)
+            case "open", "switch", "app", "activate":
+                let name = action.text ?? ""
+                effect.openedApp = AppTarget.resolve("open " + name)?.name ?? name
+            default:
+                return BenchEffect.unknownStep(action)
+            }
         }
         return effect
     }
@@ -188,6 +233,8 @@ enum BenchOutcome: String {
     case notDone = "NOT DONE", unreachable = "NOT REACHABLE", skipped = "SKIPPED"
     /// Decided right, but the result also needs a window these tests cannot see.
     case decided = "RIGHT DECISION"
+    /// Decided a step of a kind this benchmark does not know yet, so it cannot say whether it is right.
+    case unknown = "UNKNOWN STEP"
 
     var letter: String {
         switch self {
@@ -199,6 +246,7 @@ enum BenchOutcome: String {
         case .unreachable: return "U"
         case .skipped: return "."
         case .decided: return "r"
+        case .unknown: return "?"
         }
     }
 }
@@ -247,10 +295,13 @@ final class FirstTryBenchmark: XCTestCase {
     }()
 
     /// The ways the app is run, most telling first, so a run that hits the time budget drops the least.
-    /// Mac tools has no screen path: it never reads the screen context or the actions switch.
+    /// Mac tools has no screen path: it never reads the screen context or the actions switch. The screen path
+    /// stops at the screenshot in this test process before any model call, so one provider shows it for all.
+    /// The other text-only providers route every variant as Chat Completions does before the model and differ
+    /// only in how a reply is read, so they say the line itself in the ideal and messy shapes.
     private static var paths: [BenchPath] {
-        func fresh(_ p: (Provider, String)) -> BenchPath {
-            BenchPath(key: p.1 + ".f", provider: p.0, screen: false, shapes: [.ideal], allForms: true)
+        func fresh(_ p: (Provider, String), allForms: Bool = true) -> BenchPath {
+            BenchPath(key: p.1 + ".f", provider: p.0, screen: false, shapes: [.ideal], allForms: allForms)
         }
         func screen(_ p: (Provider, String)) -> BenchPath {
             BenchPath(key: p.1 + ".s", provider: p.0, screen: true, shapes: [.ideal], allForms: true)
@@ -265,7 +316,7 @@ final class FirstTryBenchmark: XCTestCase {
         let tools = providers[0], chat = providers[1], others = Array(providers.dropFirst(2))
         var paths = [BenchPath(key: "off", provider: .demo, screen: false, shapes: [.ideal], allForms: true)]
         paths += [fresh(tools), fresh(chat), screen(chat), messy(tools), messy(chat), contract(chat)]
-        paths += others.map(fresh) + others.map(contract) + others.map(messy) + others.map(screen)
+        paths += others.map(contract) + others.map(messy) + others.map { fresh($0, allForms: false) }
         return paths
     }
 
@@ -309,14 +360,21 @@ final class FirstTryBenchmark: XCTestCase {
 
     // MARK: Running one form
 
-    private func settle(_ session: Session, _ run: inout BenchRun, timeout: Duration = .seconds(3)) async {
+    /// Waits until the request has finished. A review is denied, unless the step behind it was let through
+    /// to run as it is.
+    private func settle(_ session: Session, _ run: inout BenchRun, timeout: Duration = .seconds(3),
+                        approve: @autoclosure () -> Bool = false) async {
         let start = ContinuousClock.now
         let deadline = start + timeout
         await Task.yield()
         while ContinuousClock.now < deadline {
             if let pending = session.pending {
-                run.reviewed = pending.label
-                session.denyReview()
+                if approve() {
+                    session.approve()
+                } else {
+                    run.reviewed = pending.label
+                    session.denyReview()
+                }
             }
             if !session.running && session.pending == nil { return }
             // Short sleeps are coalesced into long ones, so the first moments only yield to the app's tasks.
@@ -332,16 +390,22 @@ final class FirstTryBenchmark: XCTestCase {
 
     private func say(_ request: BenchRequest, form: String, path: BenchPath, shape: ReplyShape, session: Session,
                      recorder: BenchRecorder, server: FixtureModelServer, list: [String: BenchRequest]) async -> BenchRun {
-        session.stop()
+        // A request that started no assistant leaves nothing to clear but the status line.
+        if session.workers.isEmpty && session.reply == nil && session.pending == nil {
+            session.status = ""
+        } else {
+            session.stop()
+        }
         var run = BenchRun(form: form)
         if let after = request.setup.after, let earlier = list[after] {
+            recorder.reset(noEarlierChart: false)
             server.state.begin(earlier, provider: path.provider, shape: .ideal)
             session.submit(earlier.say, spoken: true)
             var ignored = BenchRun(form: earlier.say)
             await settle(session, &ignored)
             session.status = ""
         }
-        recorder.effects = []
+        recorder.reset(noEarlierChart: request.setup.after == nil)
         server.state.begin(request, provider: path.provider, shape: shape)
         run.hadReply = session.reply != nil
         // The listener runs only words it judges a whole request; others wait as a draft.
@@ -350,9 +414,10 @@ final class FirstTryBenchmark: XCTestCase {
         case .complete: run.heard = "complete"
         case .incomplete: run.heard = "incomplete"
         case .filler: run.heard = "filler"
+        default: run.heard = "complete"
         }
         session.submit(form, spoken: true)
-        await settle(session, &run)
+        await settle(session, &run, approve: recorder.ranAsIs)
         run.effects = recorder.effects
         run.reply = session.reply
         run.status = session.status
@@ -408,11 +473,14 @@ final class FirstTryBenchmark: XCTestCase {
 
     static func classify(_ message: String) -> BenchOutcome {
         if message.contains("Choose a model in Settings") { return .needsModel }
+        // The screenshot leaves out Airglide's own overlay, which a test process does not have.
+        if message.contains("Could not exclude Airglide from capture") { return .skipped }
         let refusals = ["Enable screen context", "Enable Accessibility", "Guide only", "Select a provider", "Try “write a note",
                         "Couldn’t identify a unique visible control", "requires foreground mode", "Connect a live player"]
         if refusals.contains(where: { message.contains($0) }) { return .refused }
         let misreadings = ["Couldn’t find an installed app named", "matches multiple apps", "Couldn’t find “",
-                           "Use whole numbers", "Say which app to open", "Specify one recipient email address"]
+                           "Use whole numbers", "Say which app to open", "Specify one recipient email address",
+                           "Provide two to eight labeled"]
         if misreadings.contains(where: { message.contains($0) }) { return .wrong }
         return .notDone
     }
@@ -541,6 +609,8 @@ final class FirstTryBenchmark: XCTestCase {
             }
             if let hit { explained.insert(hit) } else { missing.append("no \(drawing.kind) drawn as asked") }
         }
+        // A window with the result needs a step that makes one; doing nothing shows nothing.
+        if let window = expect.window, real.isEmpty { missing.append("nothing decided that could show the \(window)") }
         if let control = expect.pointsAt {
             let hit = run.effects.indices.first { index in
                 guard let target = run.effects[index].pointsAt else { return false }
@@ -569,6 +639,7 @@ final class FirstTryBenchmark: XCTestCase {
         }
         let unexplained = real.filter { !explained.contains($0.offset) }.map { $0.element }
         if run.timedOut { return (.notDone, "timed out") }
+        if let unknown = unexplained.first(where: { $0.unknown }) { return (.unknown, unknown.label) }
         if !unexplained.isEmpty {
             let what = unexplained.map { effect in effect.error.map { "\(effect.label): \($0)" } ?? effect.label }
                 .joined(separator: "; ")
@@ -628,7 +699,7 @@ final class FirstTryBenchmark: XCTestCase {
 
     func testFirstTryBenchmark() async throws {
         let started = ContinuousClock.now
-        let budget: Duration = .seconds(90)
+        let budget: Duration = .seconds(85)
         let list = try BenchList.load()
         let byID = Dictionary(uniqueKeysWithValues: list.requests.map { ($0.id, $0) })
         let screen = try XCTUnwrap(NSScreen.main)
@@ -676,7 +747,8 @@ final class FirstTryBenchmark: XCTestCase {
                     break
                 }
                 var cell = Cell()
-                if path.shapes.count > 1, path.kind == .session, reachedModel[path.provider]?.contains(request.id) != true {
+                if path.shapes.count > 1, path.kind == .session,
+                   (reachedModel[path.provider] ?? reachedModel[.chat])?.contains(request.id) != true {
                     cell.outcomes = path.shapes.map { _ in .skipped }
                     cell.details = path.shapes.map { _ in "no model call on the line" }
                     table[request.id, default: [:]][path.key] = cell
@@ -723,7 +795,7 @@ final class FirstTryBenchmark: XCTestCase {
                             cell.outcomes.append(outcome)
                             cell.details.append(detail)
                         }
-                        if path.allForms {
+                        if path.allForms && outcome != .skipped {
                             cell.forms += 1
                             if outcome == .right { cell.rightForms += 1 }
                             if outcome == .wrong && index > 0 {
@@ -761,7 +833,10 @@ final class FirstTryBenchmark: XCTestCase {
                    Self.providers.map { "\($0.1) = \($0.0.rawValue)" }.joined(separator: ", ") + ".")
         out.append("Cell: outcome of the line itself, then RIGHT forms/all forms. R right, r decided right but needs a window " +
                    "these tests cannot see, W wrong, X refused, M needs model, U not reachable by the model instructions, " +
-                   "N not done, . not scored (messy: the line reached no model, so the reply shape changes nothing)")
+                   "N not done, . not scored (messy: the line reached no model, so the reply shape changes nothing; " +
+                   "screen: the screenshot needs the running app's overlay, which a test process lacks)")
+        out.append("? unknown step: the app decided a step of a kind this benchmark does not know yet; it is listed by " +
+                   "its description and needs a case in the benchmark before it can be scored.")
         out.append("voice: whether the listener submits the words at the end of speech (S) or keeps them as a draft (D) " +
                    "or drops them (F), then forms submitted/all forms. Words it does not submit score N in every column.")
         let keys = Self.paths.map(\.key).filter { !skipped.contains($0) }
@@ -811,7 +886,7 @@ final class FirstTryBenchmark: XCTestCase {
         if !truncated.isEmpty { out.append("TRUNCATED: " + truncated.joined(separator: ", ")) }
         out.append("Runs that met a review prompt before any step was reported: \(reviews)")
         for key in keys where pathFor(key)?.shapes.count == 1 {
-            for outcome in [BenchOutcome.wrong, .refused, .unreachable, .needsModel, .notDone, .decided] {
+            for outcome in [BenchOutcome.wrong, .unknown, .refused, .unreachable, .needsModel, .notDone, .decided] {
                 guard let items = lists[key]?[outcome], !items.isEmpty else { continue }
                 out.append("-- \(key) \(outcome.rawValue) (\(items.count))")
                 out += items.map { "   " + $0 }

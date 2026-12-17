@@ -248,11 +248,13 @@ static class ProviderLimitParser
 
         var metadata = ExtractMetadata(statusCode, headerFields, data, provider, now);
 
+        // Every message ends with what the person can do; the provider's own words, when there are any, come before it.
+        string said = metadata.SanitizedMessage.TrimEnd('.', ' ');
         if (status == 402 || metadata.IsQuotaExhaustedCode)
         {
-            string detail = metadata.SanitizedMessage == ""
+            string detail = said == ""
                 ? $"{Profile.DisplayName(provider)} quota exhausted. Add credits or wait for reset."
-                : $"{Profile.DisplayName(provider)} quota exhausted: {metadata.SanitizedMessage}";
+                : $"{Profile.DisplayName(provider)} quota exhausted: {said}. Add credits or wait for reset.";
             return new ExecutionOutcome.ProviderQuota(new ProviderLimitState(
                 Kind: ProviderLimitState.StateKind.QuotaExhausted,
                 Bucket: metadata.HighestReportedUsage?.Bucket,
@@ -273,9 +275,9 @@ static class ProviderLimitParser
                 retryHint = $" Resets in {ProviderLimitSanitizer.Sanitize(reset, 40)}.";
             else
                 retryHint = " Wait briefly before retrying.";
-            string detail = metadata.SanitizedMessage == ""
+            string detail = said == ""
                 ? $"{Profile.DisplayName(provider)} rate limit reached (HTTP {status}).{retryHint}"
-                : $"{Profile.DisplayName(provider)} rate limit reached: {metadata.SanitizedMessage}.{retryHint}";
+                : $"{Profile.DisplayName(provider)} rate limit reached: {said}.{retryHint}";
             return new ExecutionOutcome.ProviderQuota(new ProviderLimitState(
                 Kind: ProviderLimitState.StateKind.RateLimited,
                 Bucket: metadata.HighestReportedUsage?.Bucket ?? AllowanceBucket.Requests,
@@ -296,9 +298,9 @@ static class ProviderLimitParser
 
         if (status is >= 500 and <= 599)
         {
-            string detail = metadata.SanitizedMessage == ""
+            string detail = said == ""
                 ? $"{Profile.DisplayName(provider)} server error (HTTP {status}). Try again shortly."
-                : $"{Profile.DisplayName(provider)} server error (HTTP {status}): {metadata.SanitizedMessage}";
+                : $"{Profile.DisplayName(provider)} server error (HTTP {status}): {said}. Try again shortly.";
             return new ExecutionOutcome.TransportFailure(new TransportFailure(
                 Kind: TransportFailure.FailureKind.ServerError,
                 StatusCode: status,
@@ -306,9 +308,9 @@ static class ProviderLimitParser
                 Retryable: true));
         }
 
-        string fallback = metadata.SanitizedMessage == ""
-            ? $"{Profile.DisplayName(provider)} returned HTTP {status}. Check endpoint, model and key."
-            : $"{Profile.DisplayName(provider)} returned HTTP {status}: {metadata.SanitizedMessage}";
+        string fallback = status == 404
+            ? $"{Profile.DisplayName(provider)} found no such model or address (HTTP 404{(said == "" ? "" : ": " + said)}). Check the model ID and endpoint URL in Manage Models."
+            : $"{Profile.DisplayName(provider)} returned HTTP {status}{(said == "" ? "" : ": " + said)}. Check the endpoint, model and key in Manage Models.";
         return new ExecutionOutcome.TransportFailure(new TransportFailure(
             Kind: TransportFailure.FailureKind.Unknown,
             StatusCode: status,
@@ -316,9 +318,9 @@ static class ProviderLimitParser
             Retryable: false));
     }
 
-    /// Sorts a failed send into cancelled, timed out, offline, unreachable or unknown.
-    /// networkAvailable lets tests decide whether the machine counts as online.
-    public static ExecutionOutcome Classify(Exception error, string provider, Func<bool>? networkAvailable = null)
+    /// Sorts a failed send into cancelled, timed out, offline, unreachable or unknown. A local endpoint that refuses the
+    /// connection has no server running. networkAvailable lets tests decide whether the machine counts as online.
+    public static ExecutionOutcome Classify(Exception error, string provider, Func<bool>? networkAvailable = null, Uri? endpoint = null)
     {
         static ExecutionOutcome Failure(TransportFailure.FailureKind kind, string message, bool retryable) =>
             new ExecutionOutcome.TransportFailure(new TransportFailure(kind, null, message, retryable));
@@ -356,9 +358,12 @@ static class ProviderLimitParser
             bool secure = chain.Any(e => e is AuthenticationException) ||
                 request?.HttpRequestError == HttpRequestError.SecureConnectionError;
 
+            if (endpoint != null && ModelWait.IsLocal(endpoint) && !secure && (request?.HttpRequestError == HttpRequestError.ConnectionError ||
+                    socket?.SocketErrorCode is SocketError.ConnectionRefused or SocketError.HostUnreachable or SocketError.HostDown))
+                return Failure(TransportFailure.FailureKind.TlsOrHost, ModelWait.Unreachable(endpoint), true);
             if (lost || unreachable && !secure && !online)
                 return Failure(TransportFailure.FailureKind.Offline,
-                    $"No network connection while contacting {Profile.DisplayName(provider)}.", true);
+                    $"No network connection while contacting {Profile.DisplayName(provider)}. Check your connection and try again.", true);
             if (unreachable)
                 return Failure(TransportFailure.FailureKind.TlsOrHost,
                     $"Could not reach {Profile.DisplayName(provider)} securely. Check the endpoint URL.", false);

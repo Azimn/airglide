@@ -1423,6 +1423,11 @@ sealed class Session
             if (!worker.IsCurrent(generation)) throw new OperationCanceledException();
             return HandleUsage(metadata, worker, token);
         };
+        bool local = ModelWait.IsLocal(config);
+        client.Waiting = elapsed =>
+        {
+            if (worker.IsCurrent(generation)) worker.Progress = ModelWait.Waiting(local, elapsed);
+        };
         return client;
     }
 
@@ -1806,26 +1811,44 @@ sealed class Session
     /// Asks the model, and asks once more with the contract stated strictly when the reply is words or an action
     /// Airglide doesn't know. Words that answer a question are the answer. Words twice for a desktop request say
     /// plainly why nothing happened. Returns whether it asked again.
+    /// Airglide never shows a result it didn't bring about: when nothing was done yet in this request, a done message or
+    /// an answer to a desktop request counts as words too, and is shown as the model's words, without its style.
     async Task<(Step Step, bool Retried)> Strictly(Func<string, Task<Step>> ask, string request, Worker worker, bool tools, bool vision,
-        CancellationToken token)
+        CancellationToken token, bool acted = false, Profile? config = null)
     {
         static string? Said(UserIssue issue) => issue.InnerException is ModelWords { Prose: true, Words.Length: > 0 } words ? words.Words : null;
         Step Answer(string text) => tools ? new("answer", Text: Characters.Prefix(text, 2000)) : new("done", Characters.Prefix(text, 2000));
         bool desktop = Shortcut.NeedsDesktop(worker.Title);
-        try { return (await ask(request), false); }
+        bool unacted = desktop && !acted;
+        string strict = ActionReply.Strict(tools);
+        try
+        {
+            var step = await ask(request);
+            if (!unacted || ActionReply.Spoken(step) == null) return (step, false);
+            strict = ActionReply.NotDone + " " + strict;
+        }
         catch (UserIssue first) when (first.InnerException is ModelWords)
         {
             if (!desktop && Said(first) is { } answer) return (Answer(answer), false);
         }
         token.ThrowIfCancellationRequested();
         worker.Progress = "Asking for one action";
-        try { return (await ask(request + "\n" + ActionReply.Strict(tools)), true); }
+        try
+        {
+            var step = await ask(request + "\n" + strict);
+            if (!unacted || ActionReply.Spoken(step) is not { } words) return (step, true);
+            return (Answer(ActionReply.Unacted(words, worker.Title, Hint(vision, config))), true);
+        }
         catch (UserIssue again) when (again.InnerException is ModelWords words)
         {
             if (!desktop && Said(again) is { } answer) return (Answer(answer), true);
-            return (Answer(ActionReply.Explain(words, vision)), true);
+            return (Answer(ActionReply.Explain(words, worker.Title, Hint(vision, config))), true);
         }
     }
+
+    // What to switch on or pick when a model answered a desktop request without an action.
+    static string Hint(bool vision, Profile? config) =>
+        vision && config is { AllowActions: false } ? ActionsOff : vision ? ActionReply.FollowsVision : ActionReply.Follows;
 
     async Task<Step?> LocateControl(Worker worker, Desktop display, string heard, CancellationToken token)
     {
@@ -1926,17 +1949,8 @@ sealed class Session
             case PlanDecision.DeferCancellation: throw new UserIssue("Stopped.");
         }
         string request = RuleStore.ModelRequest(prompt, Desktop.ActiveApp, worker.Id.ToString());
-        if (!config.UsesScreen || !Desktop.CanCapture)
-        {
-            // Without a screenshot the model can still answer, run a local tool or choose an action that needs none.
-            var client = await Client(worker, config, token);
-            var (answer, _) = await Strictly(text => client.Next(text, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token, act: true),
-                request, worker, false, false, token);
-            if (answer.Action == "done") return answer;
-            if (answer.Action == "screen" || !Tools.Actions.Contains(answer.Action) && !Shortcut.Plain(answer))
-                throw new UserIssue(config.UsesScreen ? NoCapture : NoScreen);
-            return await Carry(answer, worker, display, token);
-        }
+        if (!config.UsesScreen || !Desktop.CanCapture || Provider.TakesNoPictures(config))
+            return await Unseen(worker, config, display, last, request, token);
         var effective = config with { Control = config.AllowActions && Desktop.CanControl };
         var vision = await Client(worker, effective, token);
         var steps = new List<Step>();
@@ -1954,8 +1968,23 @@ sealed class Session
             token.ThrowIfCancellationRequested();
             if (revision != inputLane.Revision) continue;
             string context = state.Summary + Desktop.Context(controls, display.Bounds);
-            var (proposed, retried) = await Strictly(text => vision.Next(text, image.Jpeg, worker.Previous, steps, last, context, token),
-                request, worker, false, true, token);
+            Step proposed;
+            bool retried;
+            try
+            {
+                (proposed, retried) = await Strictly(text => vision.Next(text, image.Jpeg, worker.Previous, steps, last, context, token),
+                    request, worker, false, true, token, steps.Count > 0, config);
+            }
+            catch (UserIssue refused) when (refused.InnerException is PicturesRefused)
+            {
+                // A model that takes no pictures is asked once more without one, and the person is told once.
+                try
+                {
+                    var unseen = await Unseen(worker, config, display, last, request, token);
+                    return unseen.Dismiss == true || unseen.Restyle == true ? unseen : unseen with { Message = Joined(unseen.Message, NoPictures) };
+                }
+                catch (UserIssue failed) when (failed.Message != NoVision) { throw new UserIssue(Joined(failed.Message, NoPictures), failed); }
+            }
             // Asking again counts toward the ten steps of a turn.
             if (retried) i++;
             token.ThrowIfCancellationRequested();
@@ -2050,6 +2079,24 @@ sealed class Session
         throw new UserIssue("Paused after ten actions. Send a new request to continue.");
     }
 
+    // Without a screenshot the model can still answer, run a local tool or choose an action that needs none.
+    async Task<Step> Unseen(Worker worker, Profile config, Desktop display, Reply? last, string request, CancellationToken token)
+    {
+        var client = await Client(worker, config, token);
+        var (answer, _) = await Strictly(text => client.Next(text, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token, act: true),
+            request, worker, false, false, token);
+        if (answer.Action == "done") return answer;
+        if (answer.Action == "screen" || !Tools.Actions.Contains(answer.Action) && !Shortcut.Plain(answer))
+            throw new UserIssue(Provider.TakesNoPictures(config) ? NoVision : config.UsesScreen ? NoCapture : NoScreen);
+        return await Carry(answer, worker, display, token);
+    }
+
+    static string Joined(string message, string notice) => message.Length == 0 ? notice : message + "\n" + notice;
+
+    /// What the bar says once, with the reply, after a model refused the screenshot and was asked without it.
+    public const string NoPictures = "This model can't read pictures, so Airglide asked it without the screen. Turn off Use screen context for this profile in Manage Models (grid button or tray), or pick a vision model.";
+    /// What the bar says when a request needs the screen and the profile's model takes no pictures.
+    public const string NoVision = "This needs the screen, and this model can't read pictures. Pick a vision model in Manage Models (grid button or tray).";
     /// What the bar says when a request needs the screen and the profile doesn't use it.
     public const string NoScreen = "This needs the screen. Turn on Use screen context in Manage Models (grid button or tray); each step then sends a screenshot to this model.";
     public const string NoCapture = "This needs the screen. Turn on Screen Capture in Airglide → Permissions.";

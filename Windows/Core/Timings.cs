@@ -46,7 +46,8 @@ sealed record ModelUsage(long? Input, long? Output, long? Cached = null, long? C
 }
 
 /// One model request of a timed request: who answered, how long the round trip took and what went over the wire.
-sealed record ModelCall(string Provider, string Model, int Status, TimeSpan Http, long Sent, long Received, long Jpeg, ModelUsage? Usage);
+sealed record ModelCall(string Provider, string Model, int Status, TimeSpan Http, long Sent, long Received, long Jpeg, ModelUsage? Usage,
+    string? Failure = null);
 
 /// Writes how long each request takes and what its model requests cost when Airglide runs with --timings: one
 /// line per mark and a summary line per request. Durations come from a clock that never goes back, and every line
@@ -308,9 +309,16 @@ sealed class Timings : IDisposable
         timed.Recorder.Model(timed.Request, settings, message, body, status, from);
     }
 
-    void Model(Request request, Profile settings, HttpRequestMessage message, byte[] body, int status, TimeSpan from)
+    /// A model request that ended without a response, such as one past its time limit.
+    public static void Failed(Profile settings, HttpRequestMessage message, string why, TimeSpan? started)
     {
-        var usage = ModelUsage.Read(settings.Kind, body);
+        if (started is not { } from || flow.Value is not { } timed) return;
+        timed.Recorder.Model(timed.Request, settings, message, Array.Empty<byte>(), 0, from, why);
+    }
+
+    void Model(Request request, Profile settings, HttpRequestMessage message, byte[] body, int status, TimeSpan from, string? failure = null)
+    {
+        var usage = failure == null ? ModelUsage.Read(settings.Kind, body) : null;
         message.Options.TryGetValue(jpegKey, out int jpeg);
         long sent;
         try { sent = message.Content?.Headers.ContentLength ?? 0; }
@@ -319,10 +327,10 @@ sealed class Timings : IDisposable
         {
             if (request.End != null) return;
             var now = clock();
-            var call = new ModelCall(Provider(settings.Kind), settings.Model, status, now - from, sent, body.Length, jpeg, usage);
+            var call = new ModelCall(Provider(settings.Kind), settings.Model, status, now - from, sent, body.Length, jpeg, usage, failure);
             request.Calls.Add(call);
             string who = $"provider={Value(call.Provider)} model={Value(call.Model)}";
-            Line(now, request, "model_call", $"call={request.Calls.Count} {who} status={status} http_ms={Ms(call.Http)} " +
+            Line(now, request, "model_call", $"call={request.Calls.Count} {who} status={failure ?? status.ToString(CultureInfo.InvariantCulture)} http_ms={Ms(call.Http)} " +
                 $"request_bytes={sent} response_bytes={body.Length} jpeg_bytes={jpeg} {Tokens(usage)}");
             if (request.Route != null) return;
             request.Route = "model";
@@ -514,8 +522,9 @@ sealed class Timings : IDisposable
             (request.Route == "offline" ? "offline, then " : "") + (first.Provider + " " + first.Model).Trim(),
             calls.Count == 1 ? "1 call" : $"{calls.Count} calls"
         };
-        var failed = calls.Where(call => call.Status is < 200 or > 299).Select(call => call.Status).Distinct().ToList();
+        var failed = calls.Where(call => call.Failure == null && call.Status is < 200 or > 299).Select(call => call.Status).Distinct().ToList();
         if (failed.Count > 0) parts.Add("HTTP " + string.Join("/", failed));
+        foreach (string failure in calls.Select(call => call.Failure).OfType<string>().Distinct()) parts.Add(failure);
         var reported = calls.Where(call => call.Usage != null).Select(call => call.Usage!).ToList();
         if (reported.Count == 0) parts.Add("tokens not reported");
         else

@@ -263,9 +263,8 @@ public class DesktopActionsTests
                 Assert.Empty(desktop.Changes);
                 Assert.Equal(2, model.Asked.Count);
                 string shown = session.Reply?.Text ?? "";
-                Assert.StartsWith("This model answered in words instead of an action, so Airglide couldn’t act.", shown);
-                Assert.Contains("Manage Models (grid button or tray)", shown);
-                Assert.EndsWith("It said: “I can’t control your browser, but you can press Ctrl+W.”", shown);
+                Assert.StartsWith("Airglide did nothing on your PC. The model only answered in words: “I can’t control your browser, but you can press Ctrl+W.”", shown);
+                Assert.EndsWith("Manage Models (grid button or tray).", shown);
             });
     }
 
@@ -290,7 +289,7 @@ public class DesktopActionsTests
         model.Rest = """{"action":"close_tab"}""";
         await EverydayRequests.Drive(session, desktop, "close the tab with the video");
         Assert.Equal(2, model.Asked.Count);
-        Assert.StartsWith("This model didn’t answer with an action Airglide knows, so Airglide couldn’t act.", session.Reply?.Text);
+        Assert.StartsWith("Airglide did nothing on your PC. The model didn’t answer with an action Airglide knows.", session.Reply?.Text);
         Assert.Empty(desktop.Changes);
     });
 

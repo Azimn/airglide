@@ -194,6 +194,11 @@ static class ProviderCatalog
                 return Failed(CatalogDiscoveryStatus.RateLimited, "Provider rate limit reached (HTTP 429). Retry shortly.",
                     "Model listing was rate limited; retry or enter a known model ID.", true);
 
+            // Nothing listening on this PC or the local network means its model server isn't running.
+            case FetchOutcome.ConnectionFailed { Refused: true } when ModelWait.IsLocal(listURL):
+                return Failed(CatalogDiscoveryStatus.ConnectionFailed, ModelWait.Unreachable(listURL),
+                    $"Airglide tried {listURL.AbsoluteUri}. Start the server, or enter a model ID manually.", true);
+
             default:
                 return Failed(CatalogDiscoveryStatus.ConnectionFailed, ((FetchOutcome.ConnectionFailed)outcome).Message,
                     "Could not reach the model listing endpoint. Check network access and endpoint URL, or enter a model ID manually.", true);
@@ -296,7 +301,7 @@ static class ProviderCatalog
         public sealed record NoListingAPI(int StatusCode) : FetchOutcome;
         public sealed record AccessDenied(int StatusCode) : FetchOutcome;
         public sealed record RateLimited : FetchOutcome;
-        public sealed record ConnectionFailed(string Message) : FetchOutcome;
+        public sealed record ConnectionFailed(string Message, bool Refused = false) : FetchOutcome;
     }
 
     sealed record PageParse(List<ModelCandidate> Candidates, int RawCount, string? NextCursor);
@@ -314,8 +319,8 @@ static class ProviderCatalog
         {
             token.ThrowIfCancellationRequested();
             var pageURL = PaginatedURL(provider, baseURL, cursor);
-            var (data, status, failure) = await SendWithRetries(pageURL, headers, session, maxRetries, retryDelay, token);
-            if (failure != null) return new FetchOutcome.ConnectionFailed(failure);
+            var (data, status, failure, refused) = await SendWithRetries(pageURL, headers, session, maxRetries, retryDelay, token);
+            if (failure != null) return new FetchOutcome.ConnectionFailed(failure, refused);
             switch (status)
             {
                 case >= 200 and <= 299:
@@ -346,7 +351,7 @@ static class ProviderCatalog
         return new FetchOutcome.Listed(collected, totalRaw);
     }
 
-    static async Task<(byte[] Data, int Status, string? Failure)> SendWithRetries(Uri url, Dictionary<string, string> headers,
+    static async Task<(byte[] Data, int Status, string? Failure, bool Refused)> SendWithRetries(Uri url, Dictionary<string, string> headers,
         HttpClient session, int maxRetries, TimeSpan retryDelay, CancellationToken token)
     {
         int attempt = 0;
@@ -371,7 +376,7 @@ static class ProviderCatalog
                     await Task.Delay(retryDelay, token);
                     continue;
                 }
-                return (data, status, null);
+                return (data, status, null, false);
             }
             catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException)
             {
@@ -384,7 +389,7 @@ static class ProviderCatalog
                     continue;
                 }
                 string detail = error is OperationCanceledException ? "The request timed out." : error.Message;
-                return (Array.Empty<byte>(), 0, "Could not reach model listing endpoint: " + detail);
+                return (Array.Empty<byte>(), 0, "Could not reach model listing endpoint: " + detail, error is HttpRequestException);
             }
         }
     }

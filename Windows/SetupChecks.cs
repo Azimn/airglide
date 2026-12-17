@@ -429,7 +429,10 @@ static class SetupChecks
                 Named(window,"Delete model") == null,"A fresh install opens on first model setup with a way to skip");
             Snap(window,"setup-model-fresh");
             CheckLayout(window,"The first model page");
-            Checks.Check(Says(window,"Enter an API key to discover models or run commands."),"The key field says what a key is for");
+            Checks.Check(Says(window,"Cloud providers need an API key. A model server on this PC needs none."),"The key field says who needs a key");
+            Click(window,"Discover models");
+            Checks.Check(Says(window,"This provider needs an API key to list its models. Enter one above, or type a model ID yourself.") &&
+                keys.Count == 0,"Discover without a key at a cloud endpoint says a key is needed and sends nothing");
 
             // Typing a key is enough: discovery starts by itself and fills in the model.
             All<PasswordBox>(window).Single().Password = secret;

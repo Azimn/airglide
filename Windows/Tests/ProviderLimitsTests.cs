@@ -89,13 +89,13 @@ public class ProviderLimitsTests
             ProviderLimitParser.Classify(503, none, Bytes("""{"message":"Overloaded"}"""), Profile.Gemini)).Failure;
         Assert.Equal(TransportFailure.FailureKind.ServerError, server.Kind);
         Assert.True(server.Retryable);
-        Assert.Equal("Gemini server error (HTTP 503): Overloaded", server.Message);
+        Assert.Equal("Gemini server error (HTTP 503): Overloaded. Try again shortly.", server.Message);
 
         var other = Assert.IsType<ExecutionOutcome.TransportFailure>(
             ProviderLimitParser.Classify(404, none, Array.Empty<byte>(), Profile.Chat)).Failure;
         Assert.Equal(TransportFailure.FailureKind.Unknown, other.Kind);
         Assert.False(other.Retryable);
-        Assert.Equal("OpenAI compatible returned HTTP 404. Check endpoint, model and key.",
+        Assert.Equal("OpenAI compatible found no such model or address (HTTP 404). Check the model ID and endpoint URL in Manage Models.",
             ProviderLimitParser.UserIssue(new ExecutionOutcome.TransportFailure(other))?.Message);
     }
 

@@ -126,14 +126,44 @@ static class ActionReply
         string.Join(", ", (tools ? Array.Empty<string>() : new[] { "done", "point", "highlight", "click", "scroll", "type", "key" })
             .Concat(new[] { "shortcut", "type", "click", "open" }).Concat(Tools.Actions).Distinct()) + ".";
 
-    /// What the person reads when the model answered twice without an action.
-    public static string Explain(ModelWords words, bool vision)
+    /// Added before the strict line when a desktop request got only words that read like a result.
+    public const string NotDone = "Nothing was done on the PC yet: a message does not act.";
+
+    /// The switch or model to pick when a model answered a desktop request without an action.
+    public const string Follows = "Choose a model that follows JSON instructions in Manage Models (grid button or tray).";
+    public const string FollowsVision = "For clicks and typing, choose a vision model that follows JSON instructions in Manage Models (grid button or tray).";
+
+    /// The words of a reply that holds no action on the PC: a done message or an answer. Nothing for anything else.
+    public static string? Spoken(Step step) => step.Action switch
     {
-        string what = words.Prose ? "This model answered in words instead of an action, so Airglide couldn’t act."
-            : "This model didn’t answer with an action Airglide knows, so Airglide couldn’t act.";
-        string choose = vision ? " For clicks and typing, choose a vision model that follows JSON instructions in Manage Models (grid button or tray)."
-            : " Choose a model that follows JSON instructions in Manage Models (grid button or tray).";
-        string said = words.Prose && words.Words.Length > 0 ? " It said: “" + Characters.Prefix(words.Words.ReplaceLineEndings(" "), 300) + "”" : "";
-        return what + choose + said;
+        "done" when step.Dismiss != true && step.Restyle != true => step.Message,
+        "answer" => step.Text ?? "",
+        _ => null
+    };
+
+    /// What the person reads when a desktop request got only words from the model, so Airglide did nothing.
+    /// The words are framed as the model's, never as a result.
+    public static string Unacted(string words, string request, string hint)
+    {
+        string said = Characters.Prefix(Regex.Replace(words.ReplaceLineEndings(" "), @"\s+", " ").Trim(), 300);
+        string what = said.Length == 0 ? "The model answered without an action."
+            : Echoes(said, request) ? "The model only repeated your request."
+            : "The model only answered in words: “" + said + "”";
+        return "Airglide did nothing on your PC. " + what + (hint.Length == 0 ? "" : " " + hint);
+    }
+
+    /// What the person reads when the model answered twice without an action.
+    public static string Explain(ModelWords words, string request, string hint) => words.Prose ? Unacted(words.Words, request, hint)
+        : "Airglide did nothing on your PC. The model didn’t answer with an action Airglide knows." + (hint.Length == 0 ? "" : " " + hint);
+
+    // The same words as the request, give or take punctuation, case and a polite word.
+    static bool Echoes(string said, string request)
+    {
+        static string Plain(string text) => Regex.Replace(Regex.Replace(text.ToLowerInvariant(), @"[^\p{L}\p{N}]+", " ").Trim(), @"^(?:please|okay|ok) ", "");
+        string a = Plain(said), b = Plain(request);
+        if (a.Length == 0 || b.Length == 0) return false;
+        if (a == b) return true;
+        var (shorter, longer) = a.Length < b.Length ? (a, b) : (b, a);
+        return longer.Contains(shorter, StringComparison.Ordinal) && shorter.Length * 10 >= longer.Length * 6;
     }
 }

@@ -30,23 +30,33 @@ sealed class HumanTakeoverMonitor
     public TimeSpan SyntheticGraceWindow { get; }
     public TimeSpan YieldCooldown { get; }
 
+    /// How long after Airglide changed the window in front itself a change with no hand on the mouse or keyboard is still its own.
+    public TimeSpan OwnActivationWindow { get; }
+    /// Airglide's own process: its bar or review in front is never the person taking control.
+    public int OwnProcess { get; }
+
     public bool ExplicitHumanControl { get; private set; }
     public HumanTakeoverEvent? LastTakeover { get; private set; }
     CGPoint? expectedPointer;
     DateTimeOffset? lastSyntheticInputAt;
     DateTimeOffset? yieldUntil;
+    DateTimeOffset? ownActivationAt;
 
     public HumanTakeoverMonitor(
         HumanInputProbe? probe = null,
         double pointerTolerance = 16,
         TimeSpan? syntheticGraceWindow = null,
         TimeSpan? yieldCooldown = null,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null,
+        TimeSpan? ownActivationWindow = null,
+        int? ownProcess = null)
     {
         this.probe = probe ?? LiveProbe?.Invoke() ?? new SilentProbe();
         PointerTolerance = pointerTolerance;
         SyntheticGraceWindow = syntheticGraceWindow ?? TimeSpan.FromMilliseconds(45);
         YieldCooldown = yieldCooldown ?? TimeSpan.FromMilliseconds(800);
+        OwnActivationWindow = ownActivationWindow ?? TimeSpan.FromSeconds(2);
+        OwnProcess = ownProcess ?? Environment.ProcessId;
         this.now = now ?? SteadyClock.Now;
     }
 
@@ -71,7 +81,21 @@ sealed class HumanTakeoverMonitor
         ExplicitHumanControl = false;
         yieldUntil = null;
         LastTakeover = null;
-        expectedPointer = probe.CurrentPointerLocation();
+        // No click, drag or scroll runs now, so there is no place the pointer has to stay.
+        expectedPointer = null;
+    }
+
+    /// A click, drag, move or wheel scroll at a point ended, however it ended. The pointer is the person's again, and only
+    /// the next such input gives it a place to stay. Keys never do.
+    public void EndPointerAction() => expectedPointer = null;
+
+    /// A new request starts. A pause that a moved pointer or a key caused between actions does not carry into it. One the
+    /// person asked for, and one while a click, drag or scroll is still running, stay.
+    public void BeginRequest()
+    {
+        if (ExplicitHumanControl || expectedPointer != null) return;
+        yieldUntil = null;
+        LastTakeover = null;
     }
 
     public void RecordSyntheticPointer(CGPoint at)
@@ -81,6 +105,19 @@ sealed class HumanTakeoverMonitor
     }
 
     public void RecordSyntheticInput() => lastSyntheticInputAt = now();
+
+    /// Airglide is about to change the window in front itself: showing or hiding its bar, a review taking the
+    /// keyboard, or the window a request is for getting it back.
+    public void RecordOwnActivation() => ownActivationAt = now();
+
+    // Airglide's own window in front, or a change of window Airglide made itself a moment ago with no hand on the
+    // mouse or keyboard since, is not the person switching apps. Whoever checks the front app still refuses to send input.
+    bool OwnChange(int front, DateTimeOffset at)
+    {
+        if (front == OwnProcess) return true;
+        if (ownActivationAt is not { } own || at - own > OwnActivationWindow) return false;
+        return probe.SecondsSinceLastHardwareInput() is not { } idle || at - TimeSpan.FromSeconds(idle) <= own;
+    }
 
     public HumanTakeoverEvent? CheckTakeover(int? expectedFrontPID = null, int? currentFrontPID = null)
     {
@@ -92,7 +129,7 @@ sealed class HumanTakeoverMonitor
             return held;
         }
         if (yieldUntil is { } until && current < until) return LastTakeover;
-        if (expectedFrontPID is { } expected && currentFrontPID is { } front && expected != front)
+        if (expectedFrontPID is { } expected && currentFrontPID is { } front && expected != front && !OwnChange(front, current))
             return Yield(HumanTakeoverKind.FrontAppSwitched, current, $"Active application changed from {expected} to {front}.");
         if (expectedPointer is { } target && probe.CurrentPointerLocation() is { } actual)
         {

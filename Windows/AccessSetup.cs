@@ -1,28 +1,38 @@
 using System.Windows.Automation;
-using System.Windows.Interop;
 
 namespace Airglide;
 
-// First-run setup: every gate between Airglide and the desktop in one window, each with its
-// status and its fix. Nothing here is required to continue with typed prompts.
+// The first-run window: what works now, what Windows allows, and a model as an option. It is the only
+// window a first launch opens. Later, a microphone Windows keeps off is shown in the bar, not here.
 sealed partial class AccessSetup : Window
 {
     readonly Action close;
+    readonly Action addModel;
+    readonly Func<string?> model;
     readonly UserDefaults defaults;
     readonly PermissionsCoordinator coordinator;
     readonly StackPanel body = new();
-    bool showWalkthrough, finished;
-    (PermissionSnapshot snapshot,bool setupAll,bool waiting,string status)? drawn;
+    // Start stays in view below the rest, however small the display.
+    readonly Border footer = new() { Padding = new(24,10,24,14), BorderBrush = Ink("#E3E8EE"), BorderThickness = new(0,1,0,0) };
+    readonly bool firstRun;
+    bool finished;
+    (PermissionSnapshot snapshot,string status,string? model,bool installing)? drawn;
 
     public PermissionsCoordinator Coordinator => coordinator;
+    /// Whether the window was closed with Start or Close rather than its title bar.
+    public bool Started { get; private set; }
 
-    public AccessSetup(Action close, PermissionsCoordinator? coordinator = null, UserDefaults? defaults = null)
+    public AccessSetup(Action close, PermissionsCoordinator? coordinator = null, UserDefaults? defaults = null,
+        Action? addModel = null, Func<string?>? model = null)
     {
         this.close = close;
+        this.addModel = addModel ?? (() => { });
+        this.model = model ?? (() => null);
         this.defaults = defaults ?? UserDefaults.Standard;
         this.coordinator = coordinator ?? new PermissionsCoordinator(defaults: this.defaults);
-        Title = "Airglide Permissions";
-        Width = 660;
+        firstRun = NeedsSetup(this.defaults);
+        Title = FirstRun.Title;
+        Width = 640;
         SizeToContent = SizeToContent.Height;
         MaxHeight = Math.Max(420,SystemParameters.WorkArea.Height-40);
         ResizeMode = ResizeMode.CanMinimize;
@@ -30,10 +40,20 @@ sealed partial class AccessSetup : Window
         Background = Brushes.White;
         FontFamily = new("Segoe UI");
         FontSize = 14;
-        Content = new ScrollViewer { Content = body, Padding = new(24), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        SourceInitialized += (_,_) => Desktop.Exclude(new WindowInteropHelper(this).Handle);
-        // Coming back from Settings or from an installer is the moment to look again.
-        Activated += (_,_) => this.coordinator.Refresh();
+        // The scrolling part comes first so Tab reaches Start last, as it reads.
+        var page = new Grid();
+        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1,GridUnitType.Star) });
+        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        page.Children.Add(new ScrollViewer { Content = body, Padding = new(24,18,24,8), VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Grid.SetRow(footer,1);
+        page.Children.Add(footer);
+        Content = page;
+        // Coming back from Settings or from an installer is the moment to look again, opening the microphone afresh.
+        Activated += (_,_) =>
+        {
+            MicrophoneAccess.Forget();
+            this.coordinator.Refresh();
+        };
         Action refreshed = () => this.coordinator.Refresh();
         LivePermissionClient.Updated += refreshed;
         Closed += (_,_) => LivePermissionClient.Updated -= refreshed;
@@ -41,33 +61,30 @@ sealed partial class AccessSetup : Window
         Closed += (_,_) =>
         {
             this.coordinator.Changed -= Render;
-            if (!finished) this.coordinator.CancelSetupAll();
+            // Seen is enough: closing it however counts, so it does not come back on the next launch.
+            if (!finished) this.defaults.Set(true,CompletedKey);
         };
         Render();
     }
 
     static AccessSetup? presented;
 
-    /// Opens setup the way the app does at first launch and from the tray. When nothing is set up yet and no
-    /// model exists, `configure` runs after setup closes so the person goes straight on to the model page.
-    public static AccessSetup Present(Preferences models, Profile? launchSettings, Action configure,
-        UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null)
+    /// Opens the window the way the app does at first launch and from the tray. A model is only ever offered.
+    public static AccessSetup Present(Preferences models, Action configure, UserDefaults? defaults = null,
+        PermissionsCoordinator? coordinator = null)
     {
         if (presented != null) { presented.Activate(); return presented; }
-        var store = defaults ?? UserDefaults.Standard;
-        bool connect = NeedsSetup(store) && models.Profiles.Count == 0 && launchSettings == null;
         AccessSetup? window = null;
-        window = new AccessSetup(() =>
-        {
-            window!.Close();
-            if (connect) window.Dispatcher.BeginInvoke(configure);
-        },coordinator,store);
-        window.Closed += (_,_) => presented = null;
+        window = new AccessSetup(() => window!.Close(),coordinator,defaults,configure,() => models.Active?.Title);
+        window.Closed += (_,_) => { if (presented == window) presented = null; };
         presented = window;
         window.Show();
         window.Activate();
         return window;
     }
+
+    /// Reads the gates again for an open window, when Airglide comes back to the front.
+    public static void Recheck() => presented?.coordinator.Refresh();
 
     static TextBlock Words(string text,double size = 14,string color = "#171A20",FontWeight? weight = null) =>
         new() { Text = text, FontSize = size, Foreground = Ink(color), FontWeight = weight ?? FontWeights.Normal,
@@ -79,26 +96,36 @@ sealed partial class AccessSetup : Window
         button.BorderThickness = new(1);
         button.BorderBrush = Ink(prominent ? "#15171C" : "#C9D1DB");
         button.Padding = new(12,5,12,5);
-        button.Margin = new(4,0,0,0);
+        button.Margin = new(8,0,0,0);
         button.VerticalAlignment = VerticalAlignment.Center;
         if (prominent) { button.Background = Ink("#15171C"); button.Foreground = Brushes.White; }
         AutomationProperties.SetName(button,name ?? text);
         return button;
     }
 
-    static Border Banner(string color,params UIElement[] items)
+    // A caption on the left and its buttons on the right, in reading order, which is also the Tab order.
+    static DockPanel Line(UIElement caption,params UIElement[] actions)
     {
-        // The caption fills the left; the rest sit at the right in reading order, which is also the Tab order.
         var dock = new DockPanel { LastChildFill = true };
-        if (items.Length > 1)
+        if (actions.Length > 0)
         {
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            foreach (var item in items.Skip(1)) actions.Children.Add(item);
-            DockPanel.SetDock(actions,Dock.Right);
-            dock.Children.Add(actions);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var action in actions) row.Children.Add(action);
+            DockPanel.SetDock(row,Dock.Right);
+            dock.Children.Add(row);
         }
-        dock.Children.Add(items[0]);
-        return new Border { Background = Ink(color), CornerRadius = new(8), Padding = new(10), Margin = new(0,8,0,0), Child = dock };
+        dock.Children.Add(caption);
+        return dock;
+    }
+
+    static Separator Divider() => new() { Margin = new(0,10,0,8), Background = Ink("#E3E8EE") };
+
+    static UIElement Heading(string text)
+    {
+        var heading = Words(text,15,weight:FontWeights.SemiBold);
+        heading.Margin = new(0,0,0,4);
+        AutomationProperties.SetHeadingLevel(heading,AutomationHeadingLevel.Level2);
+        return heading;
     }
 
     // While the speech files install, the button shows it and cannot start a second download.
@@ -112,192 +139,171 @@ sealed partial class AccessSetup : Window
         Render();
     }
 
-    static Separator Divider() => new() { Margin = new(0,14,0,6), Background = Ink("#E3E8EE") };
-
     void Render()
     {
-        var state = (coordinator.Snapshot,coordinator.SetupAll,coordinator.WaitingForSettings,coordinator.StatusMessage);
+        var state = (coordinator.Snapshot,coordinator.StatusMessage,model(),LivePermissionClient.Installing);
         if (drawn == state) return;
         drawn = state;
-        var snapshot = coordinator.Snapshot;
         body.Children.Clear();
-        body.Children.Add(Header(snapshot));
-        body.Children.Add(Banner("#F1F4F8",
-            Words((snapshot.AllGranted ? "✓  " : "ⓘ  ")+snapshot.ReadinessSummary,14,snapshot.AllGranted ? "#1B7F3B" : "#171A20")));
+        body.Children.Add(Header());
+        var how = Words(FirstRun.HowTo,13,"#5C6573");
+        how.Margin = new(0,10,0,4);
+        body.Children.Add(how);
+        var examples = new StackPanel { Margin = new(4,0,0,0) };
+        AutomationProperties.SetName(examples,"Try these");
+        foreach (var example in FirstRun.Examples)
+        {
+            var line = Words("•  "+FirstRun.Line(example));
+            line.Margin = new(0,2,0,2);
+            examples.Children.Add(line);
+        }
+        body.Children.Add(examples);
         body.Children.Add(Divider());
-
-        var rows = new StackPanel { IsEnabled = !coordinator.SetupAll };
-        rows.Children.Add(SectionHeader("Desktop visibility and control",
-            "Windows grants these without a prompt. Airglide checks that they work."));
-        rows.Children.Add(PermissionRow(PermissionKind.ScreenRecording));
-        rows.Children.Add(PermissionRow(PermissionKind.Accessibility));
-        rows.Children.Add(Divider());
-        rows.Children.Add(SectionHeader("Voice input (optional)","Skip voice to use typed prompts immediately."));
-        rows.Children.Add(PermissionRow(PermissionKind.Microphone));
-        rows.Children.Add(PermissionRow(PermissionKind.SpeechRecognition));
-        rows.Children.Add(Divider());
-        rows.Children.Add(SectionHeader("Summon from anywhere (optional)","The tray icon shows Airglide without the shortcut."));
-        rows.Children.Add(PermissionRow(PermissionKind.Shortcut));
-        body.Children.Add(rows);
-
-        if (coordinator.SetupAll && coordinator.WaitingForSettings)
-            body.Children.Add(Banner("#EEF1F5",
-                Words("Follow the Desktop Control hint, then return here."),
-                Push("Reveal App",coordinator.RevealAppInExplorer),
-                Push("Next",coordinator.AdvanceFromSettingsWait)));
+        body.Children.Add(Heading(FirstRun.WindowsHeading));
+        foreach (var kind in new[]{ PermissionKind.Microphone, PermissionKind.SpeechRecognition, PermissionKind.ScreenRecording,
+                     PermissionKind.Accessibility, PermissionKind.Shortcut })
+            body.Children.Add(Row(kind));
+        body.Children.Add(Divider());
+        body.Children.Add(ModelSection());
 
         if (coordinator.StatusMessage.Length != 0)
         {
-            var status = Words(coordinator.StatusMessage,14,"#5C6573");
+            var status = Words(coordinator.StatusMessage,13,"#5C6573");
             status.Margin = new(0,10,0,0);
             AutomationProperties.SetName(status,"Setup status");
             body.Children.Add(status);
         }
-
-        if (snapshot.NeedsRelaunchHint)
-            body.Children.Add(Banner("#FFF3E0",
-                Words("↻  Screen capture changes on Windows may require relaunching Airglide to take effect."),
-                Push("Relaunch",coordinator.RelaunchApp)));
-
-        body.Children.Add(Divider());
-        var automatic = new CheckBox { Content = "Run desktop actions without asking each time",
-            IsChecked = Automatic(defaults), Margin = new(0,4,0,4), VerticalContentAlignment = VerticalAlignment.Center };
-        automatic.Click += (_,_) => defaults.Set(automatic.IsChecked == true,AutomaticKey);
-        body.Children.Add(automatic);
-        body.Children.Add(Words("Applies to every model with desktop actions enabled. It can open apps, click, scroll and type in your active window. Use Stop to cancel.",13,"#5C6573"));
-
-        var walkthrough = new StackPanel { Margin = new(0,6,0,0) };
-        foreach (string line in new[]
-        {
-            "• Press Ctrl+Alt+G from any app to show or fold the compact mark; press Ctrl+D to toggle the mic.",
-            "• Start with a typed prompt (for example, \"Open Notepad\" or \"Design a prop plane\"), switch to voice for follow-ups, or use Stop anytime.",
-            "• Choose \"Preview\" in the tray menu to watch the silent visual walkthrough without an API key or microphone."
-        })
-        {
-            var item = Words(line,13,"#5C6573");
-            item.Margin = new(0,0,0,4);
-            walkthrough.Children.Add(item);
-        }
-        var disclosure = new Expander { Header = "Quick walkthrough & shortcuts", Content = walkthrough,
-            IsExpanded = showWalkthrough, Margin = new(0,10,0,0) };
-        disclosure.Expanded += (_,_) => showWalkthrough = true;
-        disclosure.Collapsed += (_,_) => showWalkthrough = false;
-        body.Children.Add(disclosure);
-
-        body.Children.Add(Divider());
-        var footer = new List<UIElement> { Words("Revisit from the tray icon → Permissions.",13,"#5C6573"), Push("Refresh",coordinator.Refresh) };
-        if (!snapshot.AllGranted) footer.Add(Push("Skip for now",Finish));
-        var proceed = Push("Continue",Finish,prominent:true);
-        proceed.IsDefault = true;
-        proceed.FontSize = 15;
-        footer.Add(proceed);
-        var bar = Banner("#00FFFFFF",footer.ToArray());
-        bar.Padding = new(0);
-        body.Children.Add(bar);
+        body.Children.Add(MoreOptions());
+        footer.Child = Footer();
     }
 
-    UIElement Header(PermissionSnapshot snapshot)
+    UIElement Header()
     {
         var title = new StackPanel { Margin = new(14,0,0,0), VerticalAlignment = VerticalAlignment.Center };
-        title.Children.Add(Words("Set up Airglide",26,weight:FontWeights.Bold));
-        title.Children.Add(Words("Grant only what you need now, or skip and continue with typed commands.",14,"#5C6573"));
-        var items = new List<UIElement> { title };
-        if (!coordinator.SetupAll && !snapshot.AllGranted) items.Add(Push("Set up all",coordinator.StartSetupAll,prominent:true));
-        else if (coordinator.SetupAll) items.Add(Push("Stop setup",coordinator.CancelSetupAll));
-        var dock = new DockPanel { LastChildFill = true, Margin = new(0,0,0,6) };
-        var mark = new Mark(56);
+        var big = Words(FirstRun.Heading,24,weight:FontWeights.Bold);
+        AutomationProperties.SetHeadingLevel(big,AutomationHeadingLevel.Level1);
+        title.Children.Add(big);
+        title.Children.Add(Words(FirstRun.Subheading,14,"#5C6573"));
+        var dock = new DockPanel { LastChildFill = true, Margin = new(0,0,0,4) };
+        var mark = new Mark(52);
         DockPanel.SetDock(mark,Dock.Left);
         dock.Children.Add(mark);
-        foreach (var item in items.Skip(1))
-        {
-            DockPanel.SetDock(item,Dock.Right);
-            dock.Children.Add(item);
-        }
         dock.Children.Add(title);
         return dock;
     }
 
-    static UIElement SectionHeader(string title,string subtitle)
+    /// The state shown beside a gate, and its color.
+    (string text,string color) State(PermissionKind kind,PermissionItemStatus status)
     {
-        var panel = new StackPanel { Margin = new(0,6,0,2) };
-        panel.Children.Add(Words(title,14,weight:FontWeights.SemiBold));
-        panel.Children.Add(Words(subtitle,12,"#5C6573"));
-        return panel;
+        if (status.Grant.IsGranted) return (kind == PermissionKind.SpeechRecognition ? "✓  Installed" : "✓  On","#1B7F3B");
+        if (kind == PermissionKind.Microphone && coordinator.Snapshot.MicrophoneReadings is { } readings &&
+            MicrophoneAccess.Evaluate(readings) is var access && access != MicrophoneAccess.State.On)
+            return (MicrophoneAccess.Label(access),"#B26A00");
+        if (kind == PermissionKind.Microphone)
+            return status.Grant == PermissionGrant.NeedsSettings && !coordinator.Snapshot.InputDevice ? ("No microphone found","#B26A00") :
+                status.Grant == PermissionGrant.NeedsSettings ? ("Could not open","#B26A00") : ("Off","#B26A00");
+        if (kind == PermissionKind.SpeechRecognition) return (status.Grant == PermissionGrant.Restricted ? "Restricted" : "Not installed","#B26A00");
+        if (kind == PermissionKind.Shortcut) return ("In use by another app","#B26A00");
+        return ("Off","#B26A00");
     }
 
-    UIElement PermissionRow(PermissionKind kind)
+    static string Gate(PermissionKind kind) =>
+        kind == PermissionKind.SpeechRecognition ? "Speech files" :
+        kind == PermissionKind.ScreenRecording ? "Screen capture" :
+        kind == PermissionKind.Accessibility ? "Desktop control" :
+        kind == PermissionKind.Shortcut ? "Ctrl+Alt+G" : "Microphone";
+
+    static string Purpose(PermissionKind kind) =>
+        kind == PermissionKind.Microphone ? "for voice" :
+        kind == PermissionKind.SpeechRecognition ? "turn speech into text on this PC" :
+        kind == PermissionKind.ScreenRecording ? "lets a model see the screen" :
+        kind == PermissionKind.Accessibility ? "clicks and typing in other apps" :
+        "shows or hides Airglide from any app";
+
+    /// One gate: what it is for, its state, and one button that fixes it or opens its page of Settings.
+    UIElement Row(PermissionKind kind)
     {
         var status = coordinator.Snapshot.Status(kind);
-        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(Words(kind.Title,15,weight:FontWeights.SemiBold));
-        text.Children.Add(Words(kind.Detail,13,"#5C6573"));
-
+        var (text,color) = State(kind,status);
         var actions = new List<UIElement>();
-        void Elevate() { if (status.CanElevate) actions.Add(Push("Run as Administrator",coordinator.RelaunchElevated,$"Run Airglide as administrator for {kind.Title}")); }
-        if (status.Grant == PermissionGrant.Granted)
+        var state = Words(text,13,color,FontWeights.SemiBold);
+        state.Margin = new(10,0,0,0);
+        actions.Add(state);
+        if (kind == PermissionKind.Microphone)
+            actions.Add(Push("Microphone settings",() => coordinator.OpenSettings(kind),"Open microphone settings"));
+        else if (status.Grant.IsGranted)
         {
-            var enabled = Words("✓  Enabled",14,"#1B7F3B",FontWeights.SemiBold);
-            AutomationProperties.SetName(enabled,$"{kind.Title} enabled");
-            actions.Add(enabled);
-            Elevate();
+            if (status.CanElevate) actions.Add(Push("Run as administrator",coordinator.RelaunchElevated,$"Run Airglide as administrator for {Gate(kind)}"));
         }
-        else if (status.Grant == PermissionGrant.NotDetermined)
-            actions.Add(Push(kind == PermissionKind.SpeechRecognition ? "Install" : "Enable",
-                () => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
-        else if (status.Grant == PermissionGrant.Restricted)
-            actions.Add(Words("🔒  Restricted",14,"#5C6573"));
-        else
+        else if (kind == PermissionKind.SpeechRecognition)
         {
-            if (status.CanRevealApp)
-            {
-                var reveal = Push("Reveal App",coordinator.RevealAppInExplorer);
-                reveal.ToolTip = "Show Airglide in File Explorer to run it as administrator";
-                actions.Add(reveal);
-            }
-            Elevate();
-            // A microphone Windows allows but that could not be opened is tried again, not sent to Settings.
-            if (kind == PermissionKind.Shortcut || (kind == PermissionKind.Microphone && coordinator.Snapshot.InputDevice &&
-                status.Grant == PermissionGrant.NeedsSettings))
-                actions.Add(Push("Try Again",() => _ = coordinator.Request(kind),$"Enable {kind.Title}"));
-            else if (kind == PermissionKind.SpeechRecognition)
-            {
-                var install = Push(LivePermissionClient.Installing ? "Installing…" : "Install",() => _ = Install(kind),$"Enable {kind.Title}");
-                install.IsEnabled = !LivePermissionClient.Installing;
-                actions.Add(install);
-                actions.Add(Push("Open Folder",() => coordinator.OpenSettings(kind),$"Open the runtime folder for {kind.Title}"));
-            }
-            // No page of Settings lifts a refusal of desktop control. Its fixes are the two buttons above.
-            else if (kind != PermissionKind.Accessibility)
-                actions.Add(Push("Open Settings",() => coordinator.OpenSettings(kind),$"Open Settings for {kind.Title}"));
+            var install = Push(LivePermissionClient.Installing ? "Installing…" : "Install",() => _ = Install(kind),"Install the speech files");
+            install.IsEnabled = !LivePermissionClient.Installing;
+            actions.Add(install);
         }
+        else if (status.CanElevate) actions.Add(Push("Run as administrator",coordinator.RelaunchElevated,$"Run Airglide as administrator for {Gate(kind)}"));
+        else if (status.NeedsRelaunch) actions.Add(Push("Relaunch",coordinator.RelaunchApp,$"Relaunch Airglide for {Gate(kind)}"));
+        else if (status.Grant != PermissionGrant.Restricted) actions.Add(Push("Try again",() => _ = coordinator.Request(kind),$"Try {Gate(kind)} again"));
 
-        var line = new DockPanel { LastChildFill = true };
-        var icon = new TextBlock { Text = kind.Icon, FontFamily = new("Segoe MDL2 Assets"), FontSize = 22, Width = 30,
-            Margin = new(0,0,14,0), VerticalAlignment = VerticalAlignment.Center, Foreground = Ink("#28303C") };
+        // The name and what it is for share one line, so the whole window fits a small display.
+        var words = Words("",14);
+        words.Inlines.Add(new System.Windows.Documents.Run(Gate(kind)) { FontWeight = FontWeights.SemiBold });
+        words.Inlines.Add(new System.Windows.Documents.Run("  ·  "+Purpose(kind)) { FontSize = 12, Foreground = Ink("#5C6573") });
+        var icon = new TextBlock { Text = kind.Icon, FontFamily = new("Segoe MDL2 Assets"), FontSize = 18, Width = 26,
+            Margin = new(0,0,10,0), VerticalAlignment = VerticalAlignment.Center, Foreground = Ink("#28303C") };
+        var caption = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(icon,Dock.Left);
-        line.Children.Add(icon);
-        var buttons = Row(actions.ToArray());
-        buttons.Margin = new(10,0,0,0);
-        DockPanel.SetDock(buttons,Dock.Right);
-        line.Children.Add(buttons);
-        line.Children.Add(text);
+        caption.Children.Add(icon);
+        caption.Children.Add(words);
 
-        var row = new StackPanel { Margin = new(0,8,0,4) };
-        AutomationProperties.SetName(row,kind.Title);
-        row.Children.Add(line);
+        var row = new StackPanel { Margin = new(0,3,0,3) };
+        AutomationProperties.SetName(row,$"{Gate(kind)}: {text.TrimStart('✓',' ')}");
+        row.Children.Add(Line(caption,actions.ToArray()));
         if (status.RecoveryHint is string hint)
         {
             var note = Words(hint,12,"#5C6573");
-            note.Margin = new(44,6,0,0);
+            note.Margin = new(36,2,0,2);
             row.Children.Add(note);
         }
         return row;
     }
 
+    UIElement ModelSection()
+    {
+        var panel = new StackPanel();
+        string? active = model();
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(Heading(active == null ? FirstRun.ModelHeading : "Model"));
+        words.Children.Add(Words(active == null ? FirstRun.ModelNote : $"✓  Using {active}. {FirstRun.ModelNote}",12,"#5C6573"));
+        panel.Children.Add(Line(words,Push(active == null ? "Add a model…" : "Models…",addModel,
+            active == null ? "Add a model" : "Manage models")));
+        return panel;
+    }
+
+    UIElement Footer()
+    {
+        var proceed = Push(firstRun ? "Start" : "Close",Finish,prominent:true);
+        proceed.IsDefault = true;
+        proceed.FontSize = 15;
+        return Line(Words(FirstRun.Again,12,"#5C6573"),proceed);
+    }
+
+    UIElement MoreOptions()
+    {
+        var options = new StackPanel { Margin = new(0,6,0,0) };
+        var automatic = new CheckBox { Content = "Run desktop actions without asking each time",
+            IsChecked = Automatic(defaults), Margin = new(0,4,0,4), VerticalContentAlignment = VerticalAlignment.Center };
+        automatic.Click += (_,_) => defaults.Set(automatic.IsChecked == true,AutomaticKey);
+        options.Children.Add(automatic);
+        options.Children.Add(Words("Applies to every model with desktop actions enabled. It can open apps, click, scroll and type in your active window. Use Stop to cancel.",12,"#5C6573"));
+        var more = new Expander { Header = "More options", Content = options, IsExpanded = Automatic(defaults), Margin = new(0,10,0,0) };
+        return more;
+    }
+
     void Finish()
     {
         finished = true;
-        coordinator.CancelSetupAll();
+        Started = true;
         defaults.Set(true,CompletedKey);
         close();
     }

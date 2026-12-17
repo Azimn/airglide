@@ -221,6 +221,19 @@ sealed partial class LiveDesktopDriver : DesktopDriver
 
     static Drawing.Point Pixel(CGPoint point) => new((int)Math.Floor(point.X), (int)Math.Floor(point.Y));
 
+    /// Brings a window to the front and waits for nothing. Windows lets the process that sent the last input choose the
+    /// window in front, so when a plain request is refused, as for a review over the app a request was spoken in, a move
+    /// of the pointer by nothing goes first, tagged as Airglide's own. No key or click reaches any app.
+    public static bool Foreground(nint window)
+    {
+        if (window == 0) return false;
+        if (GetForegroundWindow() == window) return true;
+        if (SetForegroundWindow(window) && GetForegroundWindow() == window) return true;
+        try { Send(Mouse(0x0001)); }
+        catch (UserIssue) { return false; }
+        return SetForegroundWindow(window) && GetForegroundWindow() == window;
+    }
+
     // Moves the pointer with a tagged event in the input stream, so the window under it sees the move
     // and the watchers know it was Airglide. The position is then read back and must be exact.
     static void Place(CGPoint point)
@@ -334,6 +347,7 @@ sealed partial class LiveDesktopDriver : DesktopDriver
     [DllImport("user32")] static extern int GetSystemMetrics(int index);
     [DllImport("user32")] static extern bool GetCursorPos(out Drawing.Point point);
     [DllImport("user32")] static extern nint GetForegroundWindow();
+    [DllImport("user32")] static extern bool SetForegroundWindow(nint window);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32")] static extern nint WindowFromPoint(Drawing.Point point);
     [DllImport("user32")] static extern nint GetAncestor(nint window, int mode);

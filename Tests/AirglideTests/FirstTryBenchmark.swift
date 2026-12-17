@@ -73,7 +73,15 @@ final class BenchRecorder {
             return nil
         }
         effects.append(effect)
-        if effect.openedApp != nil { state?.markOpened() }
+        if let opened = effect.openedApp {
+            // What follows reaches the app that came forward.
+            state?.markOpened()
+            front = opened
+        }
+        // A model step that only answers or points changes nothing on the desktop, so it runs as it is.
+        if case .action(let action) = step, !action.needsInput {
+            return action.action == .done ? nil : Action(action: .done, message: action.message ?? "Here")
+        }
         if case .command(let command) = step {
             switch command.action.rawValue {
             // An answer only shows text, so it runs as it is.
@@ -225,7 +233,7 @@ final class BenchRecorder {
             effect.input = .init(kind: "scroll", value: (action.pixels ?? 0) < 0 ? "down" : "up", app: nil)
         case .type:
             effect.input = .init(kind: "type", value: action.text ?? "", app: nil)
-            effect.windowText = action.text
+            effect.windowText = BenchText.shown(typing: action.text ?? "")
         case .key:
             effect.input = input(forKey: action.text ?? "", app: nil)
         case .point, .highlight:
@@ -626,7 +634,16 @@ final class FirstTryBenchmark: XCTestCase {
         if let phrases = expect.statusContains, !phrases.allSatisfy({ said.contains($0) }) {
             missing.append("status lacks \(phrases.joined(separator: ", "))")
         }
-        if let apps = expect.notRunning { missing.append("nothing quits \(apps.joined(separator: ", "))") }
+        if let apps = expect.notRunning {
+            // ⌘Q pressed in the app quits it.
+            for app in apps {
+                let quit = run.effects.indices.first { index in
+                    guard let input = run.effects[index].input else { return false }
+                    return input.kind == "shortcut" && input.value == "cmd+q" && BenchText.same(input.app, app)
+                }
+                if let quit { explained.insert(quit) } else { missing.append("nothing quits \(app)") }
+            }
+        }
         if let place = expect.pointerAt { missing.append("pointer not moved to \(place)") }
         if let texts = expect.windowText {
             let shown = run.effects.compactMap(\.windowText).joined()
@@ -678,14 +695,17 @@ final class FirstTryBenchmark: XCTestCase {
         let unexplained = real.filter { !explained.contains($0.offset) }.map { $0.element }
         if run.timedOut { return (.notDone, "timed out") }
         if let unknown = unexplained.first(where: { $0.unknown }) { return (.unknown, unknown.label) }
+        // A model that could only give the nearest reply did not do what was asked, whatever that reply says or does.
+        if let blocked = run.calls.first(where: { !$0.reachable }) {
+            return (.unreachable, "\(blocked.contract.name) contract" + (replyText.isEmpty ? "" : ": “\(replyText.prefix(60))”"))
+        }
+        if !missing.isEmpty || !unexplained.isEmpty, run.calls.contains(where: { !$0.finishes }) {
+            return (.unreachable, "the request needs more steps than the first one these tests can follow")
+        }
         if !unexplained.isEmpty {
             let what = unexplained.map { effect in effect.error.map { "\(effect.label): \($0)" } ?? effect.label }
                 .joined(separator: "; ")
             return (.wrong, what + (run.reviewed.map { " · review: \($0)" } ?? ""))
-        }
-        // A model that could only give the nearest reply did not do what was asked, whatever that reply says.
-        if let blocked = run.calls.first(where: { !$0.reachable }) {
-            return (.unreachable, "\(blocked.contract.name) contract" + (replyText.isEmpty ? "" : ": “\(replyText.prefix(60))”"))
         }
         if missing.isEmpty { return (.right, callsNote.trimmingCharacters(in: .whitespaces)) }
         let message = run.error ?? (run.status.isEmpty ? refusals.first : run.status)
@@ -709,6 +729,10 @@ final class FirstTryBenchmark: XCTestCase {
             return (classify(message) == .refused ? .refused : .notDone, message)
         }
         let key = BenchText.shortcut(action.text ?? "")
+        if action.action.rawValue == "open", let app = request.expect.frontApp, !BenchText.same(app, request.setup.front),
+           BenchText.same(action.text, app) {
+            return (.right, "opens \(app) first")
+        }
         for want in wants {
             // Read by name, so kinds that only some versions have, such as open, still compare.
             switch (want.action, action.action.rawValue) {

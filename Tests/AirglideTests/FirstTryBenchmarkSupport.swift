@@ -270,6 +270,27 @@ enum FixtureReply {
         return text
     }
 
+    /// Whether one key or typed text finishes the request: nothing else is expected, and what it leaves in the
+    /// window is what the request wants to see there. Only the first step after an app comes forward can be
+    /// followed here.
+    static func finishes(_ request: BenchRequest, typing: String? = nil) -> Bool {
+        if (request.expect.input?.count ?? 0) > 1 { return false }
+        guard let texts = request.expect.windowText else { return true }
+        guard let typing else { return false }
+        return texts.contains(BenchText.shown(typing: typing).lowercased())
+    }
+
+    /// Whether the step a reply holds finishes the request, for a key, a click or typed text.
+    static func finishes(_ request: BenchRequest, reply content: String) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any],
+              let action = object["action"] as? String else { return true }
+        switch action {
+        case "key", "click": return finishes(request)
+        case "type": return finishes(request, typing: object["text"] as? String ?? "")
+        default: return true
+        }
+    }
+
     /// The best first reply for the request under the contract, and whether the contract can express the
     /// right result at all. `opened` tells whether the app has already brought the wanted app forward.
     static func ideal(for request: BenchRequest, contract: ModelContract, opened: Bool) -> (content: String, reachable: Bool) {
@@ -317,7 +338,9 @@ enum FixtureReply {
             if request.wantsReply { return (json(["action": "done", "message": request.answerText]), true) }
             if needsOpen, open, let app = expect.frontApp { return (json(["action": "open", "text": app]), true) }
             for want in wants(request) {
-                if control, let key = key(for: want, in: keys) { return (json(["action": "key", "text": key]), true) }
+                if control, let key = key(for: want, in: keys) {
+                    return (json(["action": "key", "text": key]), true)
+                }
                 switch want.action {
                 case "click" where control:
                     return (json(["action": "click", "x": 0.5, "y": 0.5]), true)
@@ -430,6 +453,13 @@ enum BenchText {
         return text.range(of: "^[0-9]+([+*/-][0-9]+)+$", options: .regularExpression) != nil ? text : nil
     }
 
+    /// What typing leaves in a calculator: the result of a sum ended with "=", or else the text itself.
+    static func shown(typing text: String) -> String {
+        guard text.hasSuffix("="), let sum = sum(text),
+              let result = try? Calculator.evaluate(sum) else { return text }
+        return result.components(separatedBy: "= ").last ?? text
+    }
+
     static func shortcut(_ value: String) -> String {
         value.lowercased().replacingOccurrences(of: "command", with: "cmd").replacingOccurrences(of: "⌘", with: "cmd+")
             .replacingOccurrences(of: "control", with: "ctrl").replacingOccurrences(of: "option", with: "alt")
@@ -447,6 +477,8 @@ final class FixtureState: @unchecked Sendable {
         let path: String
         /// The app's second, stricter request for the same step.
         var strict = false
+        /// The reply's step finishes the request; a first step of several cannot be followed further here.
+        var finishes = true
     }
 
     private let lock = NSLock()
@@ -487,7 +519,8 @@ final class FixtureState: @unchecked Sendable {
         }
         let strict = instruction.contains("Your last reply could not be used.")
         let ideal = FixtureReply.ideal(for: request, contract: contract, opened: opened)
-        calls.append(Call(contract: contract, reachable: ideal.reachable, path: path, strict: strict))
+        calls.append(Call(contract: contract, reachable: ideal.reachable, path: path, strict: strict,
+                          finishes: FixtureReply.finishes(request, reply: ideal.content)))
         let shape = strict && self.shape == .prose ? ReplyShape.ideal : self.shape
         let text = FixtureReply.shaped(ideal.content, shape, request: request)
         return FixtureReply.envelope(text, provider: provider, asObject: shape == .ideal)

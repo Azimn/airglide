@@ -238,6 +238,8 @@ final class SetupCheckModel: ObservableObject {
     private let appleSpeech: Bool
     private var testTask: Task<Void, Never>?
     private var dictationTask: Task<Void, Never>?
+    /// Whether the mic's permissions were granted when the view last read the facts.
+    private var voiceGranted: Bool?
     private var generation = 0
 
     init(settings: @escaping @MainActor () -> Settings,
@@ -265,8 +267,18 @@ final class SetupCheckModel: ObservableObject {
     }
 
     func facts(permissions: PermissionSnapshot) -> SetupFacts {
-        SetupFacts(permissions: permissions, settings: settings, keyStored: keyStored,
-                   appleSpeech: appleSpeech, probe: probe, dictation: dictation, serverRecognition: serverRecognition)
+        noteVoicePermissions(permissions.canUseVoice)
+        return SetupFacts(permissions: permissions, settings: settings, keyStored: keyStored,
+                          appleSpeech: appleSpeech, probe: probe, dictation: dictation, serverRecognition: serverRecognition)
+    }
+
+    /// Asks about Dictation again once the Microphone and Speech Recognition permissions are granted,
+    /// as after Set up all, since the check needs them. The facts are read while the view draws, so
+    /// the check starts after that.
+    private func noteVoicePermissions(_ granted: Bool) {
+        defer { voiceGranted = granted }
+        guard let before = voiceGranted, !before, granted else { return }
+        Task { [weak self] in self?.checkDictation() }
     }
 
     /// The line beside Test Connection.

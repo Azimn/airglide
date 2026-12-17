@@ -285,6 +285,32 @@ final class DictationTests: XCTestCase {
     }
 
     @MainActor
+    func testSetupViewChecksAgainOnceTheMicPermissionsAreGranted() async throws {
+        let answers = DictationAnswers()
+        answers.status = .unknown
+        let model = SetupCheckModel(settings: { self.ready }, keyLookup: { _ in true }, testAction: { _ in nil },
+                                    appleSpeech: true, dictationCheck: {
+                                        answers.checks += 1
+                                        return answers.status
+                                    })
+        try await waitUntil { answers.checks == 1 }
+        var notYet = granted
+        notYet.speechRecognition = .notDetermined
+        _ = model.facts(permissions: notYet)
+        _ = model.facts(permissions: notYet)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(answers.checks, 1)
+
+        answers.status = .off
+        XCTAssertEqual(SetupCheck.findings(model.facts(permissions: granted)).map(\.kind), [])
+        try await waitUntil { model.dictation == .off }
+        XCTAssertEqual(answers.checks, 2)
+        XCTAssertEqual(SetupCheck.findings(model.facts(permissions: granted)).map(\.kind), [.dictation])
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(answers.checks, 2)
+    }
+
+    @MainActor
     func testOpenSettingsGoesToKeyboard() {
         let client = GrantedPermissions()
         let coordinator = PermissionsCoordinator(client: client, defaults: scratchDefaults())

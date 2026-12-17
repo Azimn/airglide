@@ -287,8 +287,13 @@ struct ShortcutRequest: Equatable {
         return nil
     }
 
+    /// Last words that name a control, as in “find the Subscribe button on this page”, which asks where it is.
+    private static let controlWords: Set<String> = ["button", "buttons", "control", "controls", "link", "links", "field",
+                                                    "fields", "icon", "icons", "menu", "menus", "tab", "tabs", "checkbox",
+                                                    "checkboxes", "toggle", "toggles"]
+
     /// The words “find invoice on this page” or “search this page for invoice” looks for, as said. Words such as
-    /// “it” or two searches joined by “and” are no search.
+    /// “it”, two searches joined by “and”, or a control such as “the Subscribe button” are no search.
     private static func findWords(_ prompt: String) -> String? {
         let request = CommandPhrase.droppingClosers(prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         let lead = #"(?i)^(?:(?:please|can you|could you) +)?"#
@@ -301,7 +306,9 @@ struct ShortcutRequest: Equatable {
             let words = match.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'‘’ "))
             let lower = words.lowercased()
             guard !words.isEmpty, words.count <= 60, !lower.contains(" and "),
-                  !["it", "this", "that", "them", "something", "text", "words", "find", "on", "in"].contains(lower) else { return nil }
+                  !["it", "this", "that", "them", "something", "text", "words", "find", "on", "in"].contains(lower),
+                  let last = lower.split(whereSeparator: { !$0.isLetter }).last, !controlWords.contains(String(last))
+            else { return nil }
             return words
         }
         return nil

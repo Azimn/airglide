@@ -86,8 +86,10 @@ sealed class FakeDesktop : ISessionDesktop
     public Task<object> Observe(ISessionControl control, Workspace workspace, CancellationToken token) =>
         Task.FromResult<object>(((FakeControl)control).Presses);
     public ISessionSelection Selection(int pid, Desktop display) => Field;
+    /// Runs a local tool instead of recording it, when a test needs what the tool leaves behind.
+    public Func<Step, Worker, Result>? Tool;
     public Task<Result> Perform(Step command, Worker worker, Desktop display, CancellationToken token) =>
-        Work("direct " + worker.Title)(worker, token);
+        Tool != null ? Task.FromResult(Tool(command, worker)) : Work("direct " + worker.Title)(worker, token);
     public DesktopDisplay Placement(Desktop display) => new(display.Id, display.Bounds, display.Frame);
     public string Selected = "";
     public Task<string> SelectedText(Desktop display, CancellationToken token) => Task.FromResult(Selected);

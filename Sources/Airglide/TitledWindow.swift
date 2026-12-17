@@ -85,15 +85,28 @@ struct ClickRouting: Equatable {
     let takesFirstClick: Bool
     private(set) var swallowing = false
     private(set) var activating = false
+    /// The last click brought the window forward and had its button pressed for it.
+    private(set) var pressedFirst = false
+    /// The last click is to be given to the window again once it has the keyboard.
+    private(set) var replayPending = false
 
     init(takesFirstClick: Bool) {
         self.takesFirstClick = takesFirstClick
     }
 
     /// Clicks in the title bar always act, so the window can be dragged or closed with its first click.
-    mutating func route(_ type: NSEvent.EventType, inContent: Bool, windowIsKey: Bool, appIsActive: Bool) -> Outcome {
+    /// One click presses a button once: the second half of a double click whose first half had its button pressed
+    /// goes nowhere, and any new click cancels a click waiting to be given again.
+    mutating func route(_ type: NSEvent.EventType, inContent: Bool, windowIsKey: Bool, appIsActive: Bool,
+                        clickCount: Int = 1) -> Outcome {
         switch type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            replayPending = false
+            if pressedFirst && clickCount >= 2 {
+                swallowing = true
+                return .drop
+            }
+            pressedFirst = false
             if windowIsKey && appIsActive {
                 swallowing = false
                 activating = false
@@ -106,6 +119,7 @@ struct ClickRouting: Equatable {
             }
             swallowing = true
             activating = takesFirstClick
+            pressedFirst = takesFirstClick
             return takesFirstClick ? .bringForwardAndPress : .bringForwardOnly
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
             guard swallowing else { return .deliver }
@@ -115,15 +129,24 @@ struct ClickRouting: Equatable {
             return swallowing ? .drop : .deliver
         case .keyDown:
             activating = false
+            pressedFirst = false
             return .deliver
         default:
             return .deliver
         }
     }
 
-    /// The click that brought the window forward goes to the window after all, with the rest of it.
-    mutating func deliverRest() {
-        swallowing = false
+    /// No button was found under the click that brought the window forward: it is to be given again once the window
+    /// has the keyboard, and a quick second click replaces it instead of adding to it.
+    mutating func passToReplay() {
+        pressedFirst = false
+        replayPending = true
+    }
+
+    /// Whether the click waiting to be given again still should be, at most once.
+    mutating func takeReplay() -> Bool {
+        defer { replayPending = false }
+        return replayPending
     }
 }
 
@@ -308,8 +331,10 @@ final class TitledWindow: NSWindow {
     let room = WindowRoom()
     /// How clicks are handled while the window or the app is not active.
     private(set) var clicks = ClickRouting(takesFirstClick: false)
-    /// Told what each click that activated the window did, for `--window-report`.
-    var firstClickReport: ((String) -> Void)?
+    /// Told what each click on the window did, for `--window-report`.
+    var clickReport: ((String) -> Void)?
+    /// Whether the window has had the keyboard since it opened. After that it never asks for it again by itself.
+    private var hasBeenKey = false
     /// Marks a click given to the window again once it has the keyboard.
     private static let replayNumber = 0x41474C44
     /// The display the window opens on.
@@ -342,12 +367,15 @@ final class TitledWindow: NSWindow {
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(window, selector: #selector(TitledWindow.resized(_:)),
                                                name: NSWindow.didResizeNotification, object: window)
+        NotificationCenter.default.addObserver(window, selector: #selector(TitledWindow.becameKey(_:)),
+                                               name: NSWindow.didBecomeKeyNotification, object: window)
         return window
     }
 
     /// Shows the window centred on its display at its content's size, in front, with the keyboard when macOS
     /// lets Airglide take it. macOS may turn down the first request of an app without a Dock icon, so it asks
-    /// again after the first turn of the run loop and once more a moment later.
+    /// again after the first turn of the run loop and once more a moment later, but only while the window has
+    /// never had the keyboard: once it has, losing it means the person went to another app, which keeps it.
     func present() {
         place()
         bringForward()
@@ -356,8 +384,12 @@ final class TitledWindow: NSWindow {
     }
 
     private func askForKeyboardAgain() {
-        guard isVisible, !(isKeyWindow && NSApp.isActive) else { return }
+        guard isVisible, !hasBeenKey, !(isKeyWindow && NSApp.isActive) else { return }
         bringForward()
+    }
+
+    @objc private func becameKey(_ notification: Notification) {
+        hasBeenKey = true
     }
 
     /// Sizes the window to its content and centres it on its display, without showing it.
@@ -398,15 +430,20 @@ final class TitledWindow: NSWindow {
             super.sendEvent(event)
             return
         }
-        let mouse: [NSEvent.EventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp,
-                                          .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let downs: [NSEvent.EventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let mouse: [NSEvent.EventType] = downs + [.leftMouseUp, .rightMouseUp, .otherMouseUp,
+                                                  .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         let inContent = mouse.contains(event.type) && contentLayoutRect.contains(event.locationInWindow)
-        let outcome = clicks.route(event.type, inContent: inContent, windowIsKey: isKeyWindow, appIsActive: NSApp.isActive)
+        let isDown = downs.contains(event.type)
+        let outcome = clicks.route(event.type, inContent: inContent, windowIsKey: isKeyWindow, appIsActive: NSApp.isActive,
+                                   clickCount: isDown ? event.clickCount : 1)
         room.activatingClick = clicks.activating
         switch outcome {
         case .deliver:
+            if isDown { clickReport?("click delivered to the window, which has the keyboard") }
             super.sendEvent(event)
         case .bringForwardAndDeliver:
+            clickReport?("click in the title bar of a window without the keyboard: brought forward and delivered")
             bringForward()
             super.sendEvent(event)
         case .bringForwardAndPress:
@@ -417,24 +454,27 @@ final class TitledWindow: NSWindow {
             switch decision {
             case .press(let button):
                 let done = button.accessibilityPerformPress?() ?? false
-                firstClickReport?("first click pressed \(FirstClickPress.describe(button)), done \(done)")
+                clickReport?("click on a window without the keyboard: pressed \(FirstClickPress.describe(button)) through accessibility, done \(done)")
             case .leave:
-                firstClickReport?("first click left \(FirstClickPress.describe(hit.map { $0 as AnyObject })) alone")
+                clickReport?("click on a window without the keyboard: left \(FirstClickPress.describe(hit.map { $0 as AnyObject })) alone")
             case .pass:
                 // Nothing under the click says what it is: the window gets the click again once it has the keyboard.
-                firstClickReport?("first click found no control under it (\(FirstClickPress.describe(hit.map { $0 as AnyObject }))); giving it again")
+                clickReport?("click on a window without the keyboard found no control (\(FirstClickPress.describe(hit.map { $0 as AnyObject }))); giving it again")
+                clicks.passToReplay()
                 let location = event.locationInWindow
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.replayClick(at: location) }
             }
         case .bringForwardOnly:
+            clickReport?("click on a window without the keyboard: brought forward only")
             bringForward()
         case .drop:
-            break
+            if isDown { clickReport?("click dropped: the second half of a double click whose first half was pressed") }
         }
     }
 
     private func replayClick(at location: CGPoint) {
-        guard isVisible else { return }
+        guard isVisible, clicks.takeReplay() else { return }
+        clickReport?("click given again, the window has the keyboard \(isKeyWindow && NSApp.isActive)")
         for (type, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, Float(0))] {
             if let click = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber,

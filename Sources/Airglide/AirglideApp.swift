@@ -216,6 +216,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         menu()
         shortcuts()
         if windowReport {
+            NotificationCenter.default.addObserver(self, selector: #selector(anyWindowBecameKey(_:)),
+                                                   name: NSWindow.didBecomeKeyNotification, object: nil)
             NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
                 let point = event.window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? NSEvent.mouseLocation
                 var target = "no view"
@@ -353,6 +355,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         let view = RulesView(session: session, memory: session.ruleStore.memory, markers: session.ruleStore.markers)
         let window = TitledWindow.make(title: "Airglide Rules", on: airglideScreen) { _ in view }
         window.delegate = self
+        if windowReport {
+            window.clickReport = { [weak self, weak window] text in self?.report(window, text) }
+        }
         rulesWindow = window
         window.present()
     }
@@ -412,7 +417,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         }
         window.delegate = self
         if windowReport {
-            window.firstClickReport = { [weak self, weak window] text in self?.report(window, text) }
+            window.clickReport = { [weak self, weak window] text in self?.report(window, text) }
         }
         preferences = window
         window.present()
@@ -443,7 +448,26 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        report(notification.object as? NSWindow, "resigned key")
+        let window = notification.object as? NSWindow
+        report(window, "resigned key")
+        guard windowReport else { return }
+        // Once AppKit has given the keyboard to its next owner.
+        DispatchQueue.main.async { [weak self, weak window] in
+            self?.report(window, "the keyboard went to " + Self.keyboardOwner())
+        }
+    }
+
+    /// The window or app that has the keyboard now, for `--window-report`.
+    private static func keyboardOwner() -> String {
+        if let key = NSApp.keyWindow { return "Airglide's \(type(of: key)) \"\(key.title)\"" }
+        if NSApp.isActive { return "no window: Airglide is in front without a key window" }
+        return "another app: " + (NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown")
+    }
+
+    /// Any of Airglide's windows taking the keyboard, panels included, for `--window-report`.
+    @objc private func anyWindowBecameKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window !== preferences, window !== rulesWindow else { return }
+        report(window, "Airglide's \(type(of: window)) became key")
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -460,6 +484,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
 
     func applicationDidResignActive(_ notification: Notification) {
         report(preferences, "app resigned active")
+        guard windowReport else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.report(self?.preferences, "the front app is now " + Self.keyboardOwner())
+        }
     }
 
     /// One line for `--window-report`. Without the option it does nothing.

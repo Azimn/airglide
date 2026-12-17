@@ -328,6 +328,34 @@ public class DesktopActionsTests
     });
 
     [Fact]
+    public void GuidanceNamesTheSwitchThatLetsAirglideAct() => MainActor.Run(async () =>
+    {
+        var guide = Vision with { Control = false };
+        var (session, desktop, model) = EverydayRequests.Make(guide, "Google Chrome");
+        model.Replies.Enqueue("""{"action":"click","x":0.5,"y":0.5,"message":"The square"}""");
+        await EverydayRequests.Drive(session, desktop, "hit the blue square");
+        Assert.Equal("Guide only · Click at the pointer · " + Session.ActionsOff, session.Reply?.Text);
+        Assert.Empty(desktop.Changes);
+        // A shortcut needs no position on the screen and still runs behind its review.
+        model.Replies.Enqueue("""{"action":"shortcut","text":"close tab"}""");
+        Assert.Single(await EverydayRequests.Drive(session, desktop, "close the tab with the video"));
+        Assert.Equal(new[] { "keys ctrl+w" }, desktop.Driver.Sent);
+    });
+
+    [Fact]
+    public void OpeningSomethingThatIsNoAppGoesToTheModel() => MainActor.Run(async () =>
+    {
+        var (offline, screen, _) = EverydayRequests.Make(null);
+        offline.Submit("open the file menu");
+        Assert.Equal("Couldn’t find an installed app named “file menu”.", offline.Status);
+        var (session, desktop, model) = EverydayRequests.Make(Vision);
+        model.Replies.Enqueue("""{"action":"click","text":"File"}""");
+        var reviews = await EverydayRequests.Drive(session, desktop, "open the file menu");
+        Assert.Equal(new[] { "Click “File” in Notepad" }, reviews);
+        Assert.Equal(new[] { "press File" }, desktop.Changes);
+    });
+
+    [Fact]
     public void ChartsAndNotesWorkWithEveryProvider()
     {
         foreach (var profile in Providers)
@@ -341,4 +369,14 @@ public class DesktopActionsTests
             });
     }
 
+    [Fact]
+    public void NoModelSaysWhatWorksWithoutOne() => MainActor.Run(() =>
+    {
+        var (session, _, _) = EverydayRequests.Make(null);
+        session.Submit("Open Calculator and add 2 and 2", true);
+        Assert.Equal(Session.NeedsModel, session.Status);
+        Assert.Contains("close this tab", Session.NeedsModel);
+        Assert.Contains("Manage Models", Session.NeedsModel);
+        return Task.CompletedTask;
+    });
 }

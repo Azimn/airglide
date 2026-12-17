@@ -841,6 +841,9 @@ sealed class Session
         if (clearWaiting) ScheduleClose(worker);
     }
 
+    /// What the bar says when a request needs a model and none is chosen.
+    public const string NeedsModel = "Choose a model in Manage Models to do that. Without a model, try “close this tab”, “scroll down”, “click Save” or “open Notepad”.";
+
     static readonly Regex correction = new(@"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*");
 
     /// Runs a request on the selected assistant, or on the one given: a queued request on the
@@ -944,11 +947,16 @@ sealed class Session
             conversation.Editor.Studio.IsOpen)) && Edit.Parse(prompt, null) != null) press = null;
         // An explicit app name is a local request. It needs neither a screenshot
         // nor a model's permission to synthesize keyboard input.
-        AppTarget? target;
+        AppTarget? target = null;
         try
         {
-            target = !secondary && !preview && tool == null && direct == null && click == null && edit == null && press == null
-                ? AppTarget.ResolveOrFail(prompt, Apps?.Invoke()) : null;
+            if (!secondary && !preview && tool == null && direct == null && click == null && edit == null && press == null)
+            {
+                var resolution = AppTarget.ResolveResult(prompt, Apps?.Invoke());
+                target = resolution.Target;
+                // "Open the file menu" names no app. With a model it is the model's request.
+                if (resolution.FailureIssue is { } issue && (config == null || resolution is AppResolution.Ambiguous)) throw issue;
+            }
         }
         catch (Exception e)
         {
@@ -960,7 +968,7 @@ sealed class Session
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
             direct != null || target != null || click != null || edit != null || press != null))
         {
-            Status = "Choose a model in Settings to continue.";
+            Status = NeedsModel;
             if (!spoken)
             {
                 Draft = prompt;
@@ -1857,16 +1865,19 @@ sealed class Session
             }
             var control = Desktop.Target(proposed, controls, display.Bounds);
             var snapshot = new WorkspaceSnapshot(state.Front, state.FrontName, state.FrontBundle, pixels: image.Pixels);
+            // Input the settings don't allow is shown as guidance, with the switch that allows it.
+            bool held = proposed.Input && worker.Plan.Mode != ExecutionMode.Guidance && !capabilities.CanExecuteDesktopActions;
+            string allow = Desktop.CanControl ? ActionsOff : ConsentRequirement.Accessibility.Guidance;
             Step step;
             switch (guardrail.Evaluate(control?.Click(display.Bounds) ?? proposed, snapshot, worker.Plan, capabilities))
             {
-                case LoopGuardVerdict.Allow allow: step = allow.Step; break;
-                case LoopGuardVerdict.DowngradeToGuidance guide: step = guide.Step; break;
+                case LoopGuardVerdict.Allow allowed: step = allowed.Step; break;
+                case LoopGuardVerdict.DowngradeToGuidance guide: step = held ? guide.Step with { Message = guide.Step.Message + " · " + allow } : guide.Step; break;
                 case LoopGuardVerdict.Retry retry:
                     request += "\n" + retry.PromptHint;
                     continue;
                 case LoopGuardVerdict.BlockUnrelatedEdit block: throw new UserIssue(block.Reason);
-                case LoopGuardVerdict.Pause pause: throw new UserIssue(pause.Reason);
+                case LoopGuardVerdict.Pause pause: throw new UserIssue(held ? pause.Reason + " " + allow : pause.Reason);
                 default: throw new UserIssue("Paused. Send a new request to continue.");
             }
             if (!step.NeedsInput)
@@ -1877,7 +1888,7 @@ sealed class Session
             if (!effective.AllowActions || !Desktop.CanControl)
             {
                 if (step.X != null) worker.Fly(step, display.Bounds.Size, 5);
-                return step with { Message = "Guide only · " + step.Label };
+                return step with { Message = "Guide only · " + step.Label + " · " + allow };
             }
             worker.Progress = "Waiting for desktop";
             await inputLane.Run(worker.Id, async () =>
@@ -1931,6 +1942,8 @@ sealed class Session
     /// What the bar says when a request needs the screen and the profile doesn't use it.
     public const string NoScreen = "This needs the screen. Turn on Use screen context in Manage Models (grid button or tray); each step then sends a screenshot to this model.";
     public const string NoCapture = "This needs the screen. Turn on Screen Capture in Airglide → Permissions.";
+    /// The switch that lets a model click and type at places on the screenshot.
+    public const string ActionsOff = "To let Airglide click and type there, turn on Allow desktop actions with individual approval in Manage Models (grid button or tray).";
 
     public void DismissReply(Worker worker)
     {

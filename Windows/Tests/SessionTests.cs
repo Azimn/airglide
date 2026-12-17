@@ -371,7 +371,7 @@ public class SessionTests
         int opened = 0;
         session.OpenSettings = () => opened++;
         session.Submit("what is on screen", true);
-        Assert.Equal("Choose a model in Settings to continue.", session.Status);
+        Assert.Equal(Session.NeedsModel, session.Status);
         Assert.Equal(0, opened);
         Assert.Empty(session.Workers);
         session.Submit("what is on screen");
@@ -971,8 +971,8 @@ public class SessionTests
             label.Contains("export", StringComparison.OrdinalIgnoreCase));
         Assert.True(reviews.Count <= 1, string.Join(" / ", reviews));
         Assert.IsType(kind, ConversationTool.From(worker.Title, worker, true));
-        Assert.NotEqual("Choose a model in Settings to continue.", session.Status);
-        Assert.NotEqual("Choose a model in Settings to continue.", worker.Error);
+        Assert.NotEqual(Session.NeedsModel, session.Status);
+        Assert.NotEqual(Session.NeedsModel, worker.Error);
         Assert.False(worker.Editing);
         Assert.DoesNotContain(desktop.Calls, call => call.Contains("export", StringComparison.OrdinalIgnoreCase) && call.Contains("movie"));
         session.StopVoice();

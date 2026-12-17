@@ -45,8 +45,4 @@ static class FirstRun
     /// until it is on or the person asks not to be reminded. Typed requests never wait for either.
     public static Launch AtLaunch(bool finished, bool microphoneSwitchedOff, bool remindersOff) =>
         !finished ? Launch.Welcome : microphoneSwitchedOff && !remindersOff ? Launch.Microphone : Launch.None;
-
-    /// Whether a person can turn the microphone on from the privacy page of Settings.
-    public static bool SwitchedOff(PermissionGrant microphone) =>
-        microphone == PermissionGrant.Denied || microphone == PermissionGrant.Restricted;
 }

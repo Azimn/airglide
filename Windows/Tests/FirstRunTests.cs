@@ -57,10 +57,10 @@ public class FirstRunTests
         Assert.Equal(FirstRun.Launch.None, FirstRun.AtLaunch(true, false, false));
         Assert.Equal(FirstRun.Launch.Microphone, FirstRun.AtLaunch(true, true, false));
         Assert.Equal(FirstRun.Launch.None, FirstRun.AtLaunch(true, true, true));
-        Assert.True(FirstRun.SwitchedOff(PermissionGrant.Denied));
-        Assert.True(FirstRun.SwitchedOff(PermissionGrant.Restricted));
-        Assert.False(FirstRun.SwitchedOff(PermissionGrant.Granted));
+        Assert.True((PermissionSnapshot.Empty with { Microphone = PermissionGrant.Denied }).MicrophoneSwitchedOff);
+        Assert.True((PermissionSnapshot.Empty with { Microphone = PermissionGrant.Restricted }).MicrophoneSwitchedOff);
+        Assert.False((PermissionSnapshot.Empty with { Microphone = PermissionGrant.Granted }).MicrophoneSwitchedOff);
         // No microphone at all is not something a switch fixes, so it does not come back at every launch.
-        Assert.False(FirstRun.SwitchedOff(PermissionGrant.NeedsSettings));
+        Assert.False((PermissionSnapshot.Empty with { Microphone = PermissionGrant.NeedsSettings }).MicrophoneSwitchedOff);
     }
 }

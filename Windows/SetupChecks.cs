@@ -14,9 +14,11 @@ static class SetupChecks
         public PermissionGrant Microphone = PermissionGrant.NotDetermined, Speech = PermissionGrant.NotDetermined,
             Shortcut = PermissionGrant.NeedsSettings;
         public bool Grants = true;
+        public MicrophoneAccess.Readings? Readings;
         public readonly List<string> Calls = new();
         public PermissionSnapshot Snapshot(bool requestedScreen,bool requestedControl) =>
-            new(Screen,Control,Microphone,Speech,requestedScreen,requestedControl) { Shortcut = Shortcut };
+            new(Screen,Control,Microphone,Speech,requestedScreen,requestedControl)
+                { Shortcut = Shortcut, MicrophoneReadings = Readings, Build = MicrophoneAccess.Build };
         public Task RequestMicrophone() { Calls.Add("mic"); Microphone = Grants ? PermissionGrant.Granted : PermissionGrant.Denied; return Task.CompletedTask; }
         public Task RequestRecognition() { Calls.Add("speech"); Speech = Grants ? PermissionGrant.Granted : PermissionGrant.NeedsSettings; return Task.CompletedTask; }
         public bool RequestAccessibility() { Calls.Add("control"); return Control = Grants; }
@@ -90,7 +92,7 @@ static class SetupChecks
     }
 
     /// Keeps a picture of a window with the check report, on runs that allow Airglide in captures.
-    static void Snap(Window window,string name)
+    internal static void Snap(Window window,string name)
     {
         if (!Environment.GetCommandLineArgs().Contains("--recordable") || window.Content is not FrameworkElement view) return;
         window.UpdateLayout();
@@ -253,7 +255,7 @@ static class SetupChecks
     {
         var defaults = new UserDefaults();
         var client = new ScriptedPermissionClient { Screen = true, Control = true, Microphone = PermissionGrant.Denied,
-            Speech = PermissionGrant.Granted, Shortcut = PermissionGrant.Granted };
+            Speech = PermissionGrant.Granted, Shortcut = PermissionGrant.Granted, Readings = new(null,null,"Deny",null,true) };
         var coordinator = new PermissionsCoordinator(client,defaults,TimeSpan.FromMilliseconds(20));
         var before = Open().ToHashSet();
         var bar = new Bar(new());
@@ -264,17 +266,18 @@ static class SetupChecks
             await Task.Delay(150);
             var opened = Open().Where(window => !before.Contains(window)).ToList();
             var shown = opened.OfType<AccessSetup>().SingleOrDefault();
-            Checks.Check(opened.Count == 1 && shown is { Compact: false, Title: FirstRun.Title } && !bar.IsVisible,
+            Checks.Check(opened.Count == 1 && shown is { Title: FirstRun.Title } && !bar.IsVisible,
                 $"A fresh profile opens exactly one window, “{FirstRun.Title}”, and the mark waits for it ({opened.Count} opened)");
             var welcome = shown!;
             Checks.Check(Says(welcome,FirstRun.Heading) && Says(welcome,FirstRun.Subheading) && Says(welcome,"Ctrl+Alt+G") &&
                 FirstRun.Examples.All(example => Says(welcome,FirstRun.Line(example))),
                 "It starts with what works now, with no model or key, and what to say or type");
-            Checks.Check(Says(welcome,FirstRun.WindowsHeading) && Gate(welcome,"Microphone: Off") != null &&
+            Checks.Check(Says(welcome,FirstRun.WindowsHeading) && Gate(welcome,"Microphone: Off for desktop apps") != null &&
+                Says(welcome,MicrophoneAccess.Step(MicrophoneAccess.State.DesktopAppsOff,MicrophoneAccess.Build)) &&
                 Gate(welcome,"Speech files: Installed") != null && Gate(welcome,"Screen capture: On") != null &&
                 Gate(welcome,"Desktop control: On") != null && Gate(welcome,"Ctrl+Alt+G: On") != null &&
                 Named(welcome,"Open microphone settings") != null,
-                "Each gate Windows decides shows its state, and the microphone has its Settings button");
+                "Each gate Windows decides shows its state, the microphone its exact switch and its Settings button");
             Checks.Check(Says(welcome,FirstRun.ModelHeading) && Says(welcome,"Credential Manager") && Named(welcome,"Add a model") != null,
                 "A model is offered as optional, with what it adds and where its key stays");
             var start = Named(welcome,"Start");
@@ -304,43 +307,47 @@ static class SetupChecks
                 !Open().OfType<Settings>().Any() && !Open().OfType<AccessSetup>().Any(),
                 "Start closes it, shows Airglide and opens no second setup window");
 
-            // Later launches: nothing while the microphone is allowed, then only the microphone while it is switched off.
+            // Later launches open no window: the mark alone, with a note in the bar while a switch keeps the microphone off.
+            var scripted = new MicrophoneChecks.Scripted();
+            MicrophoneAccess.Live = scripted;
             bar.Hide();
-            client.Microphone = PermissionGrant.Granted;
-            coordinator.Refresh();
             bar.Launch(false,defaults,coordinator);
             await Task.Delay(100);
-            Checks.Check(bar.IsVisible && !Open().OfType<AccessSetup>().Any(),"A later launch with nothing off shows only the mark");
+            Checks.Check(bar.IsVisible && bar.MicrophoneNote == "" && !Open().Any(window => !before.Contains(window) && window is not Bar),
+                "A later launch with nothing off shows only the mark");
             bar.Hide();
-            client.Microphone = PermissionGrant.Denied;
-            coordinator.Refresh();
+            scripted.Present = false;
+            bar.Launch(false,defaults,coordinator);
+            await Task.Delay(100);
+            Checks.Check(bar.IsVisible && bar.MicrophoneNote == "","A missing microphone is not brought up at every launch");
+            bar.Hide();
+            scripted.Present = true;
+            scripted.DesktopApps = "Deny";
             bar.Launch(false,defaults,coordinator);
             await Task.Delay(150);
-            var note = Open().OfType<AccessSetup>().SingleOrDefault();
-            Checks.Check(note is { Compact: true } && bar.IsVisible && Says(note,"Voice needs the microphone") &&
-                Named(note,"Open microphone settings") != null && Gate(note,"Microphone: Off") != null &&
-                !Says(note,FirstRun.WindowsHeading) && !Says(note,FirstRun.Examples[0].Request) && Named(note,"Don’t remind me at launch") != null,
-                "A later launch with the microphone switched off shows only that row, small");
-            Snap(note!,"first-run-microphone");
-            CheckLayout(note!,"The microphone note");
-            client.Microphone = PermissionGrant.Granted;
-            coordinator.Refresh();
-            Checks.Check(Says(note!,"The microphone is on") && Gate(note!,"Microphone: On") != null,
-                "Coming back with the microphone on clears the note by itself");
-            Click(note!,"Start");
-            client.Microphone = PermissionGrant.Denied;
-            coordinator.Refresh();
+            string step = MicrophoneAccess.Step(MicrophoneAccess.State.DesktopAppsOff,MicrophoneAccess.Build);
+            Checks.Check(bar.IsVisible && bar.MicrophoneNote.Contains(step) && bar.Session.Status == "" &&
+                !Open().Any(window => !before.Contains(window) && window is not Bar) && Named(bar,"Don’t remind me at launch") != null &&
+                Named(bar,"Open microphone settings") != null,
+                "A later launch with a microphone switch off opens no window and names the switch in the bar");
+            Snap(bar,"launch-microphone-note");
+            scripted.DesktopApps = "Allow";
+            bar.RecheckMicrophone();
+            Checks.Check(bar.MicrophoneNote == "","Coming back with the switch on clears the note by itself");
+            bar.Hide();
+            scripted.DesktopApps = "Deny";
             bar.Launch(false,defaults,coordinator);
             await Task.Delay(100);
-            note = Open().OfType<AccessSetup>().Single();
-            Click(note,"Don’t remind me at launch");
-            Checks.Check(!note.IsVisible && defaults.Bool(FirstRun.RemindersOffKey),"Don’t remind me is remembered");
+            Click(bar,"Don’t remind me at launch");
+            Checks.Check(bar.MicrophoneNote == "" && defaults.Bool(FirstRun.RemindersOffKey),"Don’t remind me is remembered");
+            bar.Hide();
             bar.Launch(false,defaults,coordinator);
             await Task.Delay(100);
-            Checks.Check(!Open().OfType<AccessSetup>().Any(),"After Don’t remind me a launch opens no note");
+            Checks.Check(bar.MicrophoneNote == "","After Don’t remind me a launch shows no note");
         }
         finally
         {
+            MicrophoneAccess.Live = MicrophoneAccess.Windows;
             foreach (var window in Open().Where(window => !before.Contains(window) && window is AccessSetup or Settings).ToList()) window.Close();
             bar.Dispose();
             bar.Hide();

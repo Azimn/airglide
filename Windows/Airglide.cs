@@ -185,6 +185,7 @@ sealed partial class Bar : Window, IDisposable
         usage.Margin = new(0,4,0,0);
         usage.Visibility = Visibility.Collapsed;
         root.Children.Add(usage);
+        root.Children.Add(microphone = MicrophoneHint());
         // Tooltips show on hover only. Keyboard focus on the mark would otherwise keep one over the status and reply.
         ToolTipService.SetShowsToolTipOnKeyboardFocus(this,false);
         ToolTipService.SetShowsToolTipOnKeyboardFocus(launcher,false);
@@ -289,6 +290,12 @@ sealed partial class Bar : Window, IDisposable
             items.Add("Quit Airglide",null,(_,_)=>{ tray.Visible = false; Application.Current.Shutdown(); });
         };
         voice.Failure = msg => notice = msg;
+        if (Application.Current is { } app)
+        {
+            EventHandler returned = (_,_) => RecheckMicrophone();
+            app.Activated += returned;
+            Closed += (_,_) => app.Activated -= returned;
+        }
     }
 
     nint Hook(nint hwnd, int msg, nint wParam,nint lParam, ref bool handled)
@@ -313,15 +320,16 @@ sealed partial class Bar : Window, IDisposable
     public AccessSetup Permissions(UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null) =>
         AccessSetup.Present(prefs,() => Configure(),defaults,coordinator);
 
-    /// What a launch shows first: the first-run window on a fresh profile, a small microphone note while Windows
-    /// keeps the microphone switched off, else the mark alone. The mark appears once the window closes.
+    /// What a launch shows first: the first-run window on a fresh profile, else the mark, with a note in the bar
+    /// while Windows keeps the microphone switched off. The mark appears once the window closes.
     public void Launch(bool preview, UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null)
     {
         var store = defaults ?? UserDefaults.Standard;
+        bool fresh = AccessSetup.NeedsSetup(store);
+        var readings = fresh ? null : MicrophoneAccess.Read();
         var first = preview || session.LaunchSettings != null ? FirstRun.Launch.None :
-            AccessSetup.NeedsSetup(store) ? FirstRun.Launch.Welcome :
-            FirstRun.AtLaunch(true,FirstRun.SwitchedOff(coordinator?.Snapshot.Microphone ??
-                LivePermissionClient.MicrophoneConsent(LivePermissionClient.HasInputDevice())),store.Bool(FirstRun.RemindersOffKey));
+            FirstRun.AtLaunch(!fresh,readings != null && MicrophoneAccess.SwitchedOff(MicrophoneAccess.Evaluate(readings)),
+                store.Bool(FirstRun.RemindersOffKey));
         if (first == FirstRun.Launch.Welcome)
         {
             new WindowInteropHelper(this).EnsureHandle();
@@ -330,8 +338,7 @@ sealed partial class Bar : Window, IDisposable
             return;
         }
         Open(expand:false);
-        if (first == FirstRun.Launch.Microphone)
-            AccessSetup.Present(prefs,() => Configure(),store,coordinator,compact:true,atLaunch:true);
+        if (first == FirstRun.Launch.Microphone) ShowMicrophone(readings!,store);
         if (preview) Submit("/demo");
     }
 
@@ -480,6 +487,7 @@ sealed partial class Bar : Window, IDisposable
 
     void Listen()
     {
+        if (!session.Listening && MicrophoneOff()) return;
         session.Select(assistant);
         session.ToggleMic();
     }

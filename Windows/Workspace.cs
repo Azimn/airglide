@@ -31,7 +31,7 @@ sealed partial class Desktop
         if (front!=0 && Pid(front)!=Environment.ProcessId) return true;
         if (!IsWindow(window) || !IsWindowVisible(window) || IsIconic(window) || Pid(window)!=pid) return false;
         Takeover.RecordOwnActivation();
-        AppWindows.Focus(window);
+        LiveDesktopDriver.Foreground(window);
         var clock=Stopwatch.StartNew();
         long reached=-1, asked=0;
         while (true)
@@ -51,7 +51,7 @@ sealed partial class Desktop
                 if ((front==0 || Pid(front)==Environment.ProcessId) && clock.ElapsedMilliseconds-asked>=100)
                 {
                     asked=clock.ElapsedMilliseconds;
-                    AppWindows.Focus(window);
+                    LiveDesktopDriver.Foreground(window);
                 }
             }
             if (clock.ElapsedMilliseconds>=1000) return front==window;

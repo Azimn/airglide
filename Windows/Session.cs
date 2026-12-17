@@ -231,7 +231,7 @@ partial class Bar
         {
             desktop.Remember();
             Desktop.Takeover.RecordOwnActivation();
-            AppWindows.Focus(handle);
+            LiveDesktopDriver.Foreground(handle);
         }
         FocusReview();
     }

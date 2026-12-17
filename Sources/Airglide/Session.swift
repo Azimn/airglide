@@ -1314,6 +1314,10 @@ final class Session: ObservableObject {
         releaseBar()
         if let name = request.app {
             guard let target = AppTarget.resolve("open " + name) else { throw UserIssue("Bring \(name) to the front, then try again.") }
+            // Closing or quitting an app that is not running would first launch it, so nothing is pressed.
+            guard !NSRunningApplication.runningApplications(withBundleIdentifier: target.bundle).isEmpty else {
+                throw UserIssue("\(target.name) isn’t open.")
+            }
             if Workspace(display).frontBundle != target.bundle {
                 _ = try await openApp(target, worker: worker, display: display)
             }

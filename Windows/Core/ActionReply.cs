@@ -1,0 +1,139 @@
+namespace Airglide;
+
+/// What a model said when its reply was words, or JSON that is no action Airglide knows, instead of one action.
+/// It travels as the inner exception of the UserIssue that reports the reply.
+sealed class ModelWords : Exception
+{
+    public string Words { get; }
+    /// True for words; false for JSON that holds no valid action, or more than one.
+    public bool Prose { get; }
+
+    public ModelWords(string words, bool prose) : base(prose ? "The model answered in words." : "The model returned no valid action.")
+    {
+        Words = words;
+        Prose = prose;
+    }
+}
+
+/// Reads the one action in the text of a model reply: the whole text, or the only valid action object
+/// that words, a code fence or a reasoning block are wrapped around.
+static class ActionReply
+{
+    public const string Incomplete = "Expected a complete JSON action. Check model or response path.";
+
+    /// The step a reply holds, checked against the contract of the planner that asked for it.
+    public static Step Read(string text, bool tools, JsonSerializerOptions options)
+    {
+        string clean = Regex.Replace(text, @"(?is)<think>.*?</think>", "").Trim();
+        if (clean.Length == 0) throw new UserIssue(Incomplete);
+        UserIssue? invalid = null;
+        if (Parse(clean) is JsonObject whole)
+        {
+            try { return Checked(whole, tools, options); }
+            catch (UserIssue issue) { invalid = issue; }
+        }
+        var found = Objects(clean).Select(item => Valid(item, tools, options)).Where(step => step != null).Distinct().ToList();
+        if (found.Count == 1) return found[0]!;
+        if (invalid != null) throw new UserIssue(invalid.Message, new ModelWords(clean, false));
+        bool json = found.Count > 1 || Objects(clean).Any();
+        throw new UserIssue(json ? "Invalid action from model. Try again." : Incomplete, new ModelWords(clean, !json));
+    }
+
+    static JsonNode? Parse(string text)
+    {
+        try { return JsonNode.Parse(text); }
+        catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException) { return null; }
+    }
+
+    static Step? Valid(JsonObject item, bool tools, JsonSerializerOptions options)
+    {
+        try { return Checked(item, tools, options); }
+        catch (UserIssue) { return null; }
+    }
+
+    static Step Checked(JsonObject item, bool tools, JsonSerializerOptions options)
+    {
+        Step? step;
+        try { step = JsonSerializer.Deserialize<Step>(Normalized(item).ToJsonString(), options); }
+        catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException or NotSupportedException) { step = null; }
+        if (step == null) throw new UserIssue(Incomplete);
+        return Keyed(step).Validate(tools);
+    }
+
+    static string? Word(JsonObject item, string name) =>
+        item[name] is JsonValue value && value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : null;
+
+    // The names models use for the same fields: {"action":"hotkey","keys":"ctrl+w"} is a shortcut with text.
+    static JsonObject Normalized(JsonObject item)
+    {
+        var copy = (JsonObject)item.DeepClone();
+        if (Word(copy, "action") is not { } raw) return copy;
+        string action = raw.Trim().ToLowerInvariant();
+        if (action is "hotkey" or "keyboard_shortcut" or "key_combination" or "keys" or "press") action = "shortcut";
+        copy["action"] = action;
+        if (action is "shortcut" or "key" or "open" or "click" or "type" && Word(copy, "text") == null && copy["control"] == null && copy["x"] == null)
+            foreach (string alias in new[] { "keys", "key", "name", "shortcut", "app", "label" })
+                if (Word(copy, alias) is { } value)
+                {
+                    copy["text"] = value;
+                    break;
+                }
+        return copy;
+    }
+
+    // A key chord is a listed shortcut, and a listed shortcut that is one plain key stays a key step.
+    static Step Keyed(Step step)
+    {
+        if (step.Action == "key" && step.Text is { } key && !Step.Keys.ContainsKey(key))
+        {
+            string named = key.Trim().ToLowerInvariant() switch { "enter" => "return", "esc" => "escape", "backspace" => "delete", var other => other };
+            if (Step.Keys.ContainsKey(named)) return step with { Text = named };
+            if (Shortcut.Find(key) is { } chord) return chord.AsStep() with { Message = step.Message };
+        }
+        if (step.Action == "shortcut" && Shortcut.Find(step.Text) is { } shortcut)
+            return shortcut.AsStep() with { Message = step.Message };
+        return step;
+    }
+
+    /// Every top-level JSON object in a text, in order.
+    static IEnumerable<JsonObject> Objects(string text)
+    {
+        int depth = 0, start = -1;
+        bool quoted = false, escaped = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (quoted)
+            {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') quoted = false;
+                continue;
+            }
+            if (c == '"' && depth > 0) quoted = true;
+            else if (c == '{')
+            {
+                if (depth++ == 0) start = i;
+            }
+            else if (c == '}' && depth > 0 && --depth == 0 && Parse(text[start..(i + 1)]) is JsonObject item)
+                yield return item;
+        }
+    }
+
+    /// Added to a request whose reply was words or an unknown action, before it is asked once more.
+    public static string Strict(bool tools) =>
+        "Your last reply was not one valid action. Output only one JSON object from the examples, no prose and no markdown. Allowed actions: " +
+        string.Join(", ", (tools ? Array.Empty<string>() : new[] { "done", "point", "highlight", "click", "scroll", "type", "key" })
+            .Concat(new[] { "shortcut", "type", "click", "open" }).Concat(Tools.Actions).Distinct()) + ".";
+
+    /// What the person reads when the model answered twice without an action.
+    public static string Explain(ModelWords words, bool vision)
+    {
+        string what = words.Prose ? "This model answered in words instead of an action, so Airglide couldn’t act."
+            : "This model didn’t answer with an action Airglide knows, so Airglide couldn’t act.";
+        string choose = vision ? " For clicks and typing, choose a vision model that follows JSON instructions in Manage Models (grid button or tray)."
+            : " Choose a model that follows JSON instructions in Manage Models (grid button or tray).";
+        string said = words.Prose && words.Words.Length > 0 ? " It said: “" + Characters.Prefix(words.Words.ReplaceLineEndings(" "), 300) + "”" : "";
+        return what + choose + said;
+    }
+}

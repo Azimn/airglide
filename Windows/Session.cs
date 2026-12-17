@@ -117,6 +117,20 @@ partial class Bar
 
         public bool SetFullScreen(bool enabled) => Desktop.SetFullScreen(enabled);
 
+        // The window that takes the keyboard, checked against the app that was reviewed, right before it changes.
+        public Task ShowWindow(int pid, Desktop display, string command, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            nint window = display.FrontWindow;
+            GetWindowThreadProcessId(window,out int owner);
+            if (window == 0 || owner != pid || pid == Environment.ProcessId)
+                throw new UserIssue("The active app or display changed. Send a new request.");
+            if (!ShowWindowAsync(window,command == "minimize" ? 6 : 3)) throw new UserIssue("Couldn’t change the window in front.");
+            return Task.CompletedTask;
+        }
+
+        [DllImport("user32")] static extern bool ShowWindowAsync(nint window, int command);
+
         public TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null)
         {
             // Airglide's own bar and review panel are never the target, even while they have the keyboard.

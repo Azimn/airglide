@@ -453,7 +453,7 @@ static partial class ReviewPolicy
                 DataBoundaryNotice.Blocked("Blocked · Draft-only limit", context.Provider));
         }
 
-        string actionLabel = controlName == null ? Label(action)
+        string actionLabel = controlName == null ? Label(action, context.AppName)
             : $"Click “{controlName}”" + (context.AppName == null ? "" : $" in {context.AppName}");
 
         // Consequential categories always need an explicit one-use review, even when actions run automatically.
@@ -512,12 +512,13 @@ static partial class ReviewPolicy
     /// and typed line breaks where Enter would send.
     static (ConsequenceCategory Category, string Label)? Risky(Step action, ReviewContext context)
     {
-        if (action.Action is not ("type" or "key")) return null;
-        string text = action.Text ?? "";
+        if (action.Action is not ("type" or "key" or "shortcut")) return null;
+        // A listed shortcut is read as the key chord it presses.
+        string text = action.Action == "shortcut" ? Shortcut.Find(action.Text)?.Chord ?? action.Text ?? "" : action.Text ?? "";
         string app = context.AppName ?? "the terminal";
         if (IsTerminal(context))
             return (ConsequenceCategory.SystemOrExportEffect, $"Run a command in {(context.AppName == null ? "Terminal" : app)}");
-        if (action.Action == "key")
+        if (action.Action is "key" or "shortcut")
         {
             var (modifiers, key) = Chord(text);
             string chord = string.Join("+", modifiers.Select(Pretty).Append(key switch
@@ -721,6 +722,15 @@ static partial class ReviewPolicy
             DataBoundary: DataBoundaryNotice.ActionableReview(title, context.Provider));
     }
 
+    /// What a step does in an app, in the words shown on a review: a shortcut or app names the app.
+    public static string Label(Step step, string? app) => step.Action switch
+    {
+        "shortcut" when Shortcut.Find(step.Text) is { } shortcut => shortcut.Review(app),
+        "key" when Shortcut.ForKey(step.Text) is { } key => key.Review(app),
+        "open" => $"Open {step.Text}",
+        _ => Label(step)
+    };
+
     /// What a step does, in the words shown on a review.
     public static string Label(Step step) => step.Action switch
     {
@@ -728,6 +738,8 @@ static partial class ReviewPolicy
         "scroll" => Step.ScrollLabel(step.Pixels),
         "type" => $"Type “{step.Text}”",
         "key" => $"Press {step.Text}",
+        "shortcut" => Shortcut.Find(step.Text)?.Review(null) ?? $"Press {step.Text}",
+        "open" => $"Open {step.Text}",
         "done" => string.IsNullOrEmpty(step.Message) ? "Done" : step.Message,
         _ => string.IsNullOrEmpty(step.Message) ? "Here" : step.Message
     };

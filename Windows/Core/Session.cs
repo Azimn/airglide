@@ -97,6 +97,9 @@ interface ISessionDesktop
     TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null);
     /// The front app and what Airglide may do, for the review policy.
     ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic);
+    /// Minimizes or maximizes the window of the app in front of a display, once its review is allowed.
+    Task ShowWindow(int pid, Desktop display, string command, CancellationToken token) =>
+        throw new UserIssue("This window can’t be changed here.");
 }
 
 /// Owns the request pipeline and everything the assistants share: the team, the status,
@@ -658,7 +661,8 @@ sealed class Session
         string prompt = InApp(new DisplayRequest(request.Prompt).Prompt);
         if (prompt.Length == 0) return false;
         if (NamedClick.Parse(prompt) != null || TargetQuery.Parse(prompt)?.Intent == TargetQuery.IntentKind.Locate ||
-            FocusedEdit.Parse(prompt) != null || Tools.Direct(prompt) != null || Edit.Parse(prompt, null) != null) return true;
+            FocusedEdit.Parse(prompt) != null || Tools.Direct(prompt) != null || Edit.Parse(prompt, null) != null ||
+            Shortcut.Parse(prompt) != null) return true;
         if (ConversationTool.From(prompt, Current, true) != null) return true;
         try { return AppTarget.ResolveResult(prompt, Apps?.Invoke()).Target != null; }
         catch (Exception) { return false; }
@@ -845,6 +849,9 @@ sealed class Session
         if (clearWaiting) ScheduleClose(worker);
     }
 
+    /// What the bar says when a request needs a model and none is chosen.
+    public const string NeedsModel = "Choose a model in Manage Models to do that. Without a model, try “close this tab”, “scroll down”, “click Save” or “open Notepad”.";
+
     static readonly Regex correction = new(@"(?i)^(?:actually\b|no,|instead\b|wait,|correction\b|i meant\b|不要|改成)[,:\s]*");
 
     /// Runs a request on the selected assistant, or on the one given: a queued request on the
@@ -945,13 +952,24 @@ sealed class Session
         if (tool is ConversationTool.Editing && (!conversation.HasEditor || conversation.Editor.ActiveDomain == null) &&
             !prompt.Contains('/') && Edit.ParseSequence(prompt, conversation.HasEditor ? conversation.Editor.Studio.State.Last : null) is { Count: 1 } &&
             Edit.Parse(prompt, conversation.HasEditor ? conversation.Editor.Studio.State.Last : null) != null) tool = null;
+        // An exact shortcut command such as "close this tab" runs without a model, reviewed like a named click.
+        // "Undo" and "go back" stay movie edits while a movie is open.
+        var press = secondary || preview || tool != null || click != null || edit != null || direct != null || hearingCheck ? null
+            : Shortcut.Parse(prompt);
+        if (press != null && (Desktop.MovieMode || conversation.HasEditor && (conversation.Editor.ActiveDomain != null ||
+            conversation.Editor.Studio.IsOpen)) && Edit.Parse(prompt, null) != null) press = null;
         // An explicit app name is a local request. It needs neither a screenshot
         // nor a model's permission to synthesize keyboard input.
-        AppTarget? target;
+        AppTarget? target = null;
         try
         {
-            target = !secondary && !preview && tool == null && direct == null && click == null && literal == null && edit == null
-                ? AppTarget.ResolveOrFail(prompt, Apps?.Invoke()) : null;
+            if (!secondary && !preview && tool == null && direct == null && click == null && literal == null && edit == null && press == null)
+            {
+                var resolution = AppTarget.ResolveResult(prompt, Apps?.Invoke());
+                target = resolution.Target;
+                // "Open the file menu" names no app. With a model it is the model's request.
+                if (resolution.FailureIssue is { } issue && (config == null || resolution is AppResolution.Ambiguous)) throw issue;
+            }
         }
         catch (Exception e)
         {
@@ -959,11 +977,11 @@ sealed class Session
             return;
         }
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
-            direct == null && (Desktop.MovieMode || IsMovieEdit(prompt, owner ?? Current));
+            direct == null && press == null && (Desktop.MovieMode || IsMovieEdit(prompt, owner ?? Current));
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
-            direct != null || target != null || click != null || literal != null || edit != null))
+            direct != null || target != null || click != null || literal != null || edit != null || press != null))
         {
-            Status = "Choose a model in Settings to continue.";
+            Status = NeedsModel;
             if (!spoken)
             {
                 Draft = prompt;
@@ -1073,6 +1091,7 @@ sealed class Session
                 // Without such a control the words are a request of their own, for the model when there is one.
                 else if (literal != null && await ClickControl(literal, null, prompt, worker, display, !nativeActions, config != null, token)
                     is { } pressed) step = pressed;
+                else if (press != null) step = new("done", await Press(press, worker, display, !nativeActions, token));
                 else if (target != null) step = Done(await OpenApp(target, worker, display, token));
                 else if (locate && await LocateControl(worker, display, placement.Prompt, token) is { } guidance) step = guidance;
                 else if (locate && config == null)
@@ -1536,10 +1555,12 @@ sealed class Session
         Publish();
     }
 
-    Task<Result> OpenApp(AppTarget target, Worker worker, Desktop display, CancellationToken token) =>
+    Task<Result> OpenApp(AppTarget target, Worker worker, Desktop display, CancellationToken token, Step? review = null) =>
         inputLane.Run(worker.Id, async () =>
         {
             if (takeover.ExplicitHumanControl) throw new UserIssue("You have control.");
+            // An app a model chose is opened only once its review is allowed.
+            if (review != null) await Confirm(review, worker, token, required: true);
             Desktop.ReleaseBar(worker);
             if (Desktop.InFront(target, display)) return new Result($"{target.Name} is already in front");
             worker.Progress = $"Opening {target.Name}";
@@ -1555,11 +1576,12 @@ sealed class Session
             finally { inputLane.DidChangeDesktop(); }
         }, token);
 
-    async Task<Step> InsertText(FocusedEdit edit, Worker worker, Desktop display, CancellationToken token)
+    async Task<Step> InsertText(FocusedEdit edit, Worker worker, Desktop display, CancellationToken token,
+        ActionSource source = ActionSource.Words)
     {
         var state = Desktop.Read(display);
         var selection = Desktop.Selection(state.Front, display);
-        var action = new Step("type", Text: edit.Text).Validated();
+        var action = new Step("type", Text: edit.Text).Validated() with { Source = source };
         return await inputLane.Run(worker.Id, async () =>
         {
             await Confirm(new Step("done", edit.Review(selection.Range.Length, state.FrontName)), worker, token, required: true);
@@ -1575,7 +1597,7 @@ sealed class Session
     /// Presses one named control after review. A literal reading of the words as heard wins when one control
     /// has that label. An optional click gives nothing instead of failing, so the words can go on as a request.
     async Task<Step?> ClickControl(NamedClick request, NamedClick? literal, string heard, Worker worker, Desktop display,
-        bool review, bool optional, CancellationToken token)
+        bool review, bool optional, CancellationToken token, ActionSource source = ActionSource.Words)
     {
         if (!Desktop.CanControl)
             return optional ? null : throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
@@ -1610,7 +1632,7 @@ sealed class Session
         if (matches.Count != 1)
             return optional ? null : throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.");
         var control = matches[0];
-        var click = control.Click(display.Bounds);
+        var click = control.Click(display.Bounds) with { Source = source };
         return await inputLane.Run(worker.Id, async () =>
         {
             if (!state.Matches(Desktop.Read(display), click, display.Bounds))
@@ -1653,6 +1675,105 @@ sealed class Session
         catch (Exception) { return false; }
         return named != null && (state.IsFrontmost(named.Bundle) || Desktop.InFront(named, display) ||
             string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase));
+    }
+
+    /// Sends one listed shortcut, key, wheel scroll or window command to the app that was in front when the
+    /// request was made, after the same review and target checks as a click.
+    async Task<string> Press(Step step, Worker worker, Desktop display, bool review, CancellationToken token)
+    {
+        if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
+        var shortcut = step.Action == "shortcut" ? Shortcut.Find(step.Text) ?? throw new UserIssue("Invalid action from model. Try again.")
+            : Shortcut.ForKey(step.Text) ?? throw new UserIssue("Invalid action from model. Try again.");
+        // The app the person was using gets the keyboard back from the bar before it is read.
+        Desktop.ReleaseBar(worker);
+        var state = Desktop.Read(display);
+        worker.Progress = "Waiting for desktop";
+        return await inputLane.Run(worker.Id, async () =>
+        {
+            if (!state.Matches(Desktop.Read(display), step, display.Bounds))
+                throw new UserIssue("The target window changed. Try again.");
+            await Confirm(step, worker, token, required: review);
+            await ActionPace.Current.BeforeInput(token, (wait, cancel) => Sleep((int)wait.TotalMilliseconds, cancel));
+            if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), step, display.Bounds))
+                throw new UserIssue("The target window changed. Try again.");
+            Desktop.SetBarVisible(worker, false);
+            try
+            {
+                await Task.Yield();
+                token.ThrowIfCancellationRequested();
+                if (shortcut.Window.Length > 0) await Desktop.ShowWindow(state.Front, display, shortcut.Window, token);
+                else if (shortcut.Wheel != 0)
+                    await display.Perform(new DesktopInput.Scroll(Middle(state, display.Bounds), shortcut.Wheel), state.Front, takeover, token);
+                else await display.Perform(new DesktopInput.Key(shortcut.Key, shortcut.Modifiers), state.Front, takeover, token);
+            }
+            finally
+            {
+                Desktop.SetBarVisible(worker, true);
+                inputLane.DidChangeDesktop(worker.Id);
+            }
+            return shortcut.Done(state.FrontName);
+        }, token);
+    }
+
+    // The middle of the front window on the display, where a wheel scroll goes.
+    static CGPoint Middle(Workspace state, CGRect bounds)
+    {
+        var area = state.PrimaryWindow(state.Front)?.Bounds.Intersection(bounds) ?? bounds;
+        if (area.IsNull || area.Width <= 0 || area.Height <= 0) area = bounds;
+        return new((area.MidX - bounds.MinX) / bounds.Width, (area.MidY - bounds.MinY) / bounds.Height);
+    }
+
+    /// Runs an action a model chose that needs no screenshot, behind its review: a shortcut or key, typing into
+    /// the focused field, a click on a control by its visible name, or opening an app.
+    async Task<string> Act(Step step, Worker worker, Desktop display, CancellationToken token)
+    {
+        switch (step.Action)
+        {
+            case "shortcut" or "key":
+                return await Press(step, worker, display, true, token);
+            case "type":
+                return (await InsertText(new FocusedEdit(step.Text), worker, display, token, step.Source)).Message;
+            case "click":
+                return (await ClickControl(new NamedClick(step.Text, null), null, worker.Title, worker, display, true, false, token, step.Source))!.Message;
+            case "open":
+                var target = AppTarget.ResolveOrFail("open " + step.Text, Apps?.Invoke())
+                    ?? throw new UserIssue($"Couldn’t find an installed app named “{step.Text}”.");
+                return (await OpenApp(target, worker, display, token, step with { Text = target.Name })).Message;
+            default:
+                throw new UserIssue("Invalid action from model. Try again.");
+        }
+    }
+
+    /// Runs what a model chose without a screenshot: a local tool, an action behind review, or a reply as it is.
+    async Task<Step> Carry(Step step, Worker worker, Desktop display, CancellationToken token)
+    {
+        if (Tools.Actions.Contains(step.Action)) return new("done", await Execute(step, worker, display, token));
+        if (Shortcut.Plain(step)) return new("done", await Act(step, worker, display, token));
+        return step;
+    }
+
+    /// Asks the model, and asks once more with the contract stated strictly when the reply is words or an action
+    /// Airglide doesn't know. Words that answer a question are the answer. Words twice for a desktop request say
+    /// plainly why nothing happened. Returns whether it asked again.
+    async Task<(Step Step, bool Retried)> Strictly(Func<string, Task<Step>> ask, string request, Worker worker, bool tools, bool vision,
+        CancellationToken token)
+    {
+        static string? Said(UserIssue issue) => issue.InnerException is ModelWords { Prose: true, Words.Length: > 0 } words ? words.Words : null;
+        Step Answer(string text) => tools ? new("answer", Text: Characters.Prefix(text, 2000)) : new("done", Characters.Prefix(text, 2000));
+        bool desktop = Shortcut.NeedsDesktop(worker.Title);
+        try { return (await ask(request), false); }
+        catch (UserIssue first) when (first.InnerException is ModelWords)
+        {
+            if (!desktop && Said(first) is { } answer) return (Answer(answer), false);
+        }
+        token.ThrowIfCancellationRequested();
+        worker.Progress = "Asking for one action";
+        try { return (await ask(request + "\n" + ActionReply.Strict(tools)), true); }
+        catch (UserIssue again) when (again.InnerException is ModelWords words)
+        {
+            if (!desktop && Said(again) is { } answer) return (Answer(answer), true);
+            return (Answer(ActionReply.Explain(words, vision)), true);
+        }
     }
 
     async Task<Step?> LocateControl(Worker worker, Desktop display, string heard, CancellationToken token)
@@ -1721,11 +1842,13 @@ sealed class Session
                 else if (config != null)
                 {
                     string request = RuleStore.ModelRequest(prompt, taskID: worker.Id.ToString());
-                    command = await (await Client(worker, config, token)).Plan(request, worker.Tools.Context, token);
+                    var client = await Client(worker, config, token);
+                    command = (await Strictly(text => client.Plan(text, worker.Tools.Context, token), request, worker, true, false, token)).Step;
                 }
                 else throw new UserIssue("Choose a model in Settings to continue.");
                 token.ThrowIfCancellationRequested();
-                message = await Execute(command, worker, display, token);
+                message = Shortcut.Plain(command) ? await Act(command, worker, display, token)
+                    : await Execute(command, worker, display, token);
             }
             token.ThrowIfCancellationRequested();
             if (worker.FollowUps.Count == 0) return new Step("done", message);
@@ -1752,11 +1875,14 @@ sealed class Session
         string request = RuleStore.ModelRequest(prompt, Desktop.ActiveApp, worker.Id.ToString());
         if (!config.UsesScreen || !Desktop.CanCapture)
         {
+            // Without a screenshot the model can still answer, run a local tool or choose an action that needs none.
             var client = await Client(worker, config, token);
-            var answer = await client.Next(request, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token);
-            if (answer.Action != "done")
-                throw new UserIssue("Turn on screen context in Manage Models and Screen Capture in Permissions.");
-            return answer;
+            var (answer, _) = await Strictly(text => client.Next(text, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token, act: true),
+                request, worker, false, false, token);
+            if (answer.Action == "done") return answer;
+            if (answer.Action == "screen" || !Tools.Actions.Contains(answer.Action) && !Shortcut.Plain(answer))
+                throw new UserIssue(config.UsesScreen ? NoCapture : NoScreen);
+            return await Carry(answer, worker, display, token);
         }
         var effective = config with { Control = config.AllowActions && Desktop.CanControl };
         var vision = await Client(worker, effective, token);
@@ -1775,21 +1901,38 @@ sealed class Session
             token.ThrowIfCancellationRequested();
             if (revision != inputLane.Revision) continue;
             string context = state.Summary + Desktop.Context(controls, display.Bounds);
-            var proposed = await vision.Next(request, image.Jpeg, worker.Previous, steps, last, context, token);
+            var (proposed, retried) = await Strictly(text => vision.Next(text, image.Jpeg, worker.Previous, steps, last, context, token),
+                request, worker, false, true, token);
+            // Asking again counts toward the ten steps of a turn.
+            if (retried) i++;
             token.ThrowIfCancellationRequested();
             if (revision != inputLane.Revision) continue;
+            // A local tool ends the turn. A shortcut, an app or a control named by its label needs no position on the
+            // screenshot: it runs behind its own review, and the model sees the screen again afterwards.
+            if (Tools.Actions.Contains(proposed.Action)) return new Step("done", await Execute(proposed, worker, display, token));
+            if (proposed.Action is "shortcut" or "open" || proposed.Action == "click" && Shortcut.Plain(proposed))
+            {
+                if (worker.Plan.Mode == ExecutionMode.Guidance || worker.Plan.ReadOnlySourceLookup)
+                    return new Step("done", "Guide only · " + proposed.Label);
+                await Act(proposed, worker, display, token);
+                steps.Add(proposed);
+                continue;
+            }
             var control = Desktop.Target(proposed, controls, display.Bounds);
             var snapshot = new WorkspaceSnapshot(state.Front, state.FrontName, state.FrontBundle, pixels: image.Pixels);
+            // Input the settings don't allow is shown as guidance, with the switch that allows it.
+            bool held = proposed.Input && worker.Plan.Mode != ExecutionMode.Guidance && !capabilities.CanExecuteDesktopActions;
+            string allow = Desktop.CanControl ? ActionsOff : ConsentRequirement.Accessibility.Guidance;
             Step step;
             switch (guardrail.Evaluate(control?.Click(display.Bounds) ?? proposed, snapshot, worker.Plan, capabilities))
             {
-                case LoopGuardVerdict.Allow allow: step = allow.Step; break;
-                case LoopGuardVerdict.DowngradeToGuidance guide: step = guide.Step; break;
+                case LoopGuardVerdict.Allow allowed: step = allowed.Step; break;
+                case LoopGuardVerdict.DowngradeToGuidance guide: step = held ? guide.Step with { Message = guide.Step.Message + " · " + allow } : guide.Step; break;
                 case LoopGuardVerdict.Retry retry:
                     request += "\n" + retry.PromptHint;
                     continue;
                 case LoopGuardVerdict.BlockUnrelatedEdit block: throw new UserIssue(block.Reason);
-                case LoopGuardVerdict.Pause pause: throw new UserIssue(pause.Reason);
+                case LoopGuardVerdict.Pause pause: throw new UserIssue(held ? pause.Reason + " " + allow : pause.Reason);
                 default: throw new UserIssue("Paused. Send a new request to continue.");
             }
             if (!step.NeedsInput)
@@ -1800,7 +1943,7 @@ sealed class Session
             if (!effective.AllowActions || !Desktop.CanControl)
             {
                 if (step.X != null) worker.Fly(step, display.Bounds.Size, 5);
-                return step with { Message = "Guide only · " + step.Label };
+                return step with { Message = "Guide only · " + step.Label + " · " + allow };
             }
             worker.Progress = "Waiting for desktop";
             await inputLane.Run(worker.Id, async () =>
@@ -1851,6 +1994,12 @@ sealed class Session
         }
         throw new UserIssue("Paused after ten actions. Send a new request to continue.");
     }
+
+    /// What the bar says when a request needs the screen and the profile doesn't use it.
+    public const string NoScreen = "This needs the screen. Turn on Use screen context in Manage Models (grid button or tray); each step then sends a screenshot to this model.";
+    public const string NoCapture = "This needs the screen. Turn on Screen Capture in Airglide → Permissions.";
+    /// The switch that lets a model click and type at places on the screenshot.
+    public const string ActionsOff = "To let Airglide click and type there, turn on Allow desktop actions with individual approval in Manage Models (grid button or tray).";
 
     public void DismissReply(Worker worker)
     {

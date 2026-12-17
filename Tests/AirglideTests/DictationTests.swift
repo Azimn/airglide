@@ -1,4 +1,6 @@
+import AppKit
 import AVFoundation
+import Speech
 import XCTest
 @testable import Airglide
 
@@ -6,7 +8,11 @@ import XCTest
 @MainActor
 private final class RecognizerStandIn: SpeechBackend {
     var onDeviceLocales: Set<String> = ["en-US"]
+    var serverLocales: Set<String> = ["en-US", "fr-FR"]
     private(set) var starts: [Locale] = []
+    /// For each recognition task, whether its request required recognition on this Mac.
+    private(set) var onDevice: [Bool] = []
+    private(set) var cancels = 0
     private var handler: (@Sendable (SpeechRecognitionEvent) -> Void)?
 
     func checkPermissions() throws {}
@@ -17,12 +23,21 @@ private final class RecognizerStandIn: SpeechBackend {
         onDeviceLocales.contains(locale.identifier.replacingOccurrences(of: "_", with: "-"))
     }
 
-    func startRecognition(locale: Locale, onEvent: @escaping @Sendable (SpeechRecognitionEvent) -> Void) throws {
+    func supportsServerRecognition(for locale: Locale) -> Bool {
+        serverLocales.contains(locale.identifier.replacingOccurrences(of: "_", with: "-"))
+    }
+
+    func startRecognition(locale: Locale, onDevice: Bool,
+                          onEvent: @escaping @Sendable (SpeechRecognitionEvent) -> Void) throws {
         starts.append(locale)
+        self.onDevice.append(onDevice)
         handler = onEvent
     }
 
-    func cancelRecognition() { handler = nil }
+    func cancelRecognition() {
+        cancels += 1
+        handler = nil
+    }
     func setAudioMuted(_ muted: Bool) {}
     func ensureEngineRunning(sounds: SoundMonitor, onLevel: @escaping @MainActor (Double) -> Void,
                              onConfigurationChange: @escaping @MainActor () -> Void) throws {}
@@ -149,14 +164,14 @@ final class DictationTests: XCTestCase {
 
     func testDictationFindingAppearsOnlyWhenTheRecognizerSaysItIsOff() {
         let off = SetupFinding(kind: .dictation, title: "Dictation is off",
-                               effect: "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard.",
+                               effect: "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard. Or let Apple’s servers recognize your speech, in Airglide’s Voice settings.",
                                fix: .dictationSettings)
         XCTAssertEqual(SetupCheck.findings(facts(.off)), [off])
         XCTAssertEqual(SetupCheck.summary([off]),
-                       "Dictation is off. Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard.")
+                       "Dictation is off. Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard. Or let Apple’s servers recognize your speech, in Airglide’s Voice settings.")
         XCTAssertEqual(SetupCheck.findings(facts(.offLastTime)), [
             SetupFinding(kind: .dictation, title: "Dictation was off the last time you used the mic",
-                         effect: "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard.",
+                         effect: "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard. Or let Apple’s servers recognize your speech, in Airglide’s Voice settings.",
                          fix: .dictationSettings)
         ])
         XCTAssertEqual(SetupCheck.findings(facts(.on)), [])
@@ -185,7 +200,7 @@ final class DictationTests: XCTestCase {
             "Desktop actions: on",
             "Connection: not tested (add --test-connection to test it)",
             "To fix, most important first:",
-            "1. Dictation is off. Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard.",
+            "1. Dictation is off. Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard. Or let Apple’s servers recognize your speech, in Airglide’s Voice settings.",
             "   Fix: System Settings → Keyboard → Dictation"
         ])
         XCTAssertTrue(SetupCheck.report(facts(.offLastTime), testRequested: false, fromShell: false)
@@ -310,6 +325,217 @@ final class DictationTests: XCTestCase {
         XCTAssertTrue(DictationMemory.micRecognizing.withLock { $0 })
         speech.stop()
         XCTAssertFalse(DictationMemory.micRecognizing.withLock { $0 })
+    }
+
+    // MARK: - Apple's servers, only with the switch on
+
+    func testServerRecognitionIsOffByDefaultAndSavedWithTheVoiceSettings() throws {
+        XCTAssertFalse(VoiceSettings().serverRecognition)
+        let legacy = try JSONDecoder().decode(VoiceSettings.self,
+                                              from: Data(#"{"enabled":true,"fallbackToLocalSpeech":true}"#.utf8))
+        XCTAssertFalse(legacy.serverRecognition)
+        XCTAssertTrue(legacy.fallbackToLocalSpeech)
+
+        let defaults = scratchDefaults()
+        XCTAssertFalse(VoiceSettings.load(from: defaults).serverRecognition)
+        var settings = VoiceSettings()
+        settings.serverRecognition = true
+        try settings.save(to: defaults)
+        XCTAssertTrue(VoiceSettings.load(from: defaults).serverRecognition)
+        XCTAssertEqual(VoiceSettings.load(from: defaults), settings)
+        XCTAssertEqual(VoiceSettings.serverRecognitionNote,
+                       "Off by default. With this on, what you say is sent to Apple for recognition whenever Dictation is off or your language can’t be recognized on this Mac.")
+    }
+
+    @MainActor
+    func testRequestRequiresOnDeviceRecognitionUnlessTheSwitchAllowsServers() {
+        XCTAssertTrue(AppleSpeechBackend.request(onDevice: true).requiresOnDeviceRecognition)
+        XCTAssertFalse(AppleSpeechBackend.request(onDevice: false).requiresOnDeviceRecognition)
+        XCTAssertTrue(AppleSpeechBackend.request(onDevice: true).shouldReportPartialResults)
+
+        let speech = Speech(sounds: SoundMonitor(), backend: RecognizerStandIn(), locale: Locale(identifier: "en-US"),
+                            dictation: DictationMemory(defaults: scratchDefaults()))
+        XCTAssertFalse(speech.serverRecognition)
+        XCTAssertTrue(speech.recognizesOnDevice)
+        // The switch alone sends nothing: this Mac is always tried first.
+        speech.setServerRecognition(true)
+        XCTAssertTrue(speech.recognizesOnDevice)
+    }
+
+    @MainActor
+    func testWithTheSwitchOffEveryRequestStaysOnThisMac() async throws {
+        let recognizer = RecognizerStandIn()
+        let speech = Speech(sounds: SoundMonitor(), backend: recognizer, locale: Locale(identifier: "en-US"),
+                            dictation: DictationMemory(defaults: scratchDefaults()))
+        var errors: [String] = []
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { errors.append($0) })
+        recognizer.answer(.error(dictationOff))
+        try await waitUntil { !errors.isEmpty }
+        XCTAssertEqual(errors, [SpeechErrorPolicy.dictationOffMessage])
+        XCTAssertEqual(recognizer.onDevice, [true])
+        speech.stop()
+
+        // A language without an on-device model is refused, as before.
+        recognizer.onDeviceLocales = []
+        do {
+            try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { errors.append($0) })
+            XCTFail("Expected on-device speech to be unavailable")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("On-device speech is unavailable for en-US."))
+        }
+        XCTAssertEqual(recognizer.onDevice, [true])
+    }
+
+    @MainActor
+    func testWithTheSwitchOnTheSameTurnRetriesOnAppleServersWhenDictationIsOff() async throws {
+        DictationMemory.micRecognizing.withLock { $0 = false }
+        let memory = DictationMemory(defaults: scratchDefaults())
+        let recognizer = RecognizerStandIn()
+        let speech = Speech(sounds: SoundMonitor(), backend: recognizer, locale: Locale(identifier: "en-US"),
+                            dictation: memory)
+        speech.setServerRecognition(true)
+        var heard: [String] = []
+        var errors: [String] = []
+        try await speech.start(onText: { text, final in if final { heard.append(text) } }, onLevel: { _ in },
+                               onError: { errors.append($0) })
+        XCTAssertEqual(recognizer.onDevice, [true])
+
+        recognizer.answer(.error(dictationOff))
+        try await waitUntil { recognizer.onDevice.count == 2 }
+        XCTAssertEqual(recognizer.onDevice, [true, false])
+        XCTAssertEqual(speech.state, .listening)
+        XCTAssertFalse(speech.recognizesOnDevice)
+        XCTAssertTrue(memory.wasOff)
+
+        recognizer.answer(.result("Open calculator", isFinal: true))
+        try await waitUntil { !heard.isEmpty }
+        XCTAssertEqual(heard, ["Open calculator"])
+        XCTAssertEqual(errors, [])
+        // Speech recognized by Apple's servers says nothing about Dictation, so it stays remembered off.
+        XCTAssertTrue(memory.wasOff)
+        XCTAssertFalse(DictationMemory.micRecognizing.withLock { $0 })
+
+        // The next turn of the same listening stays on the servers rather than fail again first.
+        try await speech.start(onText: { text, final in if final { heard.append(text) } }, onLevel: { _ in },
+                               onError: { errors.append($0) })
+        XCTAssertEqual(recognizer.onDevice, [true, false, false])
+
+        // After listening stops, this Mac is tried first again.
+        speech.stop()
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { errors.append($0) })
+        XCTAssertEqual(recognizer.onDevice, [true, false, false, true])
+        speech.stop()
+    }
+
+    @MainActor
+    func testWithTheSwitchOnOnlyDictationOffGoesToTheServers() async throws {
+        let recognizer = RecognizerStandIn()
+        let speech = Speech(sounds: SoundMonitor(), backend: recognizer, locale: Locale(identifier: "en-US"),
+                            dictation: DictationMemory(defaults: scratchDefaults()))
+        speech.setServerRecognition(true)
+        var errors: [String] = []
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { errors.append($0) })
+        recognizer.answer(.error(NSError(domain: "kLSRErrorDomain", code: 300)))
+        try await waitUntil { !errors.isEmpty }
+        XCTAssertEqual(errors, ["Speech recognition stopped (kLSRErrorDomain 300). Tap the mic to retry."])
+        XCTAssertEqual(recognizer.onDevice, [true])
+        speech.stop()
+
+        // A second refusal on the servers stops with the Dictation message instead of trying again.
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { errors.append($0) })
+        recognizer.answer(.error(dictationOff))
+        try await waitUntil { recognizer.onDevice.count == 3 }
+        recognizer.answer(.error(dictationOff))
+        try await waitUntil { errors.count == 2 }
+        XCTAssertEqual(errors.last, SpeechErrorPolicy.dictationOffMessage)
+        XCTAssertEqual(recognizer.onDevice, [true, true, false])
+        speech.stop()
+    }
+
+    @MainActor
+    func testWithTheSwitchOnALanguageWithoutAnOnDeviceModelUsesTheServers() async throws {
+        let recognizer = RecognizerStandIn()
+        let speech = Speech(sounds: SoundMonitor(), backend: recognizer, locale: Locale(identifier: "fr-FR"),
+                            dictation: DictationMemory(defaults: scratchDefaults()))
+        speech.setServerRecognition(true)
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { _ in })
+        XCTAssertEqual(recognizer.starts.map(\.identifier), ["fr-FR"])
+        XCTAssertEqual(recognizer.onDevice, [false])
+
+        // Turning the switch off ends the request to Apple at once.
+        var errors: [String] = []
+        speech.stop()
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { errors.append($0) })
+        XCTAssertEqual(recognizer.onDevice, [false, false])
+        let cancels = recognizer.cancels
+        speech.setServerRecognition(false)
+        XCTAssertEqual(recognizer.cancels, cancels + 1)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue(errors[0].hasPrefix("On-device speech is unavailable for fr-FR."))
+        XCTAssertEqual(recognizer.onDevice, [false, false])
+        speech.stop()
+    }
+
+    @MainActor
+    func testTurningTheSwitchOffMovesTheNextRequestBackToThisMac() async throws {
+        let recognizer = RecognizerStandIn()
+        let speech = Speech(sounds: SoundMonitor(), backend: recognizer, locale: Locale(identifier: "en-US"),
+                            dictation: DictationMemory(defaults: scratchDefaults()))
+        speech.setServerRecognition(true)
+        try await speech.start(onText: { _, _ in }, onLevel: { _ in }, onError: { _ in })
+        recognizer.answer(.error(dictationOff))
+        try await waitUntil { recognizer.onDevice.count == 2 }
+        speech.setServerRecognition(false)
+        XCTAssertEqual(recognizer.onDevice, [true, false, true])
+        XCTAssertTrue(speech.recognizesOnDevice)
+        speech.stop()
+    }
+
+    @MainActor
+    func testVoiceSettingsReachTheMic() throws {
+        let saved = UserDefaults.standard.data(forKey: VoiceSettings.storageKey)
+        addTeardownBlock {
+            if let saved { UserDefaults.standard.set(saved, forKey: VoiceSettings.storageKey) }
+            else { UserDefaults.standard.removeObject(forKey: VoiceSettings.storageKey) }
+        }
+        let speech = Speech(sounds: SoundMonitor(), backend: RecognizerStandIn(), locale: Locale(identifier: "en-US"),
+                            dictation: DictationMemory(defaults: scratchDefaults()))
+        let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)), speech: speech)
+        defer { session.stop() }
+        var settings = session.output
+        settings.serverRecognition = true
+        try session.setOutput(settings)
+        XCTAssertTrue(speech.serverRecognition)
+        settings.serverRecognition = false
+        try session.setOutput(settings)
+        XCTAssertFalse(speech.serverRecognition)
+    }
+
+    func testDictationFindingNamesTheServerSwitchAsTheOtherWay() {
+        XCTAssertEqual(SetupCheck.findings(facts(.off)).first?.effect,
+                       "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard. Or let Apple’s servers recognize your speech, in Airglide’s Voice settings.")
+        var allowed = facts(.off)
+        allowed.serverRecognition = true
+        XCTAssertEqual(SetupCheck.findings(allowed), [
+            SetupFinding(kind: .dictation, title: "Dictation is off",
+                         effect: "While it’s off, what you say is sent to Apple to be recognized. To keep your speech on this Mac, turn it on in System Settings, under Keyboard.",
+                         fix: .dictationSettings)
+        ])
+        allowed.dictation = .on
+        XCTAssertEqual(SetupCheck.findings(allowed), [])
+    }
+
+    @MainActor
+    func testSetupViewReadsTheServerSwitch() async throws {
+        var allowed = true
+        let model = SetupCheckModel(settings: { self.ready }, keyLookup: { _ in true }, testAction: { _ in nil },
+                                    appleSpeech: true, dictationCheck: { .off }, serverSetting: { allowed })
+        try await waitUntil { model.dictation == .off }
+        XCTAssertTrue(model.facts(permissions: granted).serverRecognition)
+        XCTAssertTrue(SetupCheck.findings(model.facts(permissions: granted)).first?.effect.hasPrefix("While it’s off") == true)
+        allowed = false
+        model.refresh()
+        XCTAssertFalse(model.facts(permissions: granted).serverRecognition)
     }
 
     @MainActor

@@ -14,6 +14,8 @@ struct SetupFacts: Equatable {
     var probe: ProbeResult?
     /// What Apple's on-device recognizer says about Dictation, which none of the permissions show.
     var dictation: DictationStatus = .unknown
+    /// Whether the Voice setting lets Apple's servers recognize speech while Dictation is off.
+    var serverRecognition = false
 }
 
 /// What the setup check knows about Dictation. Apple's on-device recognizer needs it on, and its
@@ -190,9 +192,11 @@ enum SetupCheck {
         case .offLastTime: title = "Dictation was off the last time you used the mic"
         case .on, .unknown: return nil
         }
-        return SetupFinding(kind: .dictation, title: title,
-                            effect: "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard.",
-                            fix: .dictationSettings)
+        // With the Voice setting on, the mic still works, but through Apple's servers.
+        let effect = facts.serverRecognition
+            ? "While it’s off, what you say is sent to Apple to be recognized. To keep your speech on this Mac, turn it on in System Settings, under Keyboard."
+            : "Airglide can’t hear you while it’s off. Typing still works. Turn it on in System Settings, under Keyboard. Or let Apple’s servers recognize your speech, in Airglide’s Voice settings."
+        return SetupFinding(kind: .dictation, title: title, effect: effect, fix: .dictationSettings)
     }
 
     private static func modelFinding(_ facts: SetupFacts, includingTest: Bool) -> SetupFinding? {

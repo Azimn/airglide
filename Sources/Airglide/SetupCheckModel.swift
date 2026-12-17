@@ -30,7 +30,8 @@ extension SetupFacts {
             dictation = await SetupCheck.dictationStatus(memory: DictationMemory(defaults: defaults))
         }
         return SetupFacts(permissions: permissions, settings: settings, keyStored: stored,
-                          appleSpeech: appleSpeech, dictation: dictation)
+                          appleSpeech: appleSpeech, dictation: dictation,
+                          serverRecognition: VoiceSettings.load(from: defaults).serverRecognition)
     }
 }
 
@@ -221,16 +222,19 @@ final class SetupCheckModel: ObservableObject {
     typealias KeyLookup = (Settings) -> Bool
     typealias TestAction = (Settings) async throws -> ProbeResult?
     typealias DictationCheck = () async -> DictationStatus
+    typealias ServerSetting = () -> Bool
 
     @Published private(set) var settings: Settings
     @Published private(set) var keyStored: Bool
     @Published private(set) var test: SetupTestState = .idle
     @Published private(set) var dictation: DictationStatus = .unknown
+    @Published private(set) var serverRecognition: Bool
 
     private let current: @MainActor () -> Settings
     private let keyLookup: KeyLookup
     private let testAction: TestAction
     private let dictationCheck: DictationCheck
+    private let serverSetting: ServerSetting
     private let appleSpeech: Bool
     private var testTask: Task<Void, Never>?
     private var dictationTask: Task<Void, Never>?
@@ -240,15 +244,18 @@ final class SetupCheckModel: ObservableObject {
          keyLookup: @escaping KeyLookup = SetupCheck.keyStored(for:),
          testAction: @escaping TestAction = SetupCheck.test,
          appleSpeech: Bool = CommandLine.value("--whisper") == nil,
-         dictationCheck: @escaping DictationCheck = { await SetupCheck.dictationStatus() }) {
+         dictationCheck: @escaping DictationCheck = { await SetupCheck.dictationStatus() },
+         serverSetting: @escaping ServerSetting = { VoiceSettings.load().serverRecognition }) {
         current = settings
         self.keyLookup = keyLookup
         self.testAction = testAction
         self.dictationCheck = dictationCheck
+        self.serverSetting = serverSetting
         self.appleSpeech = appleSpeech
         let chosen = settings()
         self.settings = chosen
         keyStored = keyLookup(chosen)
+        serverRecognition = serverSetting()
         checkDictation()
     }
 
@@ -259,7 +266,7 @@ final class SetupCheckModel: ObservableObject {
 
     func facts(permissions: PermissionSnapshot) -> SetupFacts {
         SetupFacts(permissions: permissions, settings: settings, keyStored: keyStored,
-                   appleSpeech: appleSpeech, probe: probe, dictation: dictation)
+                   appleSpeech: appleSpeech, probe: probe, dictation: dictation, serverRecognition: serverRecognition)
     }
 
     /// The line beside Test Connection.
@@ -283,6 +290,7 @@ final class SetupCheckModel: ObservableObject {
             settings = chosen
         }
         keyStored = keyLookup(chosen)
+        serverRecognition = serverSetting()
         checkDictation()
     }
 

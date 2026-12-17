@@ -25,7 +25,7 @@ enum PermissionKind: String, CaseIterable, Identifiable, Equatable {
         case .screenRecording: return "See the active window and share screenshots with models using screen context."
         case .accessibility: return "Click controls, scroll and type inside other apps. Separate from screen visibility."
         case .microphone: return "Optional for voice commands. Skip to use typed prompts."
-        case .speechRecognition: return "Optional on-device Apple transcription for spoken commands."
+        case .speechRecognition: return "Optional Apple transcription for spoken commands, on this Mac unless you allow Apple’s servers in Voice settings."
         }
     }
 

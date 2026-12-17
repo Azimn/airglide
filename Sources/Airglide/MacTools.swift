@@ -180,7 +180,7 @@ final class MacTools {
             if let side { return try showLast(on: side, fallback: nil) }
             let app = try await open(url, in: "com.apple.Preview")
             markWindow(app, on: display, point: point)
-            return "Opened \(chart.title) in Preview"
+            return chart.previewReply
         case .document:
             guard let text = command.text, !text.isEmpty else { throw UserIssue("No document text received.") }
             let title = String((command.title ?? "Notes").prefix(80))

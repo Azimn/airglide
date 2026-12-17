@@ -111,14 +111,18 @@ final class Adapters: XCTestCase {
         var chart = try ChartData(MacCommand(action: .bar, title: "Attendance", labels: ["May", "June"], values: [32, 45]),
                                   previous: nil)
         XCTAssertEqual(chart.name, "Bar chart")
-        let steps: [(words: String, kind: MacCommand.Kind, name: String)] = [
-            ("Make it a pie chart", .pie, "Pie chart"), ("Make it a donut", .donut, "Donut chart"),
-            ("Make it a pi chart", .pie, "Pie chart"), ("Back to a bar chart", .bar, "Bar chart")
+        XCTAssertEqual(chart.previewReply, "Opened a bar chart of Attendance in Preview")
+        let steps: [(words: String, kind: MacCommand.Kind, name: String, reply: String)] = [
+            ("Make it a pie chart", .pie, "Pie chart", "Opened a pie chart of Attendance in Preview"),
+            ("Make it a donut", .donut, "Donut chart", "Opened a donut chart of Attendance in Preview"),
+            ("Make it a pi chart", .pie, "Pie chart", "Opened a pie chart of Attendance in Preview"),
+            ("Back to a bar chart", .bar, "Bar chart", "Opened a bar chart of Attendance in Preview")
         ]
         for step in steps {
             chart = try ChartData(try XCTUnwrap(MacCommand.direct(step.words), step.words), previous: chart)
             XCTAssertEqual(chart.action, step.kind, step.words)
             XCTAssertEqual(chart.name, step.name, step.words)
+            XCTAssertEqual(chart.previewReply, step.reply, step.words)
             XCTAssertEqual(chart.title, "Attendance", step.words)
             XCTAssertEqual(chart.labels, ["May", "June"], step.words)
             XCTAssertEqual(chart.values, [32, 45], step.words)

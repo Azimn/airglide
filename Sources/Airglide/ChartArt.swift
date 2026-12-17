@@ -29,6 +29,11 @@ struct ChartData: Codable {
         default: return "Donut chart"
         }
     }
+
+    /// The reply once the chart is open in Preview. It names the kind of chart, so a wrong kind shows at once.
+    var previewReply: String {
+        "Opened a \(name.lowercased()) of \(title) in Preview"
+    }
 }
 
 struct ChartArt: View {

@@ -681,6 +681,7 @@ sealed partial class Bar : Window, IDisposable
         }
         bool asking = session.PendingWorker == assistant && session.Pending != null;
         review.Visibility = asking ? Visibility.Visible : Visibility.Collapsed;
+        if (asking != reviewing) TakeKeyboard(asking);
         usage.Visibility = assistant.Status == WorkerStatus.Paused && assistant.UsageResume != null
             ? Visibility.Visible : Visibility.Collapsed;
         Refresh();

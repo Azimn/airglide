@@ -57,6 +57,10 @@ partial class Bar
         public bool Unchanged(Desktop display) => Forms.Screen.AllScreens.Any(screen => screen.Bounds == display.Screen);
         public void ReleaseBar(Airglide.Worker worker) => For(worker).desktop.ReleaseBar();
         public void SetBarVisible(Airglide.Worker worker, bool visible) => For(worker).SetBarVisible(visible);
+        // The window in front when the request was read, or else the first window of its app.
+        public Task<bool> Restore(Airglide.Worker worker, Workspace target, Desktop display, CancellationToken token) =>
+            display.Refocus(target.Window != 0 ? target.Window : target.Windows.FirstOrDefault(window => window.Pid == target.Front)?.Id ?? 0,
+                target.Front,token);
 
         public bool InFront(AppTarget target, Desktop display)
         {
@@ -222,11 +226,13 @@ partial class Bar
             hiddenForInput = IsVisible;
             if (!hiddenForInput) return;
             desktop.ReleaseBar();
+            Desktop.Takeover.RecordOwnActivation();
             Hide();
         }
         else if (hiddenForInput)
         {
             hiddenForInput = false;
+            Desktop.Takeover.RecordOwnActivation();
             bool activated = ShowActivated;
             ShowActivated = false;
             Show();
@@ -234,6 +240,36 @@ partial class Bar
         }
     }
     bool hiddenForInput;
+
+    // While a review waits, its bar has the keyboard, so Alt+A, Alt+U, Alt+D, Tab, Enter and Esc reach it whatever app the
+    // request was spoken over, and a screen reader lands on it. Decline takes the focus: a key meant for the other app
+    // allows nothing. When the review closes, the keyboard goes back to that app unless the person has moved it.
+    // What Windows has in front decides, not IsActive, which can still say true once another app has the keyboard.
+    internal void TakeKeyboard(bool asking)
+    {
+        reviewing = asking;
+        if (!asking)
+        {
+            desktop.ReleaseBar();
+            return;
+        }
+        if (!IsVisible || handle == 0) return;
+        if (GetForegroundWindow() != handle)
+        {
+            desktop.Remember();
+            Desktop.Takeover.RecordOwnActivation();
+            LiveDesktopDriver.Foreground(handle);
+        }
+        FocusReview();
+    }
+    bool reviewing;
+
+    async void FocusReview()
+    {
+        for (int i = 0; i < 40 && reviewing && (GetForegroundWindow() != handle || !IsActive); i++) await Task.Delay(25);
+        if (reviewing && GetForegroundWindow() == handle && review.Child is ReviewPanel panel) panel.FocusSafeChoice();
+    }
+    [DllImport("user32")] static extern nint GetForegroundWindow();
 
     delegate void WinEvent(nint hook, uint type, nint window, int item, int child, uint thread, uint time);
     [DllImport("user32")] static extern nint SetWinEventHook(uint first, uint last, nint module, WinEvent handler, uint process, uint thread, uint flags);

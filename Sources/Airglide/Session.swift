@@ -65,7 +65,7 @@ final class Session: ObservableObject {
     var openRules: () -> Void = {}
     private var nextAppTrigger = ContinuousClock.now
     private let localSpeech = LocalSpeech()
-    private var endpoint = VoiceEndpoint()
+    private var endpoint = VoiceEndpoint(timing: .launch)
     /// The listening timings. Tests may shorten them.
     var listeningTiming: VoiceEndpoint.Timing {
         get { endpoint.timing }

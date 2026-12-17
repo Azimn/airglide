@@ -451,6 +451,23 @@ final class ListeningTests: XCTestCase {
         session.stop()
     }
 
+    func testTypingAndClickingWaitForTheRestAfterAConnective() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Type hello and")
+        try await mic.sound(0.004, for: .milliseconds(1500))
+        XCTAssertEqual(session.status, "Waiting for the rest · Type hello and")
+        XCTAssertEqual(session.workers.count, 0)
+        XCTAssertNil(session.pending)
+        session.stop()
+
+        let (other, voice) = try await listen()
+        voice.partial("Click Save then")
+        try await voice.sound(0.004, for: .milliseconds(1500))
+        XCTAssertEqual(other.status, "Waiting for the rest · Click Save then")
+        XCTAssertEqual(other.workers.count, 0)
+        other.stop()
+    }
+
     func testStopListeningAfterWordsThatWaitActsAtOnce() async throws {
         let (session, mic) = try await listen()
         mic.partial("Open notes and")
@@ -1006,6 +1023,20 @@ final class TaskCompletenessTests: XCTestCase {
         }
         // A command parser never completes words that end on an article.
         XCTAssertEqual(judge("open the", known: ["open the"]), .incomplete)
+    }
+
+    func testRecognizedCommandsNeverEndOnAConnective() {
+        // Parsers such as "type …", "click …" or "write a note saying …" take any words, and an unknown app is
+        // answered too, so the words must not stop on a connective.
+        let known: Set<String> = ["type hello and", "click save then", "write a note saying hi to", "open notes and",
+                                  "click save or", "type it um", "copy this", "zoom in", "turn it on", "stop thank you"]
+        for text in ["Type hello and", "Click Save then", "write a note saying hi to", "Open notes and", "click save or",
+                     "type it um", "type hello and please"] {
+            XCTAssertEqual(judge(text, known: known), .incomplete, text)
+        }
+        for text in ["copy this", "Zoom in.", "turn it on"] {
+            XCTAssertEqual(judge(text, known: known), .complete, text)
+        }
     }
 
     func testOpenEndingsAndLeadInsAreIncomplete() {

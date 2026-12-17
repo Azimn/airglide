@@ -275,6 +275,12 @@ enum TaskCompleteness: Equatable {
 
     /// An article or possessive leaves even a recognized command without its object.
     static let danglingArticles: Set<String> = ["the", "a", "an", "my", "your", "our", "their"]
+    /// A connective or hesitation leaves even a recognized command without its rest: "type hello and" or
+    /// "click Save then" is still being said, though a parser would take it whole.
+    static let danglingConnectives: Set<String> = [
+        "and", "or", "but", "so", "then", "because", "if", "when", "while", "also", "plus",
+        "to", "with", "for", "of", "from", "into", "about", "like", "um", "uh"
+    ]
 
     /// A request does not end on one of these lead-ins.
     static let leadIns: [[String]] = [
@@ -344,14 +350,14 @@ enum TaskCompleteness: Equatable {
         guard let last = words.last, !words.allSatisfy({ fillers.contains($0) }) else { return (.filler, spoken) }
         // What Whisper writes for silence is no speech. Its one- and two-word phrases wait like other small talk.
         if words.count > 2 && WhisperArtefact.stockPhrases.contains(words.joined(separator: " ")) { return (.filler, spoken) }
-        if isCommand(spoken) && !danglingArticles.contains(last) { return (.complete, spoken) }
+        if isCommand(spoken) && !leavesCommandOpen(last) { return (.complete, spoken) }
         // The words before closers at the end, when there are any besides fillers.
         var core = words
         while let closer = closers.first(where: { core.count >= $0.count && Array(core.suffix($0.count)) == $0 }) {
             core.removeLast(closer.count)
         }
         let polite = core.count < words.count && !core.allSatisfy({ fillers.contains($0) })
-        if polite, let end = core.last, !danglingArticles.contains(end) {
+        if polite, let end = core.last, !leavesCommandOpen(end) {
             let command = dropping(words.count - core.count, from: spoken)
             if isCommand(command) { return (.complete, command) }
         }
@@ -383,6 +389,10 @@ enum TaskCompleteness: Equatable {
                 return Array(rest)
             }
         }
+    }
+
+    private static func leavesCommandOpen(_ word: String) -> Bool {
+        danglingArticles.contains(word) || danglingConnectives.contains(word)
     }
 
     /// True when the words end neither on an open word nor on a lead-in.

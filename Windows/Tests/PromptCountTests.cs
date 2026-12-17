@@ -83,15 +83,13 @@ public class PromptCountTests
     [Fact]
     public void AChartFromSpokenNumbersAndItsPieChart() => MainActor.Run(async () =>
     {
-        // A new chart needs a model: the Windows tools model plans it.
-        var counter = new PromptCounter(Profile.Local);
-        var model = counter.Session.Answering();
-        model.Replies.Enqueue("""{"action":"bar","title":"Status","labels":["Live","Fixture","Partial","Reference","Blocked"],"values":[2,44,20,3,1]}""");
+        // The labels and numbers are all in the request, so no model is needed.
+        var counter = new PromptCounter();
         await counter.Say("Make a bar chart with Live 2, Fixture 44, Partial 20, Reference 3, Blocked 1.");
         await counter.Say("Make it a pie chart.");
         Report(counter);
-        Assert.Equal(new[] { "Opened Status in Airglide", "Opened Status in Airglide" },
-            counter.Replies.Select(reply => reply[(reply.IndexOf('→') + 2)..]));
+        Assert.All(counter.Replies, reply => Assert.EndsWith("in Airglide", reply));
+        Assert.Equal(new[] { "pie" }, new[] { counter.Session.Current.Tools.LastChart?.Action });
         Assert.Empty(counter.Asked);
     });
 
@@ -286,5 +284,127 @@ public class PromptCountTests
             "Asks because you didn't name the app.", "Asks because it was heard only after a fix."
         }, counter.Reviews.Select(review => review.Scope));
         Assert.All(counter.Reviews, review => Assert.DoesNotContain(new ReviewOption.AllowForApp(), review.Options));
+    });
+
+    // The everyday requests on the request matrix's desktop, which records every key, window change and tool.
+    static async Task<List<ReviewRequest>> Drive(Session session, FakeClock clock, string line)
+    {
+        var reviews = new List<ReviewRequest>();
+        session.Submit(line);
+        var worker = session.Current;
+        for (int i = 0; i < 600 && (worker.Running || session.Pending != null); i++)
+        {
+            if (session.ReviewGate.ActiveRequest is { } request && session.Pending != null)
+            {
+                reviews.Add(request);
+                session.Approve();
+            }
+            clock.Advance(100);
+            await Task.Delay(1);
+        }
+        return reviews;
+    }
+
+    void Report(IEnumerable<ReviewRequest> reviews)
+    {
+        foreach (var review in reviews)
+            output.WriteLine($"asked: {review.ActionLabel} · {review.Scope} · " + string.Join(" / ", review.Options.Select(option => option.Title)));
+    }
+
+    [Fact]
+    public void EverydayKeysInABrowserWithNoModel() => MainActor.Run(async () =>
+    {
+        var (session, desktop, model) = EverydayRequests.Make(null, "Microsoft Edge");
+        var asked = new List<ReviewRequest>();
+        foreach (string line in new[] { "open a new tab", "close this tab", "scroll down", "refresh the page" })
+            asked.AddRange(await Drive(session, desktop.Clock, line));
+        Report(asked);
+        Assert.Equal(new[] { "keys ctrl+t", "keys ctrl+w", "scroll -360", "keys f5" }, desktop.Driver.Sent);
+        // Only closing the tab can lose something; no app was named, so it cannot be allowed for longer.
+        Assert.Equal(new[] { "Press Ctrl+W in Microsoft Edge to close this tab" }, asked.Select(review => review.ActionLabel));
+        Assert.Equal(new[] { "Asks because it can lose work." }, asked.Select(review => review.Scope));
+        Assert.All(asked, review => Assert.DoesNotContain(new ReviewOption.AllowForApp(), review.Options));
+        Assert.Empty(model.Asked);
+    });
+
+    [Fact]
+    public void EverydayEditsInNotepadWithNoModel() => MainActor.Run(async () =>
+    {
+        var (session, desktop, model) = EverydayRequests.Make(null, "Notepad");
+        var asked = new List<ReviewRequest>();
+        foreach (string line in new[] { "type hello world", "select all", "copy that", "paste", "press enter", "undo" })
+            asked.AddRange(await Drive(session, desktop.Clock, line));
+        Report(asked);
+        Assert.Equal(new[] { "hello world" }, desktop.Field.Inserted);
+        Assert.Equal(new[] { "keys ctrl+a", "keys ctrl+c", "keys ctrl+v", "keys return", "keys ctrl+z" }, desktop.Driver.Sent);
+        // Selecting and copying change nothing. Typing, pasting and Enter change the text in an app no one named,
+        // and undo can lose work.
+        Assert.Equal(new[]
+        {
+            "Insert “hello world” in Notepad", "Press Ctrl+V in Notepad to paste", "Press Enter in Notepad",
+            "Press Ctrl+Z in Notepad to undo the last change"
+        }, asked.Select(review => review.ActionLabel));
+        Assert.Equal(new[]
+        {
+            "Asks because you didn't name the app.", "Asks because you didn't name the app.", "Asks because you didn't name the app.",
+            "Asks because it can lose work."
+        }, asked.Select(review => review.Scope));
+        Assert.All(asked, review => Assert.DoesNotContain(new ReviewOption.AllowForApp(), review.Options));
+        Assert.Empty(model.Asked);
+    });
+
+    [Theory]
+    [InlineData("none", 0)]
+    [InlineData("vision", 0)]
+    [InlineData("text", 1)]
+    public void ASumThatNamesTheCalculator(string profile, int reviews) => MainActor.Run(async () =>
+    {
+        var chosen = profile switch
+        {
+            "vision" => new Profile { Kind = Profile.Chat, Model = "gpt-4o", ScreenContext = true, Control = true },
+            "text" => new Profile { Kind = Profile.Chat, Model = "gpt-4o" },
+            _ => null
+        };
+        var (session, desktop, model) = EverydayRequests.Make(chosen, "Microsoft Edge");
+        var asked = await Drive(session, desktop.Clock, "Open Calculator and add 2 and 2");
+        Report(asked);
+        Assert.Equal(new[] { "tool calculate 2+2" }, desktop.Effects);
+        Assert.Equal(reviews, asked.Count);
+        // A model whose desktop actions are off asks before the sum is entered in Calculator.
+        if (reviews == 1) Assert.Equal("Asks because desktop actions are off for this model.", asked[0].Scope);
+        Assert.Empty(model.Asked);
+    });
+
+    [Fact]
+    public void AShortcutATextOnlyModelChooses() => MainActor.Run(async () =>
+    {
+        var (session, desktop, model) = EverydayRequests.Make(new Profile { Kind = Profile.Chat, Model = "gpt-4o" }, "Microsoft Edge");
+        model.Replies.Enqueue("""{"action":"shortcut","text":"close tab"}""");
+        var asked = await Drive(session, desktop.Clock, "please close the tab I'm looking at");
+        Report(asked);
+        Assert.Equal(new[] { "keys ctrl+w" }, desktop.Driver.Sent);
+        Assert.Equal(new[] { "Press Ctrl+W in Microsoft Edge to close this tab" }, asked.Select(review => review.ActionLabel));
+        Assert.Equal("Asks because desktop actions are off for this model.", Assert.Single(asked).Scope);
+        Assert.DoesNotContain(new ReviewOption.AllowForApp(), asked[0].Options);
+    });
+
+    [Fact]
+    public void AGuideOnlyOrTextOnlyModelKeepsAskingForSpelledOutCommands() => MainActor.Run(async () =>
+    {
+        foreach (var profile in new[]
+        {
+            new Profile { Kind = Profile.Chat, Model = "gpt-4o" },
+            new Profile { Kind = Profile.Chat, Model = "gpt-4o", ScreenContext = true, Control = false }
+        })
+        {
+            var (session, desktop, model) = EverydayRequests.Make(profile, "Notepad");
+            var asked = new List<ReviewRequest>();
+            foreach (string line in new[] { "click File in Notepad", "select all", "scroll down" })
+                asked.AddRange(await Drive(session, desktop.Clock, line));
+            Assert.Equal(new[] { "Click “File” in Notepad", "Press Ctrl+A in Notepad to select everything", "Scroll down 3 notches in Notepad" },
+                asked.Select(review => review.ActionLabel));
+            Assert.All(asked, review => Assert.Equal("Asks because desktop actions are off for this model.", review.Scope));
+            Assert.Empty(model.Asked);
+        }
     });
 }

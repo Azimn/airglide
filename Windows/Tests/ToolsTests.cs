@@ -35,10 +35,15 @@ public class ToolsTests
         // A sum as it is said needs no model either.
         Assert.Equal("6*7", Tools.Direct("what is 6 times 7")?.Text);
         Assert.Equal("84*36", Tools.Direct("Calculate 84 × 36")?.Text);
+        // A new chart whose labels and numbers are all in the request is drawn without a model.
+        var chart = Tools.Direct("Make a bar chart with May 32, June 45")!;
+        Assert.Equal("bar", chart.Action);
+        Assert.Equal(new[] { "May", "June" }, chart.Labels);
+        Assert.Equal(new[] { 32d, 45 }, chart.Values);
         // Anything else the Mac's direct grammar does not know goes to the model.
         foreach (string words in new[] { "open Notes", "can you hear me?", "stop", "calculate 4.5*2", "make it bigger", "1+2=3",
             "write a note about the launch plan", "create a note: buy milk",
-            "write a summary in Notepad", "Make a bar chart with May 32, June 45", "make a bar chart", "open file explorer" })
+            "write a summary in Notepad", "make a bar chart", "open file explorer" })
             Assert.Null(Tools.Direct(words));
     }
 

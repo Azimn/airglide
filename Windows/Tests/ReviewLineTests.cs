@@ -156,6 +156,44 @@ public class ReviewLineTests
         ("undo", Said("undo", "Notepad"), Ask, "it can lose work", true),
         ("cut", Said("key", "Notepad", text: "ctrl+x"), Ask, "it can lose work", true),
 
+        // Exact offline commands are the person's words. With no app named, what changes or can lose work asks once.
+        ("open a new tab", Said("shortcut", text: "new tab"), Go, "nothing changes in the app", false),
+        ("scroll down", Said("shortcut", text: "scroll down"), Go, "nothing changes in the app", false),
+        ("refresh the page", Said("shortcut", text: "refresh"), Go, "nothing changes in the app", false),
+        ("go forward is no send button", Said("shortcut", text: "forward"), Go, "nothing changes in the app", false),
+        ("copy that", Said("shortcut", text: "copy"), Go, "nothing changes in the app", false),
+        ("select all", Said("shortcut", text: "select all"), Go, "nothing changes in the app", false),
+        ("minimize this window", Said("shortcut", text: "minimize window"), Go, "nothing changes in the app", false),
+        ("paste", Said("shortcut", text: "paste"), Ask, "you didn't name the app", false),
+        ("save", Said("shortcut", text: "save"), Ask, "you didn't name the app", false),
+        ("press enter in Notepad, unnamed", Said("key", text: "return"), Ask, "you didn't name the app", false),
+        ("press enter in Edge, unnamed", Said("key", text: "return", appKind: AppKind.Browser), Always, "it can send something", false),
+        ("close this tab", Said("shortcut", text: "close tab"), Ask, "it can lose work", false),
+        ("close this window", Said("shortcut", text: "close window"), Ask, "it can lose work", false),
+        ("undo", Said("shortcut", text: "undo"), Ask, "it can lose work", false),
+        ("press backspace", Said("key", text: "delete"), Ask, "it can lose work", false),
+        ("delete the last word", Said("shortcut", text: "delete word"), Always, "it can delete or discard something", false),
+        ("copy in a terminal", Said("shortcut", "WindowsTerminal", text: "copy", appKind: AppKind.Terminal), Always, "it goes into a terminal", false),
+        ("a shortcut a model chose in a named app", Model("shortcut", "Microsoft Edge", text: "close tab"), Ask, "it can lose work", true),
+        ("a shortcut not on the list", Model("shortcut", "Notepad", text: "win+d"), Always, "Airglide doesn't know this action", false),
+
+        // A model that opens an app opens one that is not in front, so it asks and is never allowed for longer.
+        ("a model opens Calculator", Model("open", "Calculator"), Ask, "a model chose which app to open", false),
+        ("a model opens an app in an allowed request", Model("open") with { RequestApproved = true }, Go, "you allowed this request", false),
+
+        // A model profile with desktop actions off keeps asking for every action, spelled out or not, and never for longer.
+        ("click 7 in Calculator, desktop actions off", Said("click", "Calculator", "7") with { ActionsOff = true },
+            Ask, "desktop actions are off for this model", false),
+        ("scroll down, desktop actions off", Said("shortcut", text: "scroll down") with { ActionsOff = true },
+            Ask, "desktop actions are off for this model", false),
+        ("a model's shortcut, desktop actions off", Model("shortcut", "Microsoft Edge", text: "close tab") with { ActionsOff = true },
+            Ask, "desktop actions are off for this model", false),
+        ("a sum entered in Calculator, desktop actions off", Said("calculate") with { ActionsOff = true },
+            Ask, "desktop actions are off for this model", false),
+        ("a chart, desktop actions off", Said("bar") with { ActionsOff = true }, Go, "only Airglide's own windows and folders change", false),
+        ("a selection asked for, desktop actions off", Said("selection") with { ActionsOff = true }, Go, "it reads the selection you asked for", false),
+        ("Send, desktop actions off", Said("click", "Mail", "Send") with { ActionsOff = true }, Always, "it can send something", false),
+
         // The automatic switch skips ordinary input as before, never what asks every time.
         ("a model's typing with automatic actions on", Model("type", text: "x") with { Automatic = true }, Go, "automatic actions are on", false),
         ("Send with automatic actions on", Model("click", "Mail", "Send") with { Automatic = true }, Always, "it can send something", false),
@@ -172,7 +210,36 @@ public class ReviewLineTests
             .Select(item => $"{item.row.Example}: {item.verdict.Need}, {item.verdict.Reason}, grantable {item.verdict.Grantable}")
             .ToList();
         Assert.Empty(wrong);
-        Assert.True(Table.Length >= 90);
+        Assert.True(Table.Length >= 120);
+    }
+
+    // Every listed shortcut and window command, with what it can do. The shortcut list's own risk is the starting point;
+    // Ctrl+Backspace deletes and Backspace can lose work, as the key rules already said.
+    [Fact]
+    public void EveryListedShortcutHasAnEffect()
+    {
+        var expected = new Dictionary<string, ActionEffect>
+        {
+            ["close tab"] = ActionEffect.CanLoseWork, ["new tab"] = ActionEffect.Harmless, ["new window"] = ActionEffect.Harmless,
+            ["reopen tab"] = ActionEffect.Harmless, ["next tab"] = ActionEffect.Harmless, ["previous tab"] = ActionEffect.Harmless,
+            ["back"] = ActionEffect.Harmless, ["forward"] = ActionEffect.Harmless, ["refresh"] = ActionEffect.Harmless,
+            ["copy"] = ActionEffect.Harmless, ["paste"] = ActionEffect.ChangesContent, ["cut"] = ActionEffect.CanLoseWork,
+            ["select all"] = ActionEffect.Harmless, ["undo"] = ActionEffect.CanLoseWork, ["redo"] = ActionEffect.CanLoseWork,
+            ["save"] = ActionEffect.ChangesContent, ["find"] = ActionEffect.Harmless, ["zoom in"] = ActionEffect.Harmless,
+            ["zoom out"] = ActionEffect.Harmless, ["close window"] = ActionEffect.CanLoseWork, ["page up"] = ActionEffect.Harmless,
+            ["page down"] = ActionEffect.Harmless, ["top"] = ActionEffect.Harmless, ["bottom"] = ActionEffect.Harmless,
+            ["new line"] = ActionEffect.ChangesContent, ["delete word"] = ActionEffect.Deletes, ["enter"] = ActionEffect.ChangesContent,
+            ["escape"] = ActionEffect.Harmless, ["tab"] = ActionEffect.Harmless, ["backspace"] = ActionEffect.CanLoseWork,
+            ["scroll down"] = ActionEffect.Harmless, ["scroll up"] = ActionEffect.Harmless,
+            ["minimize window"] = ActionEffect.Harmless, ["maximize window"] = ActionEffect.Harmless
+        };
+        Assert.Equal(expected.Keys.Order(), Shortcut.All.Select(shortcut => shortcut.Name).Order());
+        var wrong = Shortcut.All.Select(shortcut => (shortcut.Name, Effect: ReviewLine.EffectOf(new ReviewFacts(Chooser.Person, "shortcut", shortcut.Name))))
+            .Where(item => item.Effect != expected[item.Name]).Select(item => $"{item.Name}: {item.Effect}").ToList();
+        Assert.Empty(wrong);
+        // Enter and the plain keys travel as key steps, and read the same there.
+        Assert.Equal(ActionEffect.ChangesContent, ReviewLine.EffectOf(new ReviewFacts(Chooser.Person, "key", "return")));
+        Assert.Equal(ActionEffect.Sends, ReviewLine.EffectOf(new ReviewFacts(Chooser.Person, "shortcut", "enter", AppKind: AppKind.Messaging)));
     }
 
     [Fact]

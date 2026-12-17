@@ -437,11 +437,13 @@ struct Preferences: View {
                 if model.draft.settings.usesScreen {
                     Text("Each step sends your display to this model. Without Screen Recording access, Airglide uses text only.")
                         .foregroundStyle(.secondary).font(.callout)
-                    Toggle(automatic ? "Allow automatic desktop actions" : "Allow desktop actions with individual approval",
-                           isOn: $model.draft.settings.allowActions)
-                    Text("Manage Screen Recording and Accessibility in the Airglide menu under Permissions.")
-                        .foregroundStyle(.secondary).font(.callout)
                 }
+                Toggle(automatic ? "Allow automatic desktop actions" : "Allow desktop actions with individual approval",
+                       isOn: $model.draft.settings.allowActions)
+                Text(ProfileSetupModel.actionsNote(allowActions: model.draft.settings.allowActions))
+                    .foregroundStyle(.secondary).font(.callout)
+                Text("Manage Screen Recording and Accessibility in the Airglide menu under Permissions.")
+                    .foregroundStyle(.secondary).font(.callout)
                 let warnings = model.permissionWarnings(for: permissions.snapshot)
                 if !warnings.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -457,7 +459,7 @@ struct Preferences: View {
                                     permissions.openSettings(for: .screenRecording)
                                 }
                             }
-                            if !permissions.snapshot.accessibility && model.draft.settings.usesScreen && model.draft.settings.allowActions {
+                            if !permissions.snapshot.accessibility && model.draft.settings.allowActions {
                                 Button("Accessibility Settings") {
                                     permissions.openSettings(for: .accessibility)
                                 }

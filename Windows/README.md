@@ -61,7 +61,7 @@ Use the grid button or tray → **Models and voice**. Choose a provider and comp
 - **Windows tools** uses a text-only Chat Completions endpoint. The planner can request chart, document, reveal, calculation and answer operations, which execute directly, and the reviewed actions below. Use `--local` for the loopback profile on port 8080 with model ID local.
 - **Custom JSON** supports a header, optional Bearer prefix, nested template and dot-separated response path such as results.0.text. Whole-string placeholders are $model, $prompt, $jpeg and $dataURL. A blank path reads the root. Return an action object or a string containing it.
 
-A model on this PC or the local network gets 180 s per request and a cloud model 90 s; the bar counts the seconds while it waits.
+A model on this PC or the local network gets 180 s per request and a cloud model 90 s; the bar counts the seconds while it waits. A model that refuses the screenshot because it can't read pictures is asked once more without it, gets no screenshots until Airglide quits, and the reply says so once.
 
 Vision requests send the selected display as JPEG, app names, up to 48 visible front-window control labels and roles when available, recent context and this turn’s actions to the endpoint. Airglide requests Windows capture exclusion for its controls, settings and pointer unless recordable. Windows capture support varies. A model returns one JSON action at a time.
 

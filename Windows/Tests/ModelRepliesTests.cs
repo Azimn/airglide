@@ -13,15 +13,38 @@ using System.Threading.Tasks;
 
 namespace Airglide;
 
+/// A model endpoint that refuses any request carrying a picture with the given error body, and answers the others
+/// with fixture text in the wire format of one provider type.
+sealed class PictureModel : HttpMessageHandler
+{
+    readonly string kind, refusal;
+    public readonly List<string> Asked = new();
+    public readonly Queue<string> Replies = new();
+    public string Rest = """{"action":"done","message":"Done"}""";
+    public PictureModel(string kind, string refusal) { this.kind = kind; this.refusal = refusal; }
+
+    /// The picture as each provider type carries it: an image_url part, an image block, inline data, or a filled $jpeg.
+    public static bool HasPicture(string body) => body.Contains("image_url") || body.Contains("\"type\":\"image\"") ||
+        body.Contains("inlineData") || Regex.IsMatch(body, "\"image\":\"[^\"]");
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        string body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(token);
+        Asked.Add(body);
+        if (HasPicture(body)) return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent(refusal) };
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(WireModel.Wrap(kind, Replies.Count > 0 ? Replies.Dequeue() : Rest)) };
+    }
+}
+
 file sealed class NoKeys : KeyStore
 {
     public string Read(string account) => "";
     public void Write(string key, string account) { }
 }
 
-/// What Airglide shows when a model answers a request to act with words only, when a request fails, and when a local
-/// model is slow. Model replies and error bodies here are fixtures written by hand in each provider's wire format.
-/// They are not recordings of live models or servers.
+/// What Airglide shows when a model answers a request to act with words only, when a model can't read the screenshot,
+/// when a request fails, and when a local model is slow. Model replies and error bodies here are fixtures
+/// written by hand in each provider's wire format. They are not recordings of live models or servers.
 [Collection("Everyday requests")]
 public class ModelRepliesTests
 {
@@ -190,6 +213,112 @@ public class ModelRepliesTests
         Assert.Null(ActionReply.Spoken(new Step("done", Dismiss: true)));
         Assert.Null(ActionReply.Spoken(new Step("shortcut", Text: "close tab")));
         Assert.Equal("Here", ActionReply.Spoken(new Step("answer", Text: "Here")));
+    }
+
+    // Pictures
+
+    [Theory]
+    [InlineData(400, """{"error":{"message":"Multimodal data provided, but model does not support multimodal requests.","type":"invalid_request_error"}}""")]
+    [InlineData(400, """{"error":{"code":400,"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj","type":"invalid_request_error"}}""")]
+    [InlineData(400, """{"error":"Model does not support images. Please use a model that does."}""")]
+    [InlineData(400, """{"object":"error","message":"qwen2.5-3b is not a multimodal model","type":"BadRequestError","code":400}""")]
+    [InlineData(400, """{"error":{"message":"Invalid content type. image_url is only supported by certain models.","type":"invalid_request_error","param":"messages.[0].content.[1].type","code":null}}""")]
+    [InlineData(400, """{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support image input."}}""")]
+    [InlineData(400, """{"error":{"code":400,"message":"Image input modality is not enabled for models/gemma-3-1b-it","status":"INVALID_ARGUMENT"}}""")]
+    [InlineData(422, """{"detail":"Vision is not supported for this model."}""")]
+    [InlineData(415, """{"error":"Unsupported content type: image/jpeg"}""")]
+    [InlineData(400, """{"error":{"message":"Invalid content type: image_url"}}""")]
+    public void ModelsThatTakeNoPicturesAreRecognisedInTheirOwnWords(int status, string body) =>
+        Assert.True(PictureRefusal.Matches(status, System.Text.Encoding.UTF8.GetBytes(body)), body);
+
+    [Theory]
+    [InlineData(400, """{"error":{"message":"Invalid image data: could not decode."}}""")]
+    [InlineData(400, """{"error":{"message":"Image too large: 21 MB, the limit is 20 MB."}}""")]
+    [InlineData(400, """{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model."}}""")]
+    [InlineData(500, """{"error":{"message":"model does not support multimodal requests"}}""")]
+    [InlineData(401, """{"error":{"message":"Vision is not supported without a key."}}""")]
+    public void OtherFailuresAreNotTakenForAPictureRefusal(int status, string body) =>
+        Assert.False(PictureRefusal.Matches(status, System.Text.Encoding.UTF8.GetBytes(body)), body);
+
+    // A picture refusal as each provider type words it, in its own error shape.
+    static readonly (Profile Profile, string Refusal)[] Blind =
+    {
+        (new Profile { Kind = Profile.Chat, Endpoint = "http://127.0.0.1:11434/v1/chat/completions", Model = "blind-ollama", ScreenContext = true, Control = true },
+            """{"error":{"message":"Multimodal data provided, but model does not support multimodal requests.","type":"invalid_request_error","param":null,"code":null}}"""),
+        (new Profile { Kind = Profile.Anthropic, Endpoint = Profile.Endpoints[Profile.Anthropic], Model = "blind-anthropic", ScreenContext = true, Control = true },
+            """{"type":"error","error":{"type":"invalid_request_error","message":"This model does not support image input."}}"""),
+        (new Profile { Kind = Profile.Gemini, Endpoint = Profile.Endpoints[Profile.Gemini], Model = "blind-gemini", ScreenContext = true, Control = true },
+            """{"error":{"code":400,"message":"Image input modality is not enabled for models/blind-gemini","status":"INVALID_ARGUMENT"}}"""),
+        (new Profile { Kind = Profile.Custom, Endpoint = Profile.Endpoints[Profile.Custom], Path = "output", Model = "blind-custom", ScreenContext = true, Control = true },
+            """{"error":{"code":400,"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"}}""")
+    };
+
+    static (Session Session, MatrixDesktop Desktop, PictureModel Model) Refusing(Profile profile, string refusal)
+    {
+        var (session, desktop, _) = EverydayRequests.Make(profile, "Google Chrome");
+        var model = new PictureModel(profile.Kind, refusal);
+        session.LoadProvider = (settings, token) => Task.FromResult(new Provider(settings, "fixture", new HttpClient(model)));
+        return (session, desktop, model);
+    }
+
+    [Fact]
+    public void AModelThatTakesNoPicturesIsAskedOnceMoreWithoutOneAndNeverSentOneAgain()
+    {
+        foreach (var (profile, refusal) in Blind)
+            MainActor.Run(async () =>
+            {
+                var (session, desktop, model) = Refusing(profile, refusal);
+                var log = new StringWriter();
+                session.Timing = new Timings(log);
+                model.Replies.Enqueue("""{"action":"shortcut","text":"close tab"}""");
+                var reviews = await EverydayRequests.Drive(session, desktop, "close the tab with the video");
+                Assert.Equal(new[] { "Press Ctrl+W in Google Chrome to close this tab" }, reviews);
+                Assert.Equal(new[] { "keys ctrl+w" }, desktop.Driver.Sent);
+                Assert.Equal("Pressed Ctrl+W in Google Chrome\n" + Session.NoPictures, session.Reply?.Text);
+                Assert.True(PictureModel.HasPicture(model.Asked[0]));
+                Assert.False(PictureModel.HasPicture(model.Asked[1]));
+                Assert.Contains("You cannot see the screen.", model.Asked[1]);
+                Assert.True(Provider.TakesNoPictures(profile));
+                var calls = log.ToString().Split('\n').Where(line => line.Contains("req=1 mark=model_call")).ToList();
+                Assert.Equal(2, calls.Count);
+                Assert.Contains("status=400", calls[0]);
+                Assert.Contains("status=200", calls[1]);
+
+                // Told once: the next request goes without a picture and without the notice.
+                model.Rest = """{"action":"done","message":"Paris is the capital of France."}""";
+                await EverydayRequests.Drive(session, desktop, "what is the capital of France");
+                Assert.Equal("Paris is the capital of France.", session.Reply?.Text);
+                Assert.Equal(3, model.Asked.Count);
+                Assert.False(PictureModel.HasPicture(model.Asked[2]));
+            });
+    }
+
+    [Fact]
+    public void ARequestThatNeedsTheScreenSaysTheModelCantReadPictures() => MainActor.Run(async () =>
+    {
+        var profile = Blind[0].Profile with { Model = "blind-screen" };
+        var (session, desktop, model) = Refusing(profile, Blind[0].Refusal);
+        model.Rest = """{"action":"screen"}""";
+        await EverydayRequests.Drive(session, desktop, "what is on my screen");
+        Assert.Equal(Session.NoVision, session.Current.Error);
+        await EverydayRequests.Drive(session, desktop, "what is on my screen");
+        Assert.Equal(Session.NoVision, session.Current.Error);
+        Assert.Equal(3, model.Asked.Count);
+        Assert.Empty(desktop.Changes);
+    });
+
+    [Fact]
+    public async Task ARefusedPictureNeverShowsTheRawBody()
+    {
+        var fixture = new CatalogFixture { Handler = _ => (400, Blind[0].Refusal) };
+        var client = new Provider(Blind[0].Profile with { Model = "blind-direct" }, "", new HttpClient(fixture));
+        var issue = await Assert.ThrowsAsync<UserIssue>(() => client.Next("Look", new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 }, Array.Empty<string>(), Array.Empty<Step>()));
+        Assert.Equal(Provider.NoPictures, issue.Message);
+        Assert.IsType<PicturesRefused>(issue.InnerException);
+        // The same words without a picture sent are no picture refusal.
+        var other = await Assert.ThrowsAsync<UserIssue>(() => client.Next("Look", Array.Empty<byte>(), Array.Empty<string>(), Array.Empty<Step>()));
+        Assert.Null(other.InnerException);
+        Assert.EndsWith("Check the endpoint, model and key in Manage Models.", other.Message);
     }
 
     // Errors a person can act on

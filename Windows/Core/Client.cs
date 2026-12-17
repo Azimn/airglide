@@ -41,6 +41,13 @@ sealed partial class Provider
         Limit = ModelWait.Limit(settings);
     }
 
+    /// Names a profile's model at its endpoint, for what Airglide learns about it while it runs.
+    public static string Key(Profile settings) => settings.Kind + "\n" + settings.Endpoint.Trim() + "\n" + settings.Model.Trim();
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string,bool> blind = new();
+    /// True once this profile's model refused a picture. Until Airglide quits it is asked without one.
+    public static bool TakesNoPictures(Profile settings) => blind.ContainsKey(Key(settings));
+
     // Credential Manager reads can block. Keep them off the interface thread.
     public static Task<Provider> Load(Profile settings, CancellationToken token = default) =>
         Task.Run(() =>
@@ -100,12 +107,21 @@ sealed partial class Provider
             }
             if (!success)
             {
+                // A model that takes no pictures is asked without one from now on; the raw body never becomes the message.
+                if (picture && PictureRefusal.Matches(status, data))
+                {
+                    blind[Key(Settings)] = true;
+                    throw new UserIssue(NoPictures, new PicturesRefused());
+                }
                 var outcome = ProviderLimitParser.Classify(response, data, Settings.Kind);
                 throw ProviderLimitParser.UserIssue(outcome) ?? new UserIssue($"API returned HTTP {status}.");
             }
             return data;
         }
     }
+
+    /// What the person reads when a model refused the screenshot and nothing asked it again without one.
+    public const string NoPictures = "This model can't read pictures. Turn off Use screen context for this profile in Manage Models (grid button or tray), or pick a vision model.";
 
     async Task<(HttpResponseMessage, byte[])> Exchange(HttpRequestMessage request, CancellationToken token)
     {

@@ -54,3 +54,40 @@ static class ModelWait
     public static string Unreachable(Uri url) =>
         $"Nothing answers at {url.GetLeftPart(UriPartial.Authority)}. Start your local model server, then try again.";
 }
+
+/// The wordings providers use when a model takes no pictures, as they appear in an error body. A new wording is one line.
+static class PictureRefusal
+{
+    public static readonly int[] Statuses = { 400, 415, 422 };
+
+    public static readonly string[] Wordings =
+    {
+        // Ollama and llama.cpp: "Multimodal data provided, but model does not support multimodal requests."
+        // LM Studio: "Model does not support images." Anthropic and Mistral style: "does not support image input".
+        @"does(?:n['’]t| not) support (?:multi-?modal|images?|image input|image content|vision|visual input)",
+        // llama.cpp: "image input is not supported", gateways: "vision is not supported for this model".
+        @"(?:multi-?modal|image|vision)(?: input| inputs| data| content| parts?| requests?)? (?:is |are )?not (?:supported|enabled|available)",
+        // vLLM: "... is not a multimodal model".
+        @"not a multi-?modal model",
+        // OpenAI: "Invalid content type. image_url is only supported by certain models."
+        @"image_url\b.{0,80}(?:not supported|unsupported|only supported by certain models|not allowed)",
+        @"(?:invalid|unsupported|unknown) content(?: part)? type.{0,20}image",
+        // Gemini: "Image input modality is not enabled for models/..."
+        @"image (?:input )?modality is not (?:enabled|supported)",
+        // llama.cpp: "if this is unexpected, you may need to provide the mmproj".
+        @"\bmmproj\b"
+    };
+
+    static readonly Regex[] patterns = Wordings.Select(wording => new Regex(wording, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)).ToArray();
+
+    /// True when a failed response says the model can't take the picture that was sent.
+    public static bool Matches(int status, byte[] body) => Statuses.Contains(status) && Matches(Encoding.UTF8.GetString(body));
+
+    public static bool Matches(string body) => patterns.Any(pattern => pattern.IsMatch(body));
+}
+
+/// Marks a refused request whose model takes no pictures. It travels as the inner exception of the UserIssue.
+sealed class PicturesRefused : Exception
+{
+    public PicturesRefused() : base("The model takes no pictures.") { }
+}

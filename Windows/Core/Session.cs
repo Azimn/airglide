@@ -1701,6 +1701,7 @@ sealed class Session
             {
                 await Task.Yield();
                 token.ThrowIfCancellationRequested();
+                Timing?.Action(worker.Id, shortcut.Window.Length > 0 ? "window" : shortcut.Wheel != 0 ? "scroll" : "shortcut");
                 if (shortcut.Window.Length > 0) await Desktop.ShowWindow(state.Front, display, shortcut.Window, token);
                 else if (shortcut.Wheel != 0)
                     await display.Perform(new DesktopInput.Scroll(Middle(state, display.Bounds), shortcut.Wheel), state.Front, takeover, token);

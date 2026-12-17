@@ -115,6 +115,7 @@ partial class Tools
             open.Title = title;
             open.Content = new Image { Source = image };
             desktop.MarkWindow(new WindowInteropHelper(open).Handle);
+            Raise(open);
             return;
         }
         var view = chartView = OpenView(title, new Image { Source = image }, 790, 510, desktop);
@@ -132,6 +133,7 @@ partial class Tools
             open.Title = drawing.Title;
             open.Content = picture;
             display.MarkWindow(new WindowInteropHelper(open).Handle);
+            Raise(open);
             return;
         }
         var (width, height) = drawing.Kind == LiveDrawingKind.Clock ? (540, 580) : (790, 510);
@@ -151,8 +153,41 @@ partial class Tools
             Height = Math.Min(height, SystemParameters.WorkArea.Height - 120), WindowStartupLocation = WindowStartupLocation.CenterScreen };
         window.Show();
         desktop.MarkWindow(new WindowInteropHelper(window).Handle);
+        Raise(window);
         return window;
     }
+
+    // Windows puts a window that an app in the background shows behind the window in front, so a result would open, or
+    // be redrawn, unseen behind the app the request was made in. It is lifted above that app without taking the
+    // keyboard: made topmost and at once not topmost, which leaves it on top of the ordinary windows. Lifted again a
+    // moment later, in case that app was still coming to the front after a review, unless another window came there since.
+    static void Raise(Window window)
+    {
+        nint handle = new WindowInteropHelper(window).Handle;
+        nint front = GetForegroundWindow();
+        void Lift()
+        {
+            if (handle == 0 || !window.IsVisible) return;
+            const uint keep = 0x0001 | 0x0002 | 0x0010; // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            SetWindowPos(handle, -1, 0, 0, 0, 0, keep);
+            SetWindowPos(handle, -2, 0, 0, 0, 0, keep);
+        }
+        Lift();
+        foreach (int wait in new[] { 150, 500 })
+        {
+            var later = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(wait) };
+            later.Tick += (_, _) =>
+            {
+                later.Stop();
+                if (GetForegroundWindow() == front) Lift();
+            };
+            later.Start();
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32")] static extern nint GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32")]
+    static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
 
     static async Task Launch(string app, string path, Desktop desktop, CancellationToken token)
     {

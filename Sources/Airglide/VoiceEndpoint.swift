@@ -36,6 +36,8 @@ struct VoiceEndpoint {
     private var changedAt: ContinuousClock.Instant?
     /// The change that was last judged unfinished.
     private var judgedAt: ContinuousClock.Instant?
+    /// Words judged unfinished, or a draft carried over: the start that the next words continue.
+    private var held = ""
     private(set) var lastSound: ContinuousClock.Instant?
 
     init(timing: Timing = Timing()) {
@@ -62,6 +64,7 @@ struct VoiceEndpoint {
     mutating func carry(_ draft: String) {
         guard !isOpen else { return }
         carried = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        held = carried
     }
 
     /// A new recognition task starts its transcript from nothing.
@@ -129,11 +132,37 @@ struct VoiceEndpoint {
     /// True while unfinished words wait the hold for the rest of the request.
     var waitsForTheRest: Bool { judgedAt != nil && judgedAt == changedAt }
 
+    /// The words said after unfinished ones, while the request still starts with those.
+    var afterHeld: String? {
+        let start = TaskCompleteness.words(held)
+        let all = TaskCompleteness.words(text)
+        guard !start.isEmpty, all.count > start.count, all.starts(with: start) else { return nil }
+        var tokens = text.split(whereSeparator: \.isWhitespace)[...]
+        var left = start.count
+        while left > 0, let token = tokens.popFirst() {
+            if !Self.plain(token).isEmpty { left -= 1 }
+        }
+        let rest = tokens.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+        return rest.isEmpty ? nil : rest
+    }
+
     /// Judges the words once their deadline has passed. Returns nil while listening goes on.
     mutating func settle(at now: ContinuousClock.Instant, isCommand: (String) -> Bool) -> Outcome? {
         guard let startedAt, let changedAt, let due = deadline, now >= due else { return nil }
         let words = text
         let verdict = TaskCompleteness.verdict(words, isCommand: isCommand)
+        // Small talk that waited, such as "thanks" or "yes", starts no request: a command said after it runs
+        // on its own, unless the whole is a command too. Words that wait for their rest, such as "open Safari
+        // and", always join what follows.
+        if verdict.completeness != .filler, let after = afterHeld,
+           TaskCompleteness.words(held).allSatisfy({ TaskCompleteness.notRequests.contains($0) }),
+           verdict.completeness != .complete || !isCommand(verdict.request) {
+            let alone = TaskCompleteness.verdict(after, isCommand: isCommand)
+            if alone.completeness == .complete && isCommand(alone.request) {
+                _ = finish()
+                return .submit(alone.request)
+            }
+        }
         switch verdict.completeness {
         case .filler:
             drop()
@@ -145,6 +174,7 @@ struct VoiceEndpoint {
             if now >= startedAt + timing.ceiling { return .submit(finish()) }
             if judgedAt == changedAt { return .draft(park()) }
             judgedAt = changedAt
+            held = words
             return nil
         }
     }
@@ -164,6 +194,7 @@ struct VoiceEndpoint {
         startedAt = nil
         changedAt = nil
         judgedAt = nil
+        held = ""
     }
 
     /// Forgets the words but remembers that the recognizer's transcript already holds them.

@@ -384,6 +384,33 @@ final class ListeningTests: XCTestCase {
         session.stop()
     }
 
+    func testHeldSmallTalkDoesNotSpoilTheHearingCheck() async throws {
+        let (session, mic) = try await listen()
+        session.listeningTiming.hold = .seconds(2)
+        mic.partial("Yes.")
+        try await waitFor(4) { !session.draft.isEmpty }
+        XCTAssertEqual(session.draft, "Yes.")
+        // The recognizer's transcript goes on with the drafted words.
+        mic.partial("Yes. Can you hear me?")
+        try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(fragments, [])
+        XCTAssertEqual(session.draft, "")
+        XCTAssertEqual(session.lastHeard, "Yes. Can you hear me?")
+        session.stop()
+    }
+
+    func testStopListeningAfterWordsThatWaitActsAtOnce() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Open notes and")
+        try await mic.sound(0.004, for: .milliseconds(1200))
+        XCTAssertEqual(session.status, "Waiting for the rest · Open notes and")
+        mic.partial("Open notes and stop listening")
+        XCTAssertFalse(session.listening)
+        XCTAssertEqual(session.workers.count, 0)
+        session.stop()
+    }
+
     func testFinalWithTheSameWordsDoesNotRestartThePause() async throws {
         let (session, mic) = try await listen()
         mic.partial("Can you hear me?")
@@ -617,6 +644,49 @@ final class VoiceEndpointTests: XCTestCase {
             line.sound(0.01, for: 2000)
             XCTAssertEqual(line.commands, [whole], whole)
         }
+    }
+
+    func testCommandAfterSmallTalkRunsOnItsOwn() {
+        var line = Timeline()
+        line.known.insert("can you hear me")
+        line.partial("thanks")
+        line.silence(for: 1000)
+        XCTAssertEqual(line.commands, [])
+        line.partial("thanks can you hear me")
+        line.silence(for: 2000)
+        XCTAssertEqual(line.commands, ["can you hear me"])
+
+        // The same once the small talk became a draft that the next speech continues.
+        var later = Timeline()
+        later.known.insert("switch to safari")
+        later.partial("yes")
+        later.silence(for: 9000)
+        XCTAssertEqual(later.drafts, ["yes"])
+        later.endpoint.carry("yes")
+        later.partial("yes switch to Safari")
+        later.silence(for: 2000)
+        XCTAssertEqual(later.commands, ["switch to Safari"])
+    }
+
+    func testCommandAfterWordsThatWaitForTheirRestJoinsThem() {
+        // "Open Safari and" … "new tab" opens Safari first; a new tab alone would go to the app in front.
+        var line = Timeline()
+        line.known.insert("new tab")
+        line.partial("open Safari and")
+        line.silence(for: 1000)
+        line.partial("open Safari and new tab")
+        line.silence(for: 2000)
+        XCTAssertEqual(line.commands, ["open Safari and new tab"])
+
+        var later = Timeline()
+        later.known.insert("new tab")
+        later.partial("open Safari and")
+        later.silence(for: 9000)
+        XCTAssertEqual(later.drafts, ["open Safari and"])
+        later.endpoint.carry("open Safari and")
+        later.partial("open Safari and new tab")
+        later.silence(for: 2000)
+        XCTAssertEqual(later.commands, ["open Safari and new tab"])
     }
 
     func testFillerAloneGivesNoCommand() {

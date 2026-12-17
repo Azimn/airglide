@@ -6,7 +6,12 @@ namespace Airglide;
 // interfaces the session in Core is written against, and the bars that draw it.
 
 /// A control found through UI Automation, as the session presses and compares it.
-sealed partial class NativeControl : ISessionControl { }
+sealed partial class NativeControl : ISessionControl
+{
+    /// False for a control the pointing snapshot chose because a labelled search could not finish.
+    public bool ExactMatch { get; private set; } = true;
+    internal NativeControl Approximate() { ExactMatch = false; return this; }
+}
 
 partial class Bar
 {
@@ -70,7 +75,7 @@ partial class Bar
             // A labelled search finds nothing in a window too large to search completely, as a browser is.
             // The snapshot that pointing grounds against decides then, and the press is still reviewed.
             var resolved = await NativeControl.Resolve("Point to "+label,display.DisplayBounds,pid,display.FrontWindow,token: token);
-            return resolved.Control is { } control ? new[] { control } : found;
+            return resolved.Control is { } control ? new[] { control.Approximate() } : found;
         }
 
         public async Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
@@ -143,7 +148,8 @@ partial class Bar
                 HasAccessibility: snapshot.CanControlDesktop,
                 HasScreenRecording: snapshot.CanCaptureScreen,
                 // A command line is recognized by its window class too, so its input always asks first.
-                WindowClass: type.Length == 0 ? null : type.ToString());
+                WindowClass: type.Length == 0 ? null : type.ToString())
+                { PasswordField = front != null && ReviewPanel.PasswordFocused(front.Id,state.Front) };
         }
 
         [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(nint window, StringBuilder text, int count);
@@ -406,23 +412,29 @@ static class SessionDesktopChecks
             // The bar takes the keyboard first, as it does when the person clicks the mark and types.
             bar.Open();
             await Checks.Until(() => bar.IsActive);
+            bool asked = false;
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 await Task.Delay(800);
                 session.Submit("Click File in Notepad");
                 await Done(session);
-                if (session.Pending == null)
+                if (session.Pending != null)
+                {
+                    asked = true;
+                    session.Approve();
+                    await Done(session);
+                }
+                if (session.Reply == null && session.Status.StartsWith("Couldn’t identify"))
                 {
                     Checks.Skip("No single File control was found to press: " + session.Status);
                     return;
                 }
-                Checks.Check(session.Pending.Message.Contains("File"),"Pressing a named control asks first and names it");
-                session.Approve();
-                await Done(session);
                 if (session.Reply?.Text.StartsWith("Pressed File") == true || !session.Status.Contains("changed")) break;
             }
+            // The press names the control and the app, so even a text-only model presses it without a review.
+            Checks.Check(!asked,"A press that names the control and the app runs without a review");
             Checks.Check(session.Reply?.Text.StartsWith("Pressed File") == true,
-                "An allowed press uses the control once ("+(session.Reply?.Text ?? session.Status)+")");
+                "The press uses the control once ("+(session.Reply?.Text ?? session.Status)+")");
         }
         finally
         {
@@ -533,15 +545,21 @@ static class SessionDesktopChecks
             var session = bar.Session;
             session.Submit("Click New tab in Microsoft Edge");
             await Done(session);
+            // A button found by its exact name presses without a review. One the pointing snapshot had to
+            // choose, because the window was too large to search completely, asks first.
+            string? asked = session.ReviewGate.ActiveRequest?.Scope;
+            if (session.Pending != null)
+            {
+                Checks.Check(asked == "Asks because the control found is not exactly the one you named.",
+                    "A New tab button chosen by the pointing snapshot asks first (" + asked + ")");
+                session.Approve();
+                await Done(session);
+            }
             // What each test said about the button, so a failure says why.
-            string seen = session.Pending == null ? NativeControl.Explain(app.Id,window,bar.Display.DisplayBounds,"New Tab") : "";
-            Checks.Check(session.Pending != null,
-                "The New tab button in Microsoft Edge is one control to press (" + session.Status + " · " + seen + ")");
-            if (session.Pending == null) return;
-            session.Approve();
-            await Done(session);
+            string seen = session.Reply == null ? NativeControl.Explain(app.Id,window,bar.Display.DisplayBounds,"New Tab") : "";
             Checks.Check(session.Reply?.Text.StartsWith("Pressed New Tab",StringComparison.OrdinalIgnoreCase) == true,
-                "An allowed press uses the New tab button once (" + (session.Reply?.Text ?? session.Status) + ")");
+                "The New tab button in Microsoft Edge is pressed once (" + (session.Reply?.Text ?? session.Status) + " · " +
+                (asked ?? "no review") + " · " + seen + ")");
         }
         finally
         {

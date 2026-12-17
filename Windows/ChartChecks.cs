@@ -149,8 +149,9 @@ static class ChartChecks
             bar.Display.Screen = Forms.Screen.FromHandle(other).Bounds;
             bar.Open();
             await Checks.Until(() => bar.IsActive);
+            bar.Submit("Can you hear me?");
             session.Fold();
-            // Then selected a table in a second window and asked for it on the side.
+            // Then selected a table in a second window and asked a second assistant for it.
             if (await ActionExecutionChecks.OpenNotepad(started) is not var (_, window))
             {
                 Checks.Skip("Notepad did not open a second window in front");
@@ -167,7 +168,8 @@ static class ChartChecks
             var allow = bar.Team.Count > 1 ? Find(bar.Team[1], "Allow once") : null;
             if (allow == null)
             {
-                Checks.Check(false, "The second assistant's bar shows the review (" + session.Status + ")");
+                Checks.Check(false, $"The second assistant's bar shows the review ({session.Workers.Count} assistants, " +
+                    $"{bar.Team.Count} bars, asking {bar.Team.FindIndex(agent => agent.Asking)} · {session.Pending?.Message ?? session.Status})");
                 return;
             }
             var centre = allow.PointToScreen(new Point(allow.ActualWidth / 2, allow.ActualHeight / 2));

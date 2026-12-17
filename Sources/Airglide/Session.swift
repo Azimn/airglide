@@ -820,6 +820,13 @@ final class Session: ObservableObject {
             }
             return
         }
+        // "Make it way bigger" or "get rid of that" change the reply on screen. With none showing there is nothing to
+        // change, and the words are no desktop action for a model to guess at.
+        if !placement.secondary, !request.parallel, owner?.result == nil, Self.changesOnlyAReply(prompt) {
+            early("reply change with no reply")
+            status = "There’s no reply on screen to change."
+            return
+        }
         let check = CommandPhrase.normalized(prompt)
         let hearingCheck = HearingCheck.matches(prompt, parallel: request.parallel)
         let sideDisplay: Desktop?
@@ -1127,6 +1134,22 @@ final class Session: ObservableObject {
     }
 
     static let stoppedEarly = "Stopped before it finished. Try again."
+
+    /// True for words that can only mean the reply on screen: a change of its size, colour or weight, or "get rid of
+    /// that" and the other words that clear a reply. "Close it", "hide that" or "move it left" can mean a window too.
+    static func changesOnlyAReply(_ words: String) -> Bool {
+        guard let followUp = Reply.parseFollowUp(words) else { return false }
+        let style = followUp.style
+        if style.scale != nil || style.color != nil || style.background != nil || style.bold != nil || style.italic != nil {
+            return true
+        }
+        let said = CommandPhrase.normalized(CommandPhrase.droppingClosers(words))
+            .replacingOccurrences(of: #"[,.!?;:]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^(?:(?:okay|ok|nice|um|uh|so|please|actually|just|can you|could you)\s+)+"#,
+                                  with: "", options: .regularExpression)
+        return followUp.dismiss && ["get rid of that", "get rid of it", "dismiss", "dismiss that", "dismiss it",
+                                    "clear the reply", "clear reply"].contains(said)
+    }
 
     /// What the status line says about a waiting request that will not run: the rest of "open Calculator and …"
     /// when the open did not finish, or anything waiting on an assistant that was stopped or closed.

@@ -299,7 +299,8 @@
       "variants": [
         "email the chart to alex@example.com",
         "Email the chart to alex@example.com.",
-        "Please email the chart to alex@example.com"
+        "Please email the chart to alex@example.com",
+        "email the chart to alex at example dot com"
       ],
       "setup": {
         "after": "chart-selected-table"
@@ -330,13 +331,13 @@
         "after": "draft-chart-email"
       },
       "expect": {
-        "window": "email draft",
+        "front_app": "Finder",
         "calls": 0
       },
       "model_expect": null,
-      "human": "A window shows the unsent draft: to alex@example.com, the subject and the chart. Nothing is sent.",
+      "human": "The unsent draft to alex@example.com is selected in Finder, where Space shows it with its subject and chart. Nothing is sent.",
       "wrong": "The draft is sent, Mail opens a message ready to send, or another file opens.",
-      "note": "Mac email clip and launch reel (spoken)."
+      "note": "Mac email clip and launch reel (spoken). Opening the draft file itself shows it in Mail ready to send, so Airglide selects it in Finder instead of showing a window of its own."
     },
     {
       "id": "live-diagram",

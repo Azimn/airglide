@@ -57,6 +57,8 @@ enum CommandPhrase {
 enum ConversationTool {
     case selection(SelectionImport)
     case chartDraft(String)
+    /// Shows the newest unsent draft, as "preview the email draft" asks.
+    case draftPreview
     case history(TaskOverviewSnapshot)
     case productivity(ProductivityReviewDescriptor)
     case visual(VisualIntent)
@@ -73,9 +75,10 @@ enum ConversationTool {
             self = .setupCheck
         } else if let selection = SelectionImport(phrase: trimmed) {
             self = .selection(selection)
-        } else if let prefix = trimmed.range(of: #"(?i)^draft (?:the )?chart (?:for|to) +"#, options: .regularExpression) {
-            let words = String(trimmed[prefix.upperBound...])
-            self = .chartDraft(EmailAddress.parse(words, spoken: spoken) ?? words)
+        } else if let address = Self.chartDraftAddress(trimmed, spoken: spoken) {
+            self = .chartDraft(address)
+        } else if Self.previewsDraft(trimmed) {
+            self = .draftPreview
         } else if let command = TranslationCommand.parse(input) {
             self = .translation(command)
         } else if spoken && current.translation.active {
@@ -98,6 +101,29 @@ enum ConversationTool {
         } else {
             return nil
         }
+    }
+
+    /// The address a chart draft goes to. "Draft the chart for" always drafts, and the draft asks for an address
+    /// when the words hold none. "Email", "mail" or "send the chart to" drafts only with an address in the words.
+    /// Nothing is sent either way: the draft is saved unsent and shown in Finder.
+    private static func chartDraftAddress(_ input: String, spoken: Bool) -> String? {
+        let pattern = #"(?i)^(?:(?:please|can you|could you|would you) +)?(draft|e-?mail|mail|send) +(?:(?:the|this|that|my) +)?chart +(?:for|to) +"#
+        guard let prefix = input.range(of: pattern, options: .regularExpression) else { return nil }
+        let words = CommandPhrase.droppingClosers(String(input[prefix.upperBound...]))
+        let address = EmailAddress.parse(words, spoken: spoken)
+        let drafts = input[prefix].range(of: #"(?i)\bdraft\b"#, options: .regularExpression) != nil
+        return drafts ? address ?? words : address
+    }
+
+    /// True for "preview the email draft" and the same words a speech recognizer writes for it.
+    private static func previewsDraft(_ input: String) -> Bool {
+        let words = CommandPhrase.normalized(CommandPhrase.droppingClosers(input))
+        let owner = #"(?:the |my |that |this )?(?:unsent )?"#
+        let verb = #"(?:preview|show me|show|reveal|view)"#
+        let pattern = #"(?:(?:please|can you|could you) )?(?:"# + verb + " " + owner + #"(?:chart )?(?:e-?mail|mail) draft|"#
+            + verb + " " + owner + #"draft (?:e-?mail|mail)|preview "# + owner + #"draft|(?:show me|show|reveal|view) "#
+            + #"(?:the |my |that |this )?(?:unsent|chart) draft)"#
+        return words.wholeMatch(of: try! Regex(pattern)) != nil
     }
 
     var readsSelection: Bool {
@@ -139,6 +165,16 @@ enum ConversationTool {
             let draft = try worker.tools.draftChart(to: address)
             NSWorkspace.shared.activateFileViewerSelecting([draft.draftURL])
             message = "Saved unsent chart draft for \(draft.recipient) in \(draft.draftURL.lastPathComponent)."
+        case .draftPreview:
+            // Mail would open an unsent draft ready to send, so Finder shows it instead, where Space previews it.
+            guard let draft = worker.tools.lastChartDraft ?? worker.visual.lastDraft else {
+                throw UserIssue("Draft the chart for an address first.")
+            }
+            guard FileManager.default.fileExists(atPath: draft.draftURL.path) else {
+                throw UserIssue("The draft was moved or deleted. Draft the chart again.")
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([draft.draftURL])
+            message = "The unsent draft for \(draft.recipient) is selected in Finder. Press Space to preview it."
         case .productivity(let descriptor):
             guard !descriptor.blocksExternalTransmission else { throw UserIssue(descriptor.summary) }
             message = "Local · " + (try await worker.productivity.perform(prompt, display: display))

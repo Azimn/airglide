@@ -189,6 +189,9 @@ final class BenchRecorder {
             } else {
                 effect.error = "Specify one recipient email address."
             }
+        case .draftPreview:
+            effect = BenchEffect("show the newest unsent draft in Finder")
+            effect.openedApp = "Finder"
         case .visual(let intent):
             effect = BenchEffect("drawing \(intent)")
             switch intent {

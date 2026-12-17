@@ -50,12 +50,72 @@ enum WindowPlacement {
     }
 }
 
-/// The height a window's content may take on its display. The window keeps it up to date; nil means no limit.
+/// What a window tells its content: the height its display leaves, and whether the click being handled is the one
+/// that brought the window forward. The window keeps both up to date.
 final class WindowRoom: ObservableObject {
+    /// The height the content may take on the window's display; nil means no limit.
     @Published var height: CGFloat?
+    /// True from a click that brought the window forward until the next click or key press. A switch that such a
+    /// click must never change checks it.
+    var activatingClick = false
 
     init(height: CGFloat? = nil) {
         self.height = height
+    }
+}
+
+/// How a titled window handles clicks while it or the app is not active. By default, as everywhere on macOS, a click
+/// in the content of such a window only brings it forward. A window that takes the first click lets that click reach
+/// the control under it too, and marks it as activating until the next click or key press.
+struct ClickRouting: Equatable {
+    enum Outcome: Equatable {
+        /// The event goes to the window as usual.
+        case deliver
+        /// The window comes forward with the keyboard and the click goes to the control under it.
+        case bringForwardAndDeliver
+        /// The window comes forward with the keyboard; the click goes nowhere.
+        case bringForwardOnly
+        /// The rest of a click that only brought the window forward.
+        case drop
+    }
+
+    let takesFirstClick: Bool
+    private(set) var swallowing = false
+    private(set) var activating = false
+
+    init(takesFirstClick: Bool) {
+        self.takesFirstClick = takesFirstClick
+    }
+
+    /// Clicks in the title bar always act, so the window can be dragged or closed with its first click.
+    mutating func route(_ type: NSEvent.EventType, inContent: Bool, windowIsKey: Bool, appIsActive: Bool) -> Outcome {
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if windowIsKey && appIsActive {
+                swallowing = false
+                activating = false
+                return .deliver
+            }
+            if takesFirstClick || !inContent {
+                swallowing = false
+                activating = inContent
+                return .bringForwardAndDeliver
+            }
+            swallowing = true
+            activating = false
+            return .bringForwardOnly
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            guard swallowing else { return .deliver }
+            swallowing = false
+            return .drop
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            return swallowing ? .drop : .deliver
+        case .keyDown:
+            activating = false
+            return .deliver
+        default:
+            return .deliver
+        }
     }
 }
 
@@ -164,10 +224,11 @@ struct ScrollingMiddleStack<Top: View, Middle: View, Bottom: View>: View {
     }
 }
 
-/// The hosting view of a titled window. A click on a control acts at once, also while the window or the app
-/// is not yet active, instead of only bringing the window forward.
-final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+/// The hosting view of a titled window. It takes the click that brings its window forward only when the window does.
+final class TitledHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        (window as? TitledWindow)?.clicks.takesFirstClick ?? false
+    }
 }
 
 /// Reports the ideal size of a window's content, so the window can fit it.
@@ -190,27 +251,31 @@ struct FittedContent<Content: View>: View {
 /// A window with a title bar and a close button around a SwiftUI view, for setup, settings and rules.
 /// It takes the size of its content, opens centred on the display Airglide is on, stays inside that display's
 /// visible area when its content changes height, and tells the content how much height the display leaves.
-/// A click on a control acts even before the window has the keyboard.
+/// Only a window made to take the first click lets the click that brings it forward act on a control.
 @MainActor
 final class TitledWindow: NSWindow {
-    /// The content height the display leaves below the title bar.
+    /// The content height the display leaves below the title bar, and whether a click is the one that activated.
     let room = WindowRoom()
+    /// How clicks are handled while the window or the app is not active.
+    private(set) var clicks = ClickRouting(takesFirstClick: false)
     /// The display the window opens on.
     private weak var home: NSScreen?
     /// Whether the window has been placed on its display since it was last presented.
     private var placed = false
 
     /// Builds the window for the display `screen`; `present()` shows it. The content gets the window's room.
-    static func make<Content: View>(title: String, on screen: NSScreen?,
+    /// With `firstClick`, the click that brings the window forward also acts on the control under it.
+    static func make<Content: View>(title: String, on screen: NSScreen?, firstClick: Bool = false,
                                     content: (WindowRoom) -> Content) -> TitledWindow {
         let window = TitledWindow(contentRect: CGRect(x: 0, y: 0, width: 480, height: 320),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = title
         window.isReleasedWhenClosed = false
+        window.clicks = ClickRouting(takesFirstClick: firstClick)
         window.home = screen ?? NSScreen.main
         window.updateRoom()
         let view = content(window.room)
-        let host = FirstClickHostingView(rootView: FittedContent(content: view) { [weak window] size in
+        let host = TitledHostingView(rootView: FittedContent(content: view) { [weak window] size in
             window?.fit(size)
         })
         // Gives the content's ideal size before the window is shown, so it opens at its final size.
@@ -261,14 +326,16 @@ final class TitledWindow: NSWindow {
         if target != frame { setFrame(target, display: isVisible) }
     }
 
-    /// The first click on a window that is not key makes it key before the click goes to the control under it,
-    /// so the control acts on that click.
+    /// A click on a window that is not key makes it key first. In a window that takes the first click the click
+    /// then goes on to the control under it; otherwise, in the content, it goes nowhere.
     override func sendEvent(_ event: NSEvent) {
-        let clicks: [NSEvent.EventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        if clicks.contains(event.type), !isKeyWindow || !NSApp.isActive {
-            bringForward()
-        }
-        super.sendEvent(event)
+        let mouse: [NSEvent.EventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp,
+                                          .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let inContent = mouse.contains(event.type) && contentLayoutRect.contains(event.locationInWindow)
+        let outcome = clicks.route(event.type, inContent: inContent, windowIsKey: isKeyWindow, appIsActive: NSApp.isActive)
+        room.activatingClick = clicks.activating
+        if outcome == .bringForwardAndDeliver || outcome == .bringForwardOnly { bringForward() }
+        if outcome == .deliver || outcome == .bringForwardAndDeliver { super.sendEvent(event) }
     }
 
     private var visibleArea: CGRect {

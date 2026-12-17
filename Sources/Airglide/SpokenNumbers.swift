@@ -249,6 +249,66 @@ enum SpokenSum {
     }
 }
 
+/// A chart of spoken numbers: "make a bar chart of 4, 8, 15, 16 and 23", "draw a pie chart of 30 and 70", or with a
+/// label before each number, "make a bar chart of Monday 40 Tuesday 90". Without labels the bars are numbered 1 to n.
+enum SpokenChart {
+    /// The chart command, or nil when the words are not two to eight numbers, each with or without a label.
+    static func command(_ request: String) -> MacCommand? {
+        let words = SpokenNumbers.core(request)
+        guard words.count >= 6, words.count <= 60,
+              ["make", "draw", "create", "plot", "show", "give"].contains(words[0]) else { return nil }
+        var index = 1
+        if index < words.count, words[index] == "me" { index += 1 }
+        guard index < words.count, ["a", "an"].contains(words[index]) else { return nil }
+        index += 1
+        var kind = MacCommand.Kind.bar
+        if index < words.count {
+            switch words[index] {
+            case "bar": index += 1
+            case "pie", "pi": kind = .pie; index += 1
+            case "donut", "doughnut": kind = .donut; index += 1
+            default: break
+            }
+        }
+        guard index + 1 < words.count, ["chart", "graph"].contains(words[index]),
+              ["of", "for", "with", "showing"].contains(words[index + 1]) else { return nil }
+        let body = Array(words[(index + 2)...])
+        // Runs of number words and runs of other words, in order. Separators belong to the numbers.
+        var runs: [(numbers: Bool, words: [String])] = []
+        for word in body {
+            let number = SpokenNumbers.isNumberWord(word) || [",", "and", "a"].contains(word)
+            if let lastRun = runs.last, lastRun.numbers == number {
+                runs[runs.count - 1].words.append(word)
+            } else {
+                runs.append((number, [word]))
+            }
+        }
+        var labels: [String] = []
+        var values: [Decimal] = []
+        if runs.count == 1, runs[0].numbers {
+            guard let numbers = SpokenNumbers.numbers(runs[0].words) else { return nil }
+            values = numbers
+            labels = values.indices.map { String($0 + 1) }
+        } else {
+            guard runs.count % 2 == 0 else { return nil }
+            for pair in stride(from: 0, to: runs.count, by: 2) {
+                let label = runs[pair].words
+                guard !runs[pair].numbers, runs[pair + 1].numbers, label.count <= 3,
+                      label.allSatisfy({ word in word.allSatisfy { $0.isLetter || $0 == "'" } }),
+                      let numbers = SpokenNumbers.numbers(runs[pair + 1].words), numbers.count == 1 else { return nil }
+                labels.append(label.map { String($0.prefix(1)).uppercased() + String($0.dropFirst()) }.joined(separator: " "))
+                values.append(numbers[0])
+            }
+        }
+        guard (2...8).contains(values.count), values.allSatisfy({ $0 >= 0 && $0 <= 1_000_000_000_000 }),
+              values.contains(where: { $0 > 0 }) else { return nil }
+        let named = runs.count == 1 ? values.map(SpokenNumbers.text) : labels
+        let title = named.dropLast().joined(separator: ", ") + " and " + (named.last ?? "")
+        return MacCommand(action: kind, title: title, labels: labels,
+                          values: values.map { NSDecimalNumber(decimal: $0).doubleValue })
+    }
+}
+
 /// Keys to press in Calculator, as "press 7, 8, 9", "press seven eight nine" or "enter 2 plus 2 equals" say them.
 enum CalculatorKeys {
     private static let signs: [([String], Character)] = [

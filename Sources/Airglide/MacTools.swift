@@ -44,7 +44,8 @@ struct MacCommand: Codable {
         default:
             let expression = request.hasPrefix("calculate ") ? String(request.dropFirst(10)) : request
             guard let value = try? MacTools.expression(expression) else {
-                // A sum said in words is answered here, with no model.
+                // Spoken numbers draw a chart, and a sum said in words is answered, both with no model.
+                if let chart = SpokenChart.command(words) { return chart }
                 return SpokenSum.answer(words).map { MacCommand(action: .answer, text: $0) }
             }
             return MacCommand(action: .calculate, text: value)

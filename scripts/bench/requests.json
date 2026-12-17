@@ -230,7 +230,8 @@
       "setup": {},
       "expect": {
         "front_app": "Preview",
-        "output_file": "(?i)^bar chart .*\\.png$"
+        "output_file": "(?i)^bar chart .*\\.png$",
+        "calls": 0
       },
       "model_expect": {
         "action": "chart",

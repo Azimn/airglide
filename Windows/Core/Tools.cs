@@ -35,6 +35,14 @@ partial class Tools
     /// Tests point this at a scratch folder.
     public static string? OutputFolder { get; set; }
 
+    /// The folders "show my files" looks in: the output folder, and the Airglide folder in the person's profile
+    /// that holds movie exports, clocks and drafts. With the output pointed at a scratch folder, only that one.
+    public static IEnumerable<string> SavedFolders() => OutputFolder is { } scratch ? new[] { scratch } : new[]
+    {
+        Path.Combine(Downloads, "Airglide"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Airglide"),
+        ProductivityTools.DefaultFolder
+    };
+
     /// Where charts, notes, captures and drawings are saved.
     public static string AirglideOutputFolder()
     {
@@ -50,11 +58,10 @@ partial class Tools
         var note = Regex.Match(words, @"(?i)^(?:please )?write a note (?:saying|that says) +", RegexOptions.CultureInvariant);
         if (note.Success) return new("document", Title: "Notes", Text: words[note.Length..]);
         string request = words.ToLowerInvariant().Trim('.', '!', '?', ' ');
+        // "Show my files" shows the newest file of all, "show my diagrams" the newest diagram.
+        if (SavedFiles.Spoken(request) is { } saved) return saved == SavedFiles.Files ? new("reveal") : new("reveal", Text: saved.Name);
         switch (request)
         {
-            case "show my files": case "show the files": case "show in explorer": case "show in file explorer":
-            case "show my files in explorer": case "show my files in file explorer":
-                return new("reveal");
             case "make it a donut chart": case "change it to a donut chart": case "make it a pie chart":
                 return new("donut");
             case "make it a bar chart": case "change it to a bar chart":

@@ -67,8 +67,11 @@ partial class Tools
                     message = $"Opened {title} in Notepad";
                     break;
                 case "reveal":
-                    await Launch("explorer.exe", RevealFolder(), desktop, token);
-                    message = "Here are your files";
+                    // The newest file of the kind asked for, selected in File Explorer.
+                    var saved = SavedFiles.Kind(step.Text);
+                    FileReveal.Select(saved.Newest(SavedFolders()) ?? throw new UserIssue(saved.None));
+                    if (await FileReveal.Shown(token) is var explorer and not 0) desktop.MarkWindow(explorer);
+                    message = saved.Shown;
                     break;
                 case "calculate":
                     var (expression, result) = KeepCalculation(step);

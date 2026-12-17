@@ -151,6 +151,7 @@ final class ShortcutTests: XCTestCase {
 
     @MainActor
     func testBuiltInShortcutsNeedNoModel() async throws {
+        try XCTSkipIf(AXIsProcessTrusted(), "With Accessibility these requests would press keys on this desktop.")
         let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
         defer { session.stop() }
         session.launchSettings = Settings()
@@ -159,9 +160,7 @@ final class ShortcutTests: XCTestCase {
             session.submit(request, spoken: true)
             XCTAssertNotEqual(session.status, "Choose a model in Settings to continue.", request)
             await session.current.task?.value
-            if !AXIsProcessTrusted() {
-                XCTAssertEqual(session.current.error, ShortcutRequest.needsAccessibility, request)
-            }
+            XCTAssertEqual(session.current.error, ShortcutRequest.needsAccessibility, request)
         }
         // Dictation that only starts like a shortcut still needs a model.
         session.status = ""

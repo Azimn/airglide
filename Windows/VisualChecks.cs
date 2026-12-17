@@ -71,6 +71,26 @@ static class VisualChecks
     static ChartData Sample(string kind) =>
         new(new Step(kind, Title: "Visitors", Labels: new[] { "May", "June", "July" }, Values: new[] { 32d, 45d, 18d }), null);
 
+    /// A point on the middle line of one ring segment or pie wedge, at a distance from the centre.
+    static CGPoint InSegment(ChartArt art, int index, double radius)
+    {
+        var (from, to) = art.Segments()[index];
+        double angle = (from + to) * Math.PI - Math.PI / 2;
+        return new(ChartArt.Centre.X + radius * Math.Cos(angle), ChartArt.Centre.Y + radius * Math.Sin(angle));
+    }
+
+    /// Whether a chart window's picture has a colour at a point of the chart canvas.
+    static bool Shows(System.Windows.Media.Imaging.BitmapSource image, CGPoint at, string hex, int tolerance = 40)
+    {
+        double scale = Math.Min(image.PixelWidth / ChartArt.Canvas.Width, image.PixelHeight / ChartArt.Canvas.Height);
+        int x = (int)((image.PixelWidth - ChartArt.Canvas.Width * scale) / 2 + at.X * scale);
+        int y = (int)((image.PixelHeight - ChartArt.Canvas.Height * scale) / 2 + at.Y * scale);
+        var pixel = new byte[4];
+        new System.Windows.Media.Imaging.FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0).CopyPixels(new Int32Rect(x, y, 1, 1), pixel, 4, 0);
+        Hex.TryParse(hex, out var c);
+        return Math.Abs(pixel[2] - c.R) <= tolerance && Math.Abs(pixel[1] - c.G) <= tolerance && Math.Abs(pixel[0] - c.B) <= tolerance;
+    }
+
     [Check]
     static void EachChartKindRendersAtTheExpectedSize()
     {
@@ -99,6 +119,18 @@ static class VisualChecks
         var middle = VisualScene.ArcPoint(new(new(248, 356.5), 158, 0, 1, new("#000000", 1)), (first.From + first.To) / 2);
         Checks.Check(rendered.Size == new CGSize(1560, 930) && Near(image, middle.X * 1.5, middle.Y * 1.5, ChartArt.Colors[0]) &&
             Near(image, 248 * 1.5, 250 * 1.5, "#111B2D", 24), "Donut chart renders to a 1560 × 930 PNG with an open centre");
+
+        var pie = new ChartArt(Sample("pie"));
+        var hole = image;
+        rendered = ChartArtRenderer.RenderPNG(pie);
+        Keep("chart-pie.png", rendered.Data);
+        image = Png.Decode(rendered.Data);
+        var (centre, inner, rim) = (ChartArt.Centre, InSegment(pie, 0, 60), InSegment(pie, 0, 175));
+        Note($"Pie chart {rendered.Size.Width}x{rendered.Size.Height}, wedges {pie.Wedges().Count} from the centre, radius {ChartArt.PieRadius}");
+        Checks.Check(rendered.Size == new CGSize(1560, 930) && Near(image, centre.X * 1.5, centre.Y * 1.5, ChartArt.Colors[0], 60) &&
+            !Near(image, centre.X * 1.5, centre.Y * 1.5, "#111B2D", 60) && Near(image, inner.X * 1.5, inner.Y * 1.5, ChartArt.Colors[0]) &&
+            Near(image, rim.X * 1.5, rim.Y * 1.5, ChartArt.Colors[0]) && Near(hole, inner.X * 1.5, inner.Y * 1.5, "#111B2D", 24),
+            "Pie chart renders to a 1560 × 930 PNG filled to its centre, where the donut stays open");
 
         var profile = new ElevationPoint[] { new(0, 120), new(10, 540), new(22.5, 1160), new(35, 720), new(46.9, 180) };
         var bands = new OverlayBand[] { new("Day 1", "4h 30m", 0, 17), new("Day 2", "5h 10m", 17, 35), new("Day 3", "6h 00m", 35, 42) };
@@ -205,12 +237,16 @@ static class VisualChecks
             var second = await tools.Perform(Tools.Direct("make it a pie chart")!, desktop, default);
             await Task.Delay(150);
             var files = Directory.GetFiles(tools.Folder!, "*.png");
-            Checks.Check(Views().Count == 1 && Views()[0] == views[0] && tools.LastChart is { Action: "donut" } chart &&
+            var shown = tools.LastImage!;
+            var art = new ChartArt(tools.LastChart!);
+            Checks.Check(Views().Count == 1 && Views()[0] == views[0] && tools.LastChart is { Action: "pie" } chart &&
                 chart.Values.SequenceEqual(new[] { 32d, 45d }) && chart.Labels.SequenceEqual(new[] { "May", "June" }) &&
-                second.Message == first.Message && tools.Context.Contains("\"donut\""),
-                "“Make it a pie chart” replaces the bar chart in the same window and keeps its data");
+                second.Message == first.Message && tools.Context.Contains("\"pie\"") && Views()[0].Content is Image { Source: var source } &&
+                source == shown && !Shows(shown, ChartArt.Centre, "#111B2D", 40) && Shows(shown, InSegment(art, 0, 60), ChartArt.Colors[0]),
+                "“Make it a pie chart” replaces the bar chart in the same window with a filled pie and keeps its data");
             Checks.Check(files.Length == 2 && files.All(f => Png.Size(File.ReadAllBytes(f)) == (1560, 930)) &&
-                files.Count(f => Path.GetFileName(f).StartsWith("Bar chart")) == 1, "Each revision is saved as its own 1560 × 930 PNG");
+                files.Count(f => Path.GetFileName(f).StartsWith("Bar chart")) == 1 && files.Count(f => Path.GetFileName(f).StartsWith("Pie chart")) == 1,
+                "Each revision is saved as its own 1560 × 930 PNG");
 
             var draft = tools.DraftChart("reviewer@example.com");
             string mail = File.ReadAllText(draft.DraftURL);
@@ -226,7 +262,7 @@ static class VisualChecks
             var copy = tools.Fork();
             await copy.Perform(new Step("bar"), desktop, default);
             await Task.Delay(100);
-            Checks.Check(Views().Count == 2 && tools.LastChart?.Action == "donut" && copy.LastChart?.Action == "bar",
+            Checks.Check(Views().Count == 2 && tools.LastChart?.Action == "pie" && copy.LastChart?.Action == "bar",
                 "A parallel worker revises its own copy of the chart");
         }
         finally

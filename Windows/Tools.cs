@@ -56,7 +56,7 @@ partial class Tools
         {
             switch (step.Action)
             {
-                case "bar": case "donut":
+                case "bar": case "pie": case "donut":
                     var chart = Chart(step);
                     var rendered = ChartArtRenderer.RenderPNG(new ChartArt(chart));
                     KeepChart(step, chart, rendered.Data);

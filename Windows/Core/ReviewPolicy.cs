@@ -544,7 +544,7 @@ static partial class ReviewPolicy
         return Evaluate(new Step("click", Message: controlLabel), controlLabel, merged);
     }
 
-    /// Reviews one of the local tools: bar, donut, document, reveal, calculate or answer.
+    /// Reviews one of the local tools: bar, pie, donut, document, reveal, calculate or answer.
     public static ReviewDecision EvaluateCommand(Step command, ReviewContext context)
     {
         bool local = context.AutomaticActionsEnabled || context.Provider == Profile.Tools ||
@@ -552,6 +552,7 @@ static partial class ReviewPolicy
         switch (command.Action)
         {
             case "bar":
+            case "pie":
             case "donut":
             case "document":
             case "summary":
@@ -562,6 +563,7 @@ static partial class ReviewPolicy
                 string changeDescription = command.Action switch
                 {
                     "bar" => $"Create bar chart “{command.Title ?? "Bar chart"}” in Downloads\\Airglide",
+                    "pie" => $"Create pie chart “{command.Title ?? "Pie chart"}” in Downloads\\Airglide",
                     "donut" => $"Create donut chart “{command.Title ?? "Donut chart"}” in Downloads\\Airglide",
                     "document" or "summary" => $"Write local note “{command.Title ?? "Notes"}” in Notepad",
                     _ => "Open Airglide output folder in File Explorer"
@@ -732,7 +734,7 @@ static partial class ReviewPolicy
 
     static string Progress(string tool) => tool switch
     {
-        "bar" or "donut" => "Drawing chart",
+        "bar" or "pie" or "donut" => "Drawing chart",
         "document" => "Writing in Notepad",
         "reveal" => "Opening files in File Explorer",
         "calculate" => "Entering calculation",

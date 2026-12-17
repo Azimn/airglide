@@ -107,6 +107,72 @@ struct KeyShortcut: Equatable, Sendable {
     }
 }
 
+/// What a shortcut visibly does that Airglide can check after pressing it.
+enum ShortcutEffect: Equatable {
+    case newTab, closed, newWindow, otherTab, pageMoved
+
+    /// Whether the app's windows show the effect. A tab bar that cannot be read counts as one tab, since a window with
+    /// one tab often hides its bar. A window that changed its title counts too, as a new tab or another tab does.
+    func seen(from before: WindowShape, to after: WindowShape?) -> Bool {
+        guard let after else { return self == .closed }
+        let titled = after.title != before.title
+        let tabs = (before: before.tabs ?? 1, after: after.tabs ?? 1)
+        switch self {
+        case .newTab: return tabs.after > tabs.before || after.windows > before.windows || titled
+        case .closed: return tabs.after < tabs.before || after.windows < before.windows || titled
+        case .newWindow: return after.windows > before.windows || titled
+        case .otherTab: return titled
+        case .pageMoved: return false
+        }
+    }
+
+    /// The end of "Sent ⌘T to Safari, but …" when the check saw nothing happen.
+    var unseen: String {
+        switch self {
+        case .newTab: return "no new tab opened"
+        case .closed: return "nothing closed"
+        case .newWindow: return "no new window opened"
+        case .otherTab: return "the tab didn’t change"
+        case .pageMoved: return "the page didn’t move"
+        }
+    }
+}
+
+/// What Airglide saw after pressing a shortcut.
+enum KeyOutcome: Equatable {
+    /// The shortcut did what it is for.
+    case confirmed
+    /// It could be checked, and nothing happened.
+    case unseen
+    /// Nothing cheap can tell whether it worked.
+    case unchecked
+}
+
+extension KeyShortcut {
+    /// What pressing it visibly does, or nil when nothing can be checked cheaply, as for copy or undo.
+    var effect: ShortcutEffect? {
+        switch text {
+        case "cmd+t": return .newTab
+        case "cmd+w", "cmd+shift+w": return .closed
+        case "cmd+n": return .newWindow
+        case "ctrl+tab", "ctrl+shift+tab": return .otherTab
+        case "pagedown", "pageup", "home", "end": return .pageMoved
+        default: return nil
+        }
+    }
+
+    /// The reply after pressing it in an app: "Pressed" only when the check saw it work, a plain "Sent" when nothing
+    /// can check it, and a failure that says so when it was checked and nothing happened.
+    func reply(in app: String, outcome: KeyOutcome) throws -> String {
+        let keys = combination ? symbols : name
+        switch outcome {
+        case .confirmed: return "Pressed \(keys) in \(app)"
+        case .unchecked: return "Sent \(keys) to \(app)"
+        case .unseen: throw UserIssue("Sent \(keys) to \(app), but \(effect?.unseen ?? "nothing changed").")
+        }
+    }
+}
+
 /// A short spoken request that one shortcut in the front app answers, such as “close this tab” or “copy that”.
 /// Only the whole request counts, so “copy the chart into an email” or “save the diagram as png” stay as they were.
 struct ShortcutRequest: Equatable {

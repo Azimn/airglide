@@ -64,6 +64,22 @@ jobs:
               throw "Windows checks failed on run $run"
             }
           }
+      - name: Time a cold start of the portable build
+        run: |
+          # The published app starts once with --timings and plays the offline preview. Its log holds CI-runner numbers.
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $log = "$PWD/artifacts/timings-cold-start.txt"
+          Set-Content $log "# CI-runner numbers: first start of the published portable build on a GitHub windows-2022 VM, with --demo"
+          # Airglide keeps the file open while it runs, so it is read with sharing allowed.
+          function Read-Log { $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $stream).ReadToEnd() } finally { $stream.Dispose() } }
+          $app = Start-Process ./dist/Airglide.exe -ArgumentList "--demo", "--timings", $log -PassThru
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while ($clock.Elapsed.TotalSeconds -lt 60 -and (Read-Log) -notmatch 'req=1 sent.+reply') { Start-Sleep -Milliseconds 250 }
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          $text = Read-Log
+          Write-Output $text
+          if ($text -notmatch 'mark=visible ms_since_process_start=\d+') { throw "The portable build wrote no mark for its first frame" }
+          if ($text -notmatch 'req=1 sent.+reply') { throw "The offline preview has no summary line" }
       - name: Print the measurements and small previews of the pictures
         if: always() && startsWith(github.ref, 'refs/heads/claude/')
         run: |

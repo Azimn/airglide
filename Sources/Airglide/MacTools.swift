@@ -11,7 +11,7 @@ extension FileManager {
 
 struct MacCommand: Codable {
     enum Kind: String, Codable {
-        case bar, donut, document, reveal, calculate, answer
+        case bar, donut, document, reveal, calculate, open, answer
 
         var progress: String {
             switch self {
@@ -19,6 +19,7 @@ struct MacCommand: Codable {
             case .document: return "Writing in TextEdit"
             case .reveal: return "Opening files in Finder"
             case .calculate: return "Entering calculation"
+            case .open: return "Opening app"
             case .answer: return "Answering"
             }
         }
@@ -55,10 +56,11 @@ struct MacCommand: Codable {
     Bar chart: {"action":"bar","title":"Visitors","labels":["Mon","Tue"],"values":[40,90]}
     Donut or pie chart: {"action":"donut","title":"Visits","labels":["North","South"],"values":[80,20]}
     For a chart revision preserve the title, labels and values unless the user changes them.
-    Write or summarize in TextEdit: {"action":"document","title":"Title","text":"Actual complete prose for the requested document."}
+    Write or summarize in TextEdit, only when asked to write: {"action":"document","title":"Title","text":"Actual complete prose for the requested document."}
     Use previous data for follow-ups. Include only supplied facts. Omit invented dates, signatures, placeholders and markdown.
     Show files or folder in Finder: {"action":"reveal"}
     Use Calculator: {"action":"calculate","text":"45*9"} (digits and + - * / only, no equals).
+    Open or switch to an app by name: {"action":"open","text":"Calculator"}
     Other: {"action":"answer","text":"Short reply"}
     """
 }
@@ -175,12 +177,29 @@ final class MacTools {
             guard AXIsProcessTrusted() && CGPreflightPostEventAccess() else { return result }
             try await Calculator.enter(expression, display: display, point: point)
             return "Calculated \(expression)"
+        case .open:
+            guard side == nil else { throw UserIssue("Opening an app requires foreground mode.") }
+            let target = try Self.app(command.text ?? "")
+            let app = try await target.open(display: display)
+            lastOutput = nil
+            lastImage = nil
+            markWindow(app, on: display, point: point)
+            return "Opened \(target.name)"
         case .answer:
             lastOutput = command
             lastImage = nil
             try side?.show(command)
             return command.text ?? "Try a chart, a document or a calculation."
         }
+    }
+
+    static func app(_ name: String, catalog: AppCatalog? = nil) throws -> AppTarget {
+        let name = name.replacingOccurrences(of: #"\.app$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let target = try AppTarget.resolveOrFail("open " + name, catalog: catalog) else {
+            throw UserIssue("Say which app to open.")
+        }
+        return target
     }
 
     nonisolated static func expression(_ text: String) throws -> String {

@@ -555,7 +555,7 @@ enum ReviewPolicy {
 
     static func evaluate(command: MacCommand, context: ReviewContext) -> ReviewDecision {
         switch command.action {
-        case .answer:
+        case .answer, .open:
             return .allow(notice: nil)
         case .bar, .donut, .document, .reveal:
             // Local file creation / export / Finder reveal:
@@ -570,7 +570,7 @@ enum ReviewPolicy {
                 changeDescription = "Write local note “\(command.title ?? "Notes")” in TextEdit"
             case .reveal:
                 changeDescription = "Open Airglide output folder in Finder"
-            case .calculate, .answer:
+            case .calculate, .open, .answer:
                 changeDescription = command.action.progress
             }
             if context.automaticActionsEnabled || context.provider == .tools || context.provider == .demo {

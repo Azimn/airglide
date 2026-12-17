@@ -108,6 +108,20 @@ final class Adapters: XCTestCase {
     }
 
     @MainActor
+    func testPlannerOpensAppsInsteadOfWritingADocument() throws {
+        XCTAssertTrue(MacCommand.instructions.contains(#""action":"open""#))
+        let command = try JSONDecoder().decode(MacCommand.self, from: Data(#"{"action":"open","text":"Calculator"}"#.utf8))
+        XCTAssertEqual(command.action, .open)
+        let calculator = AppEntry(name: "Calculator", bundle: "com.apple.calculator",
+                                  url: URL(fileURLWithPath: "/System/Applications/Calculator.app"),
+                                  aliases: ["calc"], isInstalled: true)
+        let catalog = AppCatalog.merged(installed: [calculator], running: [], known: AppCatalog.builtInKnown)
+        XCTAssertEqual(try MacTools.app("Calculator", catalog: catalog).bundle, "com.apple.calculator")
+        XCTAssertEqual(try MacTools.app("calculator.app", catalog: catalog).bundle, "com.apple.calculator")
+        XCTAssertThrowsError(try MacTools.app(" ", catalog: catalog))
+    }
+
+    @MainActor
     func testCalculatorAllowsOnlyArithmetic() throws {
         XCTAssertEqual(try MacTools.expression("97 * 12"), "97*12")
         XCTAssertThrowsError(try MacTools.expression("1+2=3"))

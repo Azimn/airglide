@@ -242,6 +242,18 @@ final class ListeningTests: XCTestCase {
         XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
         session.stop()
     }
+
+    func testFinalWithTheSameWordsDoesNotRestartThePause() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Can you hear me?")
+        try await mic.sound(0.004, for: .milliseconds(500))
+        mic.final("Can you hear me?")
+        try await mic.sound(0.004, for: .milliseconds(600))
+        // Due 0.8 s after the words, not 0.8 s after the final.
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(fragments, [])
+        session.stop()
+    }
 }
 
 /// Plays levels and partial transcripts on a simulated clock, 20 ms at a time.
@@ -455,6 +467,59 @@ final class VoiceEndpointTests: XCTestCase {
         line.partial("notes app")
         line.silence(for: 2000)
         XCTAssertEqual(line.commands, ["open the notes app"])
+    }
+
+    func testFinalThatAddsNoWordsKeepsThePauseRunning() {
+        for final in ["open notes", "Open notes."] {
+            var line = Timeline()
+            line.partial("open notes")
+            line.silence(for: 500)
+            line.partial(final, final: true)
+            line.silence(for: 2000)
+            XCTAssertEqual(line.commands, [final])
+            XCTAssertEqual(line.submittedAt, [.milliseconds(800)], "Due from the words, not from the final at 500 ms.")
+        }
+    }
+
+    func testFinalWithNewWordsMovesThePause() {
+        var line = Timeline()
+        line.partial("open")
+        line.silence(for: 500)
+        line.partial("open notes", final: true)
+        line.silence(for: 2000)
+        XCTAssertEqual(line.commands, ["open notes"])
+        XCTAssertEqual(line.submittedAt, [.milliseconds(1300)])
+    }
+
+    func testDeadlineAroundAFinal() {
+        let start = ContinuousClock.now
+        let pause = VoiceEndpoint.Timing().pause
+        var endpoint = VoiceEndpoint()
+        XCTAssertTrue(endpoint.hear("open notes", at: start))
+        XCTAssertFalse(endpoint.hear("open notes", at: start + .milliseconds(500), final: true))
+        XCTAssertEqual(endpoint.text, "open notes")
+        XCTAssertEqual(endpoint.deadline, start + pause)
+        // The recognizer's next transcript starts empty. New words extend the request and the pause.
+        XCTAssertTrue(endpoint.hear("and write hello", at: start + .milliseconds(900)))
+        XCTAssertEqual(endpoint.text, "open notes and write hello")
+        XCTAssertEqual(endpoint.deadline, start + .milliseconds(900) + pause)
+        XCTAssertTrue(endpoint.hear("and write hello world", at: start + .milliseconds(1200), final: true))
+        XCTAssertEqual(endpoint.deadline, start + .milliseconds(1200) + pause)
+        // New sound still holds the request open.
+        endpoint.heardSound(at: start + .milliseconds(1500))
+        XCTAssertEqual(endpoint.deadline, start + .milliseconds(1500) + pause)
+    }
+
+    func testWhisperUtterancesAreDueAtOnce() {
+        // Whisper hands over each utterance after its own pause, dated back by that pause.
+        let now = ContinuousClock.now
+        let pause = VoiceEndpoint.Timing().pause
+        var endpoint = VoiceEndpoint()
+        XCTAssertTrue(endpoint.hear("open the notes app", at: now - pause, final: true))
+        XCTAssertEqual(endpoint.deadline, now)
+        XCTAssertTrue(endpoint.hear("and write hello", at: now + .seconds(2) - pause, final: true))
+        XCTAssertEqual(endpoint.text, "open the notes app and write hello")
+        XCTAssertEqual(endpoint.deadline, now + .seconds(2))
     }
 
     func testCompleteShortCommandRunsAfterThePause() {

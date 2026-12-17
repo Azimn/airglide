@@ -93,6 +93,7 @@ struct VoiceEndpoint {
             return false
         }
         guard words != segment || final else { return false }
+        let before = TaskCompleteness.words(text)
         // A recognizer can start its transcript over after a pause. Keep what it dropped.
         // Words already judged unfinished are settled, so new words that do not extend them follow them.
         let settled = judgedAt != nil && judgedAt == changedAt
@@ -107,6 +108,9 @@ struct VoiceEndpoint {
             consumed = []
         }
         if startedAt == nil { startedAt = now }
+        // A final or a revision that only confirms the words already heard is no new speech:
+        // the pause keeps running from the last real change.
+        if changedAt != nil && TaskCompleteness.words(text) == before { return false }
         changedAt = now
         return true
     }

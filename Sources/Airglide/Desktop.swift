@@ -176,7 +176,7 @@ struct Desktop {
                 try Task.checkCancellation()
                 try validateTarget(pid: pid, takeover: takeover)
                 takeover?.recordSyntheticInput()
-                try sendKey(code, modifiers: modifiers)
+                try await pressKey(code, modifiers: modifiers, for: pid)
                 if count + 1 < repeatCount {
                     try await Task.sleep(for: .milliseconds(16))
                 }
@@ -483,16 +483,18 @@ struct Desktop {
     /// So the app is asked to take the keyboard and given a short while. If it still does not have it, nothing is
     /// posted.
     @MainActor
-    private func giveKeyboard(to pid: pid_t) async throws {
+    func giveKeyboard(to pid: pid_t) async throws {
         let deadline = ContinuousClock.now + Self.keyboardWait
         var asked = false
         while true {
             // When the keyboard's owner cannot be told, the front app check above stands.
             if driver.keyboardFocusPID().map({ $0 == pid }) ?? true { return }
             guard ContinuousClock.now < deadline else {
+                KeyReport.write("gave up", code: 0, modifiers: [], pid: pid, note: "the app never took the keyboard")
                 throw UserIssue("Couldn’t bring \(driver.appName(pid: pid) ?? "the app") to the front, so nothing was pressed.")
             }
             if !asked {
+                KeyReport.write("asking the app to take the keyboard", code: 0, modifiers: [], pid: pid)
                 driver.bringToFront(pid: pid)
                 asked = true
             }
@@ -509,6 +511,17 @@ struct Desktop {
         let shapeBefore = effect.map { $0 != .pageMoved } == true ? driver.windowShape(pid: pid) : nil
         let pixelsBefore = effect == .pageMoved && driver.isScreenCaptureAuthorized() ? (try? await thumbnail()) ?? [] : []
         try await perform(shortcut.input, for: pid, takeover: takeover)
+        let outcome = try await check(effect, shapeBefore: shapeBefore, pixelsBefore: pixelsBefore, pid: pid, takeover: takeover)
+        if let code = DesktopKeyCode.code(for: shortcut.key) {
+            KeyReport.write("checked", code: code, modifiers: shortcut.modifiers, pid: pid,
+                            note: "check \(effect.map { "\($0)" } ?? "none") saw \(outcome)")
+        }
+        return outcome
+    }
+
+    @MainActor
+    private func check(_ effect: ShortcutEffect?, shapeBefore: WindowShape?, pixelsBefore: [UInt8], pid: pid_t,
+                       takeover: HumanTakeoverMonitor?) async throws -> KeyOutcome {
         guard let effect else { return .unchecked }
         if effect == .pageMoved {
             guard !pixelsBefore.isEmpty else { return .unchecked }
@@ -526,6 +539,31 @@ struct Desktop {
             if effect.seen(from: before, to: driver.windowShape(pid: pid)) { return .confirmed }
             if ContinuousClock.now >= deadline { return .unseen }
         }
+    }
+
+    /// Presses a key as a keyboard does: each modifier key goes down first and comes up last, and the key stays down
+    /// for a moment, so an app that reads the modifier state or the key's timing sees an ordinary keystroke.
+    /// The modifiers are released even when the press fails or is stopped.
+    @MainActor
+    private func pressKey(_ code: CGKeyCode, modifiers: KeyModifiers, for pid: pid_t) async throws {
+        KeyReport.write("before", code: code, modifiers: modifiers, pid: pid)
+        var held: KeyModifiers = []
+        var pressed: [CGKeyCode] = []
+        defer {
+            for key in KeyStroke.modifierKeys.reversed() where pressed.contains(key.code) {
+                held.remove(key.modifier)
+                try? driver.postKeyUp(code: key.code, modifiers: held, units: [])
+            }
+        }
+        for key in KeyStroke.modifierKeys where modifiers.contains(key.modifier) {
+            held.insert(key.modifier)
+            try driver.postKeyDown(code: key.code, modifiers: held, units: [])
+            pressed.append(key.code)
+        }
+        try driver.postKeyDown(code: code, modifiers: modifiers, units: [])
+        try? await Task.sleep(for: KeyStroke.hold)
+        try driver.postKeyUp(code: code, modifiers: modifiers, units: [])
+        KeyReport.write("after", code: code, modifiers: modifiers, pid: pid)
     }
 
     @MainActor

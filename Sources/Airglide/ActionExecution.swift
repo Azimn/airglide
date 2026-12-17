@@ -428,6 +428,12 @@ struct HumanTakeoverEvent: Equatable, Sendable {
 protocol HumanInputProbe: Sendable {
     @MainActor func currentPointerLocation() -> CGPoint?
     @MainActor func secondsSinceLastHardwareInput() -> Double?
+    /// Whether Return or keypad Enter, the keys that send a typed request, is down now.
+    @MainActor func submitKeyIsDown() -> Bool
+}
+
+extension HumanInputProbe {
+    @MainActor func submitKeyIsDown() -> Bool { false }
 }
 
 struct LiveHumanInputProbe: HumanInputProbe {
@@ -447,6 +453,11 @@ struct LiveHumanInputProbe: HumanInputProbe {
         }
         return minimum
     }
+
+    @MainActor
+    func submitKeyIsDown() -> Bool {
+        CGEventSource.keyState(.hidSystemState, key: 36) || CGEventSource.keyState(.hidSystemState, key: 76)
+    }
 }
 
 @MainActor
@@ -461,6 +472,8 @@ final class HumanTakeoverMonitor {
     private(set) var lastTakeover: HumanTakeoverEvent?
     private var expectedPointer: CGPoint?
     private var lastSyntheticInputAt: ContinuousClock.Instant?
+    /// Where the current route's own work began. Hardware input from before it is not a person taking over.
+    private(set) var armedAt: ContinuousClock.Instant?
     private var yieldUntil: ContinuousClock.Instant?
 
     init(
@@ -503,6 +516,20 @@ final class HumanTakeoverMonitor {
 
     func recordSyntheticInput() {
         lastSyntheticInputAt = now()
+    }
+
+    /// How long a route waits for the key that sent a typed request to come up before it begins.
+    static let submitKeyWait: Duration = .milliseconds(300)
+
+    /// Marks where a route's own work begins, once Return and keypad Enter are up, waiting no longer than
+    /// `submitKeyWait`: the Return that sent a typed request, or the click on "Allow once", came before it and is
+    /// no person taking over. Input after it still is. A spoken request has no such key, and does not wait.
+    func arm() async {
+        let deadline = ContinuousClock.now + Self.submitKeyWait
+        while probe.submitKeyIsDown(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        armedAt = now()
     }
 
     func checkTakeover(expectedFrontPID: pid_t? = nil, currentFrontPID: pid_t? = nil) -> HumanTakeoverEvent? {
@@ -552,7 +579,9 @@ final class HumanTakeoverMonitor {
             } else {
                 ownInput = false
             }
-            if !ownInput && idleSeconds <= Self.hardwareInputWindow {
+            // Input from before the route began, as the key that sent the request, is the request, not a takeover.
+            let beforeRoute = armedAt.map { idleSeconds + Self.ownInputSlack >= (current - $0).inSeconds } ?? false
+            if !ownInput && !beforeRoute && idleSeconds <= Self.hardwareInputWindow {
                 let event = HumanTakeoverEvent(
                     kind: .hardwareInput,
                     detectedAt: current,

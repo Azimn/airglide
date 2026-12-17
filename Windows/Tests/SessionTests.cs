@@ -74,9 +74,15 @@ sealed class FakeDesktop : ISessionDesktop
     public bool InFront(AppTarget target, Desktop display) => false;
     public Task<Result> Open(AppTarget target, Desktop display, CancellationToken token) =>
         Work("open " + target.Name)(new Worker(), token);
-    public Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token) =>
-        Task.FromResult<IReadOnlyList<ISessionControl>>(Controls
+    /// How many searches still come back empty, as a window does that could not be read in time.
+    public int EmptyScans;
+    public int Scans;
+    public Task<IReadOnlyList<ISessionControl>> Scan(int pid, Desktop display, string? label, CancellationToken token)
+    {
+        Scans++;
+        return Task.FromResult<IReadOnlyList<ISessionControl>>(EmptyScans-- > 0 ? new List<ISessionControl>() : Controls
             .Where(control => label == null || control.Name.Equals(label, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
     public Task<ISessionControl?> Locate(string prompt, Desktop display, int pid, CancellationToken token) =>
         Task.FromResult<ISessionControl?>(Controls.FirstOrDefault(control => prompt.Contains(control.Name)));
     public string Context(IReadOnlyList<ISessionControl> controls, CGRect display) =>

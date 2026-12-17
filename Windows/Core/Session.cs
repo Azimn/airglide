@@ -1554,8 +1554,17 @@ sealed class Session
         worker.Progress = $"Finding {request.Label}";
         // The label names one control the same way pointing at it does: a tab, the text in a button or
         // a split button around it never competes with the button itself.
-        var matches = ControlGrounder.OneTarget(await Desktop.Scan(state.Front, display, request.Label, token),
-            control => control.Frame, control => control.Role, control => control.Role != "Text");
+        async Task<IReadOnlyList<ISessionControl>> Found() =>
+            ControlGrounder.OneTarget(await Desktop.Scan(state.Front, display, request.Label, token),
+                control => control.Frame, control => control.Role, control => control.Role != "Text");
+        var matches = await Found();
+        // A window still laying itself out, as a browser is just after it opens, can't always be searched
+        // in time. A second look a moment later finds its control.
+        if (matches.Count == 0 && !token.IsCancellationRequested)
+        {
+            await Sleep(400, token);
+            matches = await Found();
+        }
         token.ThrowIfCancellationRequested();
         if (matches.Count != 1)
             throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.");

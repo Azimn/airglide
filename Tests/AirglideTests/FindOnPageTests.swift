@@ -23,6 +23,32 @@ final class FindOnPageTests: XCTestCase {
         }
     }
 
+    func testWordsThatNameAControlAskWhereItIsInstead() {
+        for phrase in ["find the Subscribe button on this page", "Find Subscribe button on this page.", "find the search field on this page",
+                       "find the Pricing link on the page", "find the settings icon on this page", "find the File menu on this page",
+                       "find the Reviews tab on this page", "find the dark mode toggle on this page", "find the terms checkbox on this page",
+                       "find the volume control on this page"] {
+            XCTAssertNil(ShortcutRequest(phrase), phrase)
+            XCTAssertEqual(TargetQuery(phrase)?.intent, .locate, phrase)
+        }
+        XCTAssertEqual(TargetQuery("find the Subscribe button on this page")?.label, "Subscribe")
+        // Text searches still open Find.
+        XCTAssertEqual(ShortcutRequest("search this page for refund policy")?.typing, "refund policy")
+        XCTAssertEqual(ShortcutRequest("find button batteries on this page")?.typing, "button batteries")
+    }
+
+    @MainActor
+    func testFindingAControlOnThisPageStillPointsAtIt() async throws {
+        let log = try PlannedStepLog()
+        defer { log.close() }
+        let steps = await log.run("find the Subscribe button on this page")
+        XCTAssertFalse(steps.contains { if case .shortcut = $0 { return true } else { return false } }, "\(steps)")
+        // With Accessibility the pointer goes to the control, as before.
+        if AXIsProcessTrusted() {
+            guard case .locate? = steps.first else { return XCTFail("\(steps)") }
+        }
+    }
+
     func testTheFindIsReviewedWithItsWordsAndNeverSearchesFiles() throws {
         let find = try XCTUnwrap(ShortcutRequest("find invoice on this page"))
         let safari = try find.plan(frontBundle: "com.apple.Safari", frontName: "Safari")

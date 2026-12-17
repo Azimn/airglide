@@ -614,6 +614,8 @@ enum VisualIntent: Equatable, Sendable {
     /// is drawing. Words that begin an ordinary request are no topic: an article, as in "add a reminder", or words such
     /// as "to", "and" or "it", as in "add this to the email" or "add 2 and 2".
     private static func bareDiagramTopic(_ text: String) -> VisualIntent? {
+        // "Add 2 plus 2" is a sum even while a diagram draws.
+        if SpokenSum.command(text) != nil { return nil }
         let request = CommandPhrase.droppingClosers(text)
         guard let regex = try? NSRegularExpression(pattern: #"(?i)^(?:(?:please|can you|could you) +)?add +(.+?)(?: +under +(.+?))?[.!?]*$"#),
               let match = regex.firstMatch(in: request, range: NSRange(request.startIndex..., in: request)),

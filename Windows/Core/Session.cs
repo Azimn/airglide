@@ -97,6 +97,9 @@ interface ISessionDesktop
     TargetFingerprint Fingerprint(string? controlName = null, CGRect? controlFrame = null);
     /// The front app and what Airglide may do, for the review policy.
     ReviewContext ReviewContext(string prompt, Profile? profile, TargetFingerprint target, bool automatic);
+    /// Minimizes or maximizes the window of the app in front of a display, once its review is allowed.
+    Task ShowWindow(int pid, Desktop display, string command, CancellationToken token) =>
+        throw new UserIssue("This window can’t be changed here.");
 }
 
 /// Owns the request pipeline and everything the assistants share: the team, the status,
@@ -652,7 +655,8 @@ sealed class Session
         string prompt = InApp(new DisplayRequest(request.Prompt).Prompt);
         if (prompt.Length == 0) return false;
         if (NamedClick.Parse(prompt) != null || TargetQuery.Parse(prompt)?.Intent == TargetQuery.IntentKind.Locate ||
-            FocusedEdit.Parse(prompt) != null || Tools.Direct(prompt) != null || Edit.Parse(prompt, null) != null) return true;
+            FocusedEdit.Parse(prompt) != null || Tools.Direct(prompt) != null || Edit.Parse(prompt, null) != null ||
+            Shortcut.Parse(prompt) != null) return true;
         if (ConversationTool.From(prompt, Current, true) != null) return true;
         try { return AppTarget.ResolveResult(prompt, Apps?.Invoke()).Target != null; }
         catch (Exception) { return false; }
@@ -932,12 +936,18 @@ sealed class Session
         if (tool is ConversationTool.Editing && (!conversation.HasEditor || conversation.Editor.ActiveDomain == null) &&
             !prompt.Contains('/') && Edit.ParseSequence(prompt, conversation.HasEditor ? conversation.Editor.Studio.State.Last : null) is { Count: 1 } &&
             Edit.Parse(prompt, conversation.HasEditor ? conversation.Editor.Studio.State.Last : null) != null) tool = null;
+        // An exact shortcut command such as "close this tab" runs without a model, reviewed like a named click.
+        // "Undo" and "go back" stay movie edits while a movie is open.
+        var press = secondary || preview || tool != null || click != null || edit != null || direct != null || hearingCheck ? null
+            : Shortcut.Parse(prompt);
+        if (press != null && (Desktop.MovieMode || conversation.HasEditor && (conversation.Editor.ActiveDomain != null ||
+            conversation.Editor.Studio.IsOpen)) && Edit.Parse(prompt, null) != null) press = null;
         // An explicit app name is a local request. It needs neither a screenshot
         // nor a model's permission to synthesize keyboard input.
         AppTarget? target;
         try
         {
-            target = !secondary && !preview && tool == null && direct == null && click == null && edit == null
+            target = !secondary && !preview && tool == null && direct == null && click == null && edit == null && press == null
                 ? AppTarget.ResolveOrFail(prompt, Apps?.Invoke()) : null;
         }
         catch (Exception e)
@@ -946,9 +956,9 @@ sealed class Session
             return;
         }
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
-            direct == null && (Desktop.MovieMode || IsMovieEdit(prompt, owner ?? Current));
+            direct == null && press == null && (Desktop.MovieMode || IsMovieEdit(prompt, owner ?? Current));
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
-            direct != null || target != null || click != null || edit != null))
+            direct != null || target != null || click != null || edit != null || press != null))
         {
             Status = "Choose a model in Settings to continue.";
             if (!spoken)
@@ -1055,6 +1065,7 @@ sealed class Session
                 else if (tool != null) step = await PerformTool(tool, worker, display, config, token);
                 else if (edit != null) step = await InsertText(edit, worker, display, token);
                 else if (click != null) step = await ClickControl(click, worker, display, !nativeActions, token);
+                else if (press != null) step = new("done", await Press(press, worker, display, !nativeActions, token));
                 else if (target != null) step = Done(await OpenApp(target, worker, display, token));
                 else if (locate && await LocateControl(worker, display, token) is { } guidance) step = guidance;
                 else if (locate && config == null)
@@ -1527,11 +1538,12 @@ sealed class Session
             finally { inputLane.DidChangeDesktop(); }
         }, token);
 
-    async Task<Step> InsertText(FocusedEdit edit, Worker worker, Desktop display, CancellationToken token)
+    async Task<Step> InsertText(FocusedEdit edit, Worker worker, Desktop display, CancellationToken token,
+        ActionSource source = ActionSource.Words)
     {
         var state = Desktop.Read(display);
         var selection = Desktop.Selection(state.Front, display);
-        var action = new Step("type", Text: edit.Text).Validated();
+        var action = new Step("type", Text: edit.Text).Validated() with { Source = source };
         return await inputLane.Run(worker.Id, async () =>
         {
             await Confirm(new Step("done", edit.Review(selection.Range.Length, state.FrontName)), worker, token, required: true);
@@ -1543,7 +1555,8 @@ sealed class Session
         }, token);
     }
 
-    async Task<Step> ClickControl(NamedClick request, Worker worker, Desktop display, bool review, CancellationToken token)
+    async Task<Step> ClickControl(NamedClick request, Worker worker, Desktop display, bool review, CancellationToken token,
+        ActionSource source = ActionSource.Words)
     {
         if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
         // The app the person was using gets the keyboard back from the bar before its control is found.
@@ -1560,7 +1573,7 @@ sealed class Session
         if (matches.Count != 1)
             throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.");
         var control = matches[0];
-        var click = control.Click(display.Bounds);
+        var click = control.Click(display.Bounds) with { Source = source };
         return await inputLane.Run(worker.Id, async () =>
         {
             if (!state.Matches(Desktop.Read(display), click, display.Bounds))
@@ -1602,6 +1615,52 @@ sealed class Session
         catch (Exception) { return false; }
         return named != null && (state.IsFrontmost(named.Bundle) || Desktop.InFront(named, display) ||
             string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase));
+    }
+
+    /// Sends one listed shortcut, key, wheel scroll or window command to the app that was in front when the
+    /// request was made, after the same review and target checks as a click.
+    async Task<string> Press(Step step, Worker worker, Desktop display, bool review, CancellationToken token)
+    {
+        if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
+        var shortcut = step.Action == "shortcut" ? Shortcut.Find(step.Text) ?? throw new UserIssue("Invalid action from model. Try again.")
+            : Shortcut.ForKey(step.Text) ?? throw new UserIssue("Invalid action from model. Try again.");
+        // The app the person was using gets the keyboard back from the bar before it is read.
+        Desktop.ReleaseBar(worker);
+        var state = Desktop.Read(display);
+        worker.Progress = "Waiting for desktop";
+        return await inputLane.Run(worker.Id, async () =>
+        {
+            if (!state.Matches(Desktop.Read(display), step, display.Bounds))
+                throw new UserIssue("The target window changed. Try again.");
+            await Confirm(step, worker, token, required: review);
+            await ActionPace.Current.BeforeInput(token, (wait, cancel) => Sleep((int)wait.TotalMilliseconds, cancel));
+            if (!Desktop.Unchanged(display) || !state.Matches(Desktop.Read(display), step, display.Bounds))
+                throw new UserIssue("The target window changed. Try again.");
+            Desktop.SetBarVisible(worker, false);
+            try
+            {
+                await Task.Yield();
+                token.ThrowIfCancellationRequested();
+                if (shortcut.Window.Length > 0) await Desktop.ShowWindow(state.Front, display, shortcut.Window, token);
+                else if (shortcut.Wheel != 0)
+                    await display.Perform(new DesktopInput.Scroll(Middle(state, display.Bounds), shortcut.Wheel), state.Front, takeover, token);
+                else await display.Perform(new DesktopInput.Key(shortcut.Key, shortcut.Modifiers), state.Front, takeover, token);
+            }
+            finally
+            {
+                Desktop.SetBarVisible(worker, true);
+                inputLane.DidChangeDesktop(worker.Id);
+            }
+            return shortcut.Done(state.FrontName);
+        }, token);
+    }
+
+    // The middle of the front window on the display, where a wheel scroll goes.
+    static CGPoint Middle(Workspace state, CGRect bounds)
+    {
+        var area = state.PrimaryWindow(state.Front)?.Bounds.Intersection(bounds) ?? bounds;
+        if (area.IsNull || area.Width <= 0 || area.Height <= 0) area = bounds;
+        return new((area.MidX - bounds.MinX) / bounds.Width, (area.MidY - bounds.MinY) / bounds.Height);
     }
 
     async Task<Step?> LocateControl(Worker worker, Desktop display, CancellationToken token)

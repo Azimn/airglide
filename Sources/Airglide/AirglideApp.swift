@@ -291,13 +291,30 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         }
         guard canvas.isVisible else { return }
         // Launching an app can resize the Dock without changing the captured display.
-        let current = session.desktop
-        guard let screen = NSScreen.screens.first(where: { Desktop(screen: $0).id == current.id }),
-              CGDisplayBounds(current.id) == current.bounds, screen.frame == current.frame else {
-            hide()
+        guard screenIsUnchanged() else {
+            // A screen can briefly lack its number or its frame while displays are being reconfigured, as when an app
+            // launches. Hiding stops the task in hand and drops what waits behind it, so look once more first.
+            RequestReport.line("screen change: the display did not match; looking again in half a second")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, canvas.isVisible else { return }
+                if screenIsUnchanged() {
+                    RequestReport.line("screen change: the display matches again; nothing stopped")
+                    layoutPanels()
+                } else {
+                    RequestReport.line("screen change: the display is gone or changed; hiding")
+                    hide()
+                }
+            }
             return
         }
         layoutPanels()
+    }
+
+    /// True while the display the bar is on is still there with the same bounds and frame.
+    private func screenIsUnchanged() -> Bool {
+        let current = session.desktop
+        guard let screen = NSScreen.screens.first(where: { Desktop(screen: $0).id == current.id }) else { return false }
+        return CGDisplayBounds(current.id) == current.bounds && screen.frame == current.frame
     }
 
     @objc private func show() {

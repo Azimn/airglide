@@ -633,10 +633,16 @@ static partial class ReviewPolicy
         if (verdict.Need == ReviewNeed.Proceed)
             return new ReviewDecision.Allow(command.Action is "calculate" or "answer" ? null
                 : DataBoundaryNotice.TransientShield("Safety check", context.Provider).For(context.Chooser, context.Provider));
-        // An action this policy does not know is never run unseen.
-        return new ReviewDecision.RequireReview(Shaped(MakeRequest(ConsequenceCategory.SystemOrExportEffect,
-            Progress(command.Action), context, null, requiresExplicitAffirmation: verdict.Need == ReviewNeed.AskEveryTime),
-            verdict, context));
+        // A sum entered in Calculator asks while a model's desktop actions are off, and an action this policy does not
+        // know is never run unseen. A local tool acts in no app but Calculator, so the app in front is never named.
+        bool sum = command.Action == "calculate" && command.Text is { Length: > 0 };
+        string action = sum ? $"Enter {command.Text} in Calculator" : Progress(command.Action);
+        var where = context with { AppName = sum ? "Calculator" : null, BundleIdentifier = sum ? "Calculator" : null, WindowTitle = null };
+        return new ReviewDecision.RequireReview(Shaped(new ReviewRequest(
+            sum ? ConsequenceCategory.StandardInput : ConsequenceCategory.SystemOrExportEffect, "Review action", action, action,
+            DataBoundaryNotice.ActionableReview("Review action", context.Provider), AppName: where.AppName,
+            RequiresExplicitAffirmation: verdict.Need == ReviewNeed.AskEveryTime, TargetFingerprint: context.TargetFingerprint),
+            verdict, where));
     }
 
     /// Reviews a step of Airglide's own tools by what it does: kind is a row of the review line, such as

@@ -238,17 +238,29 @@ struct VoiceEndpoint {
 extension VoiceEndpoint.Timing {
     /// The pauses, in milliseconds, that a launch may ask for.
     static let pauseRange = 200...2000
-    /// The timings for this run. `--pause-ms <milliseconds>` sets the pause for one run only, so testers
-    /// can measure how short it can be before people are cut off.
-    static let launch = withPause(CommandLine.value("--pause-ms"))
+    /// The holds, in milliseconds, that a launch may ask for.
+    static let holdRange = 1000...30000
+    /// The timings for this run. `--pause-ms <milliseconds>` sets the pause and `--hold-ms <milliseconds>` the
+    /// hold for one run only, so testers can measure with real voices how short each can be.
+    static let launch = withPause(CommandLine.value("--pause-ms")).withHold(CommandLine.value("--hold-ms"))
 
     /// The usual timings with the pause given in milliseconds, kept within `pauseRange`.
     static func withPause(_ milliseconds: String?) -> Self {
         var timing = Self()
-        if let value = milliseconds.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }) {
-            timing.pause = .milliseconds(min(max(value, pauseRange.lowerBound), pauseRange.upperBound))
-        }
+        if let value = duration(milliseconds, within: pauseRange) { timing.pause = value }
         return timing
+    }
+
+    /// These timings with the hold given in milliseconds, kept within `holdRange`.
+    func withHold(_ milliseconds: String?) -> Self {
+        var timing = self
+        if let value = Self.duration(milliseconds, within: Self.holdRange) { timing.hold = value }
+        return timing
+    }
+
+    private static func duration(_ milliseconds: String?, within range: ClosedRange<Int>) -> Duration? {
+        guard let value = milliseconds.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }) else { return nil }
+        return .milliseconds(min(max(value, range.lowerBound), range.upperBound))
     }
 }
 

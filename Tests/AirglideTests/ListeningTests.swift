@@ -825,6 +825,27 @@ final class VoiceEndpointTests: XCTestCase {
         XCTAssertEqual(timing.ceiling, .seconds(60))
     }
 
+    func testHoldCanBeSetForOneLaunch() {
+        let usual = VoiceEndpoint.Timing()
+        XCTAssertEqual(usual.withHold(nil), usual)
+        XCTAssertEqual(usual.withHold("3000").hold, .seconds(3))
+        XCTAssertEqual(usual.withHold("200").hold, .seconds(1))
+        XCTAssertEqual(usual.withHold("99999").hold, .seconds(30))
+        XCTAssertEqual(usual.withHold("soon"), usual)
+        let both = VoiceEndpoint.Timing.withPause("500").withHold("4000")
+        XCTAssertEqual(both.pause, .milliseconds(500))
+        XCTAssertEqual(both.hold, .seconds(4))
+        XCTAssertEqual(both.stall, usual.stall)
+
+        var line = Timeline()
+        line.endpoint = VoiceEndpoint(timing: usual.withHold("3000"))
+        line.partial("open notes and")
+        line.silence(for: 2900)
+        XCTAssertEqual(line.drafts, [])
+        line.silence(for: 200)
+        XCTAssertEqual(line.drafts, ["open notes and"], "Unfinished words move to the draft after the hold set at launch.")
+    }
+
     func testPauseCanBeSetForOneLaunch() {
         XCTAssertEqual(VoiceEndpoint.Timing.launch, VoiceEndpoint.Timing(), "Without the option the timings stay as they are.")
         XCTAssertEqual(VoiceEndpoint.Timing.withPause("500").pause, .milliseconds(500))

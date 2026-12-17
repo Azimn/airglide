@@ -139,7 +139,7 @@ macos 14 or later on apple silicon. the windows port is under [windows](#windows
 
 ## build
 
-you need macos 14 or later and xcode 16 or newer. the package has no third-party dependencies. with only the command line tools, `./build.sh` still builds the app: it picks an sdk those tools can use.
+you need macos 14 or later and xcode 16 or newer. the package has no third-party dependencies. build with full xcode: with only the command line tools `./build.sh` compiles, but that build is known to crash when airglide opens an app.
 
 ```sh
 ./build.sh

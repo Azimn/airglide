@@ -880,7 +880,7 @@ final class Session: ObservableObject {
                     step = Action(action: .done, message: message)
                 } else if let tool {
                     switch tool {
-                    case .translation:
+                    case .translation, .setupCheck:
                         step = try await tool.perform(prompt, worker: worker, display: display, config: config)
                     default:
                         step = try await performTool(tool, worker: worker, display: display, config: config)

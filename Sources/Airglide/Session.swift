@@ -18,6 +18,9 @@ final class Session: ObservableObject {
     }
     var reply: Reply? { selected?.result }
     @Published var status = ""
+    /// The words of the last spoken request. They stay on screen with what follows them, a result,
+    /// an error or a question, so the user can tell a mishearing from a mistake.
+    @Published var lastHeard = ""
     var workers: [Worker] { team.workers }
     var selected: Worker? { team.selected }
     @Published private(set) var pendingWorker: Worker?
@@ -262,6 +265,7 @@ final class Session: ObservableObject {
         resolveApproval(false)
         draft = ""
         status = ""
+        lastHeard = ""
         fold()
     }
 
@@ -433,14 +437,17 @@ final class Session: ObservableObject {
 
     /// Adds words to the open request and judges them at the next pause.
     private func collect(_ words: String, at now: ContinuousClock.Instant, final: Bool) {
-        if !endpoint.isOpen { AppCatalog.refreshIfStale() }
-        if !endpoint.isOpen && spokenDraft && !draft.isEmpty { endpoint.carry(draft) }
+        let opening = !endpoint.isOpen
+        if opening { AppCatalog.refreshIfStale() }
+        if opening && spokenDraft && !draft.isEmpty { endpoint.carry(draft) }
         guard endpoint.hear(words, at: now, final: final) else { return }
         if Self.stopsListening(endpoint.text) {
             voiceCommand(endpoint.finish())
             return
         }
-        if !running && reply == nil { status = endpoint.text }
+        // The words show as they are spoken, even over a running task's caption or above a reply.
+        if opening { lastHeard = "" }
+        status = endpoint.text
         silence?.cancel()
         silence = Task { [weak self] in
             // A pause alone never cuts a request short: unfinished words keep listening.
@@ -450,28 +457,30 @@ final class Session: ObservableObject {
                     do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
                     continue
                 }
+                let spoken = self.endpoint.text
                 guard let outcome = self.endpoint.settle(at: .now, isCommand: { self.recognizesCommand($0) }) else {
                     // Unfinished words wait the hold for the rest, and the caption says so.
                     if self.endpoint.waitsForTheRest { self.status = "Waiting for the rest · " + self.endpoint.text }
                     continue
                 }
-                self.settle(outcome)
+                self.settle(outcome, heard: spoken)
                 return
             }
         }
     }
 
-    private func settle(_ outcome: VoiceEndpoint.Outcome) {
+    /// Acts on judged words. `spoken` holds them as heard when the request to run leaves some out.
+    private func settle(_ outcome: VoiceEndpoint.Outcome, heard spoken: String? = nil) {
         switch outcome {
         case .submit(let words):
             if spokenDraft {
                 draft = ""
                 spokenDraft = false
             }
-            voiceCommand(words)
+            voiceCommand(words, heard: spoken)
             if listening && CommandLine.value("--whisper") == nil { startDictation() }
         case .drop:
-            if !running && reply == nil { status = "" }
+            status = ""
         case .draft(let words):
             draft = words
             spokenDraft = true
@@ -508,8 +517,12 @@ final class Session: ObservableObject {
         return AppTarget.resolve(prompt) != nil
     }
 
-    private func voiceCommand(_ words: String) {
-        guard !narration.shouldIgnoreHeardInput(words) else { return }
+    private func voiceCommand(_ words: String, heard spoken: String? = nil) {
+        guard !narration.shouldIgnoreHeardInput(words) else {
+            status = ""
+            return
+        }
+        lastHeard = spoken ?? words
         let normalized = CommandPhrase.normalized(words)
         if Self.stopListeningPhrases.contains(normalized) {
             stopVoice()
@@ -539,6 +552,7 @@ final class Session: ObservableObject {
         speech.stop()
         localSpeech.stop()
         if listening { status = "" }
+        lastHeard = ""
         listening = false
         meter.level = 0
     }
@@ -560,6 +574,7 @@ final class Session: ObservableObject {
             }
             draft = ""
             spokenDraft = false
+            lastHeard = ""
             fold()
         }
         status = ""

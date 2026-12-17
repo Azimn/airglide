@@ -276,6 +276,71 @@ final class ListeningTests: XCTestCase {
         session.stop()
     }
 
+    /// The badge the selected assistant shows now.
+    private func badge(_ session: Session) -> StatusPresentation {
+        StatusPresentation.resolve(workerTitle: session.current.title, workerProgress: session.current.progress,
+                                   workerRunning: session.current.running, workerError: session.current.error,
+                                   sessionStatus: session.status, selected: true, team: false, folded: session.compact,
+                                   pending: nil, listening: session.listening, speaking: false, synthesizing: false,
+                                   previewing: false, heard: session.lastHeard)
+    }
+
+    func testWordsShowWhileAReplyIsOnScreenAndTheHeardWordsStayWithIt() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Can you hear me?")
+        XCTAssertEqual(session.status, "Can you hear me?")
+        try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        try await mic.sound(0.004, for: .milliseconds(1500))
+        XCTAssertEqual(session.lastHeard, "Can you hear me?", "What was heard stays with the reply.")
+        XCTAssertEqual(badge(session).caption, "Listening")
+        XCTAssertEqual(badge(session).heard, "Heard · Can you hear me?")
+        XCTAssertTrue(badge(session).showBadge)
+
+        // The next words show at once, above the reply that is still on screen.
+        mic.partial("Meanwhile, can you")
+        XCTAssertEqual(session.status, "Meanwhile, can you")
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(session.lastHeard, "", "New words take the place of the last request's.")
+        XCTAssertNil(badge(session).heard)
+        session.stop()
+        XCTAssertEqual(session.lastHeard, "")
+    }
+
+    func testHeardWordsAreShownAsSpokenWhenTheCommandLeavesSomeOut() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Can you hear me, please?")
+        try await waitFor(2) { session.reply != nil }
+        XCTAssertEqual(session.reply?.text, "Yes, I can hear you")
+        XCTAssertEqual(session.lastHeard, "Can you hear me, please?")
+        XCTAssertEqual(badge(session).heard, "Heard · Can you hear me, please?")
+        session.stop()
+    }
+
+    func testHeardWordsStayWithTheAnswerThatAsksForSomething() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("What is the tallest mountain in Europe?")
+        try await waitFor(3) { !fragments.isEmpty }
+        XCTAssertEqual(session.status, "Choose a model in Settings to continue.")
+        XCTAssertEqual(session.lastHeard, "What is the tallest mountain in Europe?")
+        XCTAssertEqual(badge(session).caption, "Choose a model in Settings to continue.")
+        XCTAssertEqual(badge(session).heard, "Heard · What is the tallest mountain in Europe?")
+        // A typed request is shown as typed, so the spoken words go.
+        session.submit("Can you hear me?")
+        XCTAssertEqual(session.lastHeard, "")
+        session.stop()
+    }
+
+    func testDroppedFillerClearsItsWords() async throws {
+        let (session, mic) = try await listen()
+        mic.partial("Um")
+        XCTAssertEqual(session.status, "Um")
+        try await mic.sound(0.004, for: .seconds(2))
+        XCTAssertEqual(session.status, "")
+        XCTAssertEqual(session.lastHeard, "")
+        session.stop()
+    }
+
     func testSpokenRequestThatNamesNoAppReadsNoAppFolders() async throws {
         let reads = FolderReads()
         AppCatalog.invalidateCache()
@@ -750,5 +815,54 @@ final class TaskCompletenessTests: XCTestCase {
         XCTAssertEqual(judge("can you open notes"), .complete)
         XCTAssertEqual(judge("打开"), .incomplete)
         XCTAssertEqual(judge("打开备忘录"), .complete)
+    }
+}
+
+final class HeardWordsTests: XCTestCase {
+    private func badge(status: String = "", progress: String = "", title: String = "", running: Bool = false,
+                       error: String? = nil, selected: Bool = true, pending: Action? = nil,
+                       heard: String) -> StatusPresentation {
+        StatusPresentation.resolve(workerTitle: title, workerProgress: progress, workerRunning: running,
+                                   workerError: error, sessionStatus: status, selected: selected, team: !selected,
+                                   folded: true, pending: pending, listening: true, speaking: false,
+                                   synthesizing: false, previewing: false, heard: heard)
+    }
+
+    func testHeardWordsStayWithTheResult() {
+        let done = badge(heard: "Can you hear me?")
+        XCTAssertEqual(done.caption, "Listening")
+        XCTAssertEqual(done.heard, "Heard · Can you hear me?")
+        XCTAssertTrue(done.showBadge)
+    }
+
+    func testWorkingCaptionThatShowsTheWordsNeedsNoSecondLine() {
+        let working = badge(progress: "Working", title: "open the notes app", running: true, heard: "Open the notes app.")
+        XCTAssertEqual(working.caption, "Working · open the notes app")
+        XCTAssertEqual(working.state, .working)
+        XCTAssertNil(working.heard)
+        // A caption that shows only part of the words keeps all of them under it.
+        let opening = badge(progress: "Opening Google Chrome", title: "Open Chrome", running: true,
+                            heard: "open Chrome and search for cats")
+        XCTAssertEqual(opening.caption, "Opening Google Chrome · Open Chrome")
+        XCTAssertEqual(opening.heard, "Heard · open Chrome and search for cats")
+    }
+
+    func testHeardWordsStayWithAnErrorOrAQuestion() {
+        let failed = badge(error: "Couldn’t find an installed app named “balatro”.", heard: "open balatro")
+        XCTAssertEqual(failed.state, .error)
+        XCTAssertEqual(failed.caption, "Couldn’t find an installed app named “balatro”.")
+        XCTAssertEqual(failed.heard, "Heard · open balatro")
+        let asked = badge(status: "What should I open on the other screen?", heard: "open it on the other screen")
+        XCTAssertEqual(asked.caption, "What should I open on the other screen?")
+        XCTAssertEqual(asked.heard, "Heard · open it on the other screen")
+    }
+
+    func testNoHeardLineWithoutWordsForAnotherAssistantOrDuringAReview() {
+        XCTAssertNil(badge(heard: "").heard)
+        XCTAssertNil(badge(heard: " ").heard)
+        XCTAssertNil(badge(selected: false, heard: "Can you hear me?").heard)
+        let review = badge(pending: Action(action: .click, x: 0.5, y: 0.5, message: "Click Save"), heard: "click save")
+        XCTAssertTrue(review.showReview)
+        XCTAssertNil(review.heard)
     }
 }

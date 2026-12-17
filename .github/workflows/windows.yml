@@ -123,19 +123,29 @@ jobs:
               '{"finishedAccessSetup":true}' | Set-Content (Join-Path $data 'defaults.json')
             }
           }
-          # From the moment Windows created the process until its first visible, titled window.
+          # From the moment the exe is started, as by a double-click, until its first visible, titled window.
           function Measure-Launch([string]$exe) {
+            $asked = Get-Date
             $process = Start-Process $exe -PassThru
             $title = $null
-            while (!$title -and ((Get-Date) - $process.StartTime).TotalSeconds -lt 90) {
+            while (!$title -and ((Get-Date) - $asked).TotalSeconds -lt 90) {
               Start-Sleep -Milliseconds 15
               $title = [Launches]::Visible($process.Id)
             }
-            $ms = [int]((Get-Date) - $process.StartTime).TotalMilliseconds
+            $ms = [int]((Get-Date) - $asked).TotalMilliseconds
+            $created = [int]($process.StartTime - $asked).TotalMilliseconds
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
             $process.WaitForExit(15000) | Out-Null
             Start-Sleep -Milliseconds 500
-            "$ms ms to window `"$title`""
+            "$ms ms to window `"$title`" (process created after $created ms)"
+          }
+          function Report-Startup([string]$exe, [string]$name) {
+            $report = Join-Path $env:RUNNER_TEMP "startup-$($name -replace '[^a-z0-9]+','-').txt"
+            $process = Start-Process $exe -ArgumentList '--startup-report', $report -PassThru
+            if (!$process.WaitForExit(240000)) { Stop-Process -Id $process.Id -Force; Write-Output "STARTUP $($name): no report within four minutes" }
+            Write-Output "STARTUP-BEGIN $name"
+            if (Test-Path $report) { Get-Content $report }
+            Write-Output 'STARTUP-END'
           }
           function Time-Builds($builds) {
             foreach ($build in $builds) {
@@ -166,13 +176,40 @@ jobs:
           # This build's own stages, then what the first press of the microphone button waits for.
           foreach ($case in @(@{ Name = 'first run'; Finished = $false }, @{ Name = 'later launch'; Finished = $true }, @{ Name = 'later launch again'; Finished = $true })) {
             Reset-Profile $case.Finished
-            $report = Join-Path $env:RUNNER_TEMP "startup-$($case.Name -replace ' ','-').txt"
-            $process = Start-Process dist/Airglide.exe -ArgumentList '--startup-report', $report -PassThru
-            if (!$process.WaitForExit(240000)) { Stop-Process -Id $process.Id -Force; Write-Output "STARTUP $($case.Name): no report within four minutes" }
-            Write-Output "STARTUP-BEGIN $($case.Name)"
-            if (Test-Path $report) { Get-Content $report }
-            Write-Output 'STARTUP-END'
+            Report-Startup dist/Airglide.exe $case.Name
           }
+          # The runtime's own startup settings, without a rebuild.
+          Reset-Profile $true
+          $env:DOTNET_TieredPGO = '0'
+          foreach ($run in 1..3) { Write-Output "LAUNCH this build, TieredPGO off · later launch $($run): $(Measure-Launch (Resolve-Path dist/Airglide.exe).Path)" }
+          Remove-Item Env:DOTNET_TieredPGO
+          $env:DOTNET_TieredCompilation = '0'
+          foreach ($run in 1..3) { Write-Output "LAUNCH this build, tiered compilation off · later launch $($run): $(Measure-Launch (Resolve-Path dist/Airglide.exe).Path)" }
+          Remove-Item Env:DOTNET_TieredCompilation
+
+          # Microsoft Defender's real-time protection is off on this runner. Switched on for a moment, as on a person's PC,
+          # a fresh copy is written, started and prepares speech, then protection goes back off.
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $false
+            Start-Sleep -Seconds 5
+            "Real-time protection now: $((Get-MpComputerStatus).RealTimeProtectionEnabled), excluded: $((Get-MpPreference).ExclusionPath -join '; ')"
+            $defended = Join-Path $env:TEMP 'defended'
+            $took = Measure-Command { Copy-Item dist $defended -Recurse }
+            "DEFENDED copy of the whole build folder: $([int]$took.TotalMilliseconds) ms"
+            Reset-Profile $false
+            Write-Output "LAUNCH with real-time protection · first launch of this copy, fresh profile: $(Measure-Launch (Join-Path $defended 'Airglide.exe'))"
+            Reset-Profile $true
+            foreach ($run in 1..2) { Write-Output "LAUNCH with real-time protection · later launch $($run): $(Measure-Launch (Join-Path $defended 'Airglide.exe'))" }
+            $copied = Join-Path $env:TEMP 'defended-release'
+            Copy-Item (Split-Path $releaseExe) $copied -Recurse
+            Reset-Profile $false
+            Write-Output "LAUNCH with real-time protection · release 0.1.0 first launch of a fresh copy: $(Measure-Launch (Join-Path $copied 'Airglide.exe'))"
+            Reset-Profile $true
+            Remove-Item (Join-Path $defended 'runtime') -Recurse -Force
+            Copy-Item dist/runtime (Join-Path $defended 'runtime') -Recurse
+            Report-Startup (Join-Path $defended 'Airglide.exe') 'with real-time protection, fresh runtime copy'
+          } catch { "Real-time protection run: $_" }
+          finally { try { Set-MpPreference -DisableRealtimeMonitoring $true; "Real-time protection back to: $((Get-MpComputerStatus).RealTimeProtectionEnabled)" } catch { } }
 
           # A smaller exe for comparison: the same build with the single file compressed.
           try {

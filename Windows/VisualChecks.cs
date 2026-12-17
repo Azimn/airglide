@@ -72,7 +72,7 @@ static class VisualChecks
         new(new Step(kind, Title: "Visitors", Labels: new[] { "May", "June", "July" }, Values: new[] { 32d, 45d, 18d }), null);
 
     /// A point on the middle line of one ring segment or pie wedge, at a distance from the centre.
-    static CGPoint InSegment(ChartArt art, int index, double radius)
+    internal static CGPoint InSegment(ChartArt art, int index, double radius)
     {
         var (from, to) = art.Segments()[index];
         double angle = (from + to) * Math.PI - Math.PI / 2;

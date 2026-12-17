@@ -4,7 +4,7 @@ using System.Windows.Automation;
 
 namespace Airglide;
 
-/// Charts made from a table selected in another app, on a real desktop.
+/// Charts made from a table selected in another app or from numbers said aloud, on a real desktop.
 static class ChartChecks
 {
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern nint FindWindowExW(nint parent, nint after, string cls, string? title);
@@ -125,6 +125,59 @@ static class ChartChecks
             foreach (var view in Charts()) view.Close();
             bar.Dispose();
             ActionExecutionChecks.CloseNotepads(started);
+            Tools.OutputFolder = output;
+            try { Directory.Delete(folder, true); } catch (IOException) { }
+        }
+    }
+    [Check]
+    static async Task SpokenNumbersMakeAChartWhoseKindChangesInTheSameWindow()
+    {
+        var bar = new Bar(new());
+        string folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "airglide-spoken-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        string? output = Tools.OutputFolder;
+        Tools.OutputFolder = folder;
+        try
+        {
+            var session = bar.Session;
+            bar.Display.Screen = Forms.Screen.PrimaryScreen!.Bounds;
+            async Task Say(string words)
+            {
+                bar.Submit(words, true);
+                await Checks.Until(() => session.Pending != null || !session.Running, 15000);
+                await Task.Delay(200);
+            }
+            await Say("Make a bar chart with Live 2, Fixture 44, Partial 20, Reference 3, Blocked 1.");
+            var tools = session.Current.Tools;
+            var values = new[] { 2d, 44, 20, 3, 1 };
+            Checks.Check(session.Settings == null && session.Pending == null && session.Reply?.Text == "Opened Overview in Airglide" &&
+                Charts() is [{ IsVisible: true }] && tools.LastChart is { Action: "bar" } chart && chart.Values.SequenceEqual(values) &&
+                chart.Labels.SequenceEqual(new[] { "Live", "Fixture", "Partial", "Reference", "Blocked" }) && ShowsBars(tools, 5),
+                "The spoken numbers draw five bars in a chart window with no model and no review (" + (session.Reply?.Text ?? session.Status) + ")");
+            if (Charts() is not [var window]) return;
+            foreach (var (words, kind) in new[] { ("Make it a pie chart.", "pie"), ("Make it a donut chart.", "donut"), ("Make it a bar chart.", "bar") })
+            {
+                await Say(words);
+                var art = new ChartArt(tools.LastChart!);
+                var image = tools.LastImage!;
+                // Fixture is the widest wedge. A pie is filled to its centre, a donut is open there.
+                bool drawn = kind switch
+                {
+                    "pie" => !VisualChecks.Shows(image, ChartArt.Centre, "#111B2D", 40) &&
+                        VisualChecks.Shows(image, VisualChecks.InSegment(art, 1, 60), ChartArt.Colors[1]) &&
+                        VisualChecks.Shows(image, VisualChecks.InSegment(art, 1, 170), ChartArt.Colors[1]),
+                    "donut" => VisualChecks.Shows(image, VisualChecks.InSegment(art, 1, 60), "#111B2D", 24) &&
+                        VisualChecks.Shows(image, VisualChecks.InSegment(art, 1, 158), ChartArt.Colors[1]),
+                    _ => ShowsBars(tools, 5)
+                };
+                Checks.Check(session.Pending == null && Charts() is [var same] && same == window && same.Content is Image { Source: var shown } &&
+                    shown == image && tools.LastChart is { } changed && changed.Action == kind && changed.Values.SequenceEqual(values) && drawn,
+                    $"“{words}” redraws the same window as a {kind} chart with the same numbers ({session.Reply?.Text ?? session.Status})");
+            }
+        }
+        finally
+        {
+            foreach (var view in Charts()) view.Close();
+            bar.Dispose();
             Tools.OutputFolder = output;
             try { Directory.Delete(folder, true); } catch (IOException) { }
         }

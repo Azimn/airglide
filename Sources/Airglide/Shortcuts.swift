@@ -136,6 +136,18 @@ enum ShortcutEffect: Equatable {
         self != .addressBar || before.typing != nil
     }
 
+    /// The end of "Sent ⌘T to Safari. Couldn’t check whether …" when no check could tell.
+    var unchecked: String {
+        switch self {
+        case .newTab: return "a new tab opened"
+        case .closed: return "anything closed"
+        case .newWindow: return "a new window opened"
+        case .otherTab: return "the tab changed"
+        case .pageMoved: return "the page moved"
+        case .addressBar: return "the address bar took the keyboard"
+        }
+    }
+
     /// The end of "Sent ⌘T to Safari, but …" when the check saw nothing happen.
     var unseen: String {
         switch self {
@@ -155,7 +167,7 @@ enum KeyOutcome: Equatable {
     case confirmed
     /// It could be checked, and nothing happened.
     case unseen
-    /// Nothing cheap can tell whether it worked.
+    /// Nothing cheap can tell whether it worked, or the check that exists could not tell this time.
     case unchecked
 }
 
@@ -183,7 +195,10 @@ extension KeyShortcut {
         let keys = combination ? symbols : name
         switch outcome {
         case .confirmed: return "Pressed \(keys) in \(app)"
-        case .unchecked: return "Sent \(keys) to \(app)"
+        case .unchecked:
+            // A shortcut with a check that could not tell says so, so it never sounds like it worked.
+            guard let effect else { return "Sent \(keys) to \(app)" }
+            return "Sent \(keys) to \(app). Couldn’t check whether \(effect.unchecked)."
         case .unseen: throw UserIssue("Sent \(keys) to \(app), but \(effect?.unseen ?? "nothing changed").")
         }
     }

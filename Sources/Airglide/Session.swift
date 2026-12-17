@@ -1676,7 +1676,7 @@ final class Session: ObservableObject {
             }
             switch seen {
             case .confirmed: return Action(action: .done, message: "Pressed \(keys) in Calculator")
-            case .unchecked: return Action(action: .done, message: "Sent \(keys) to Calculator")
+            case .unchecked: return Action(action: .done, message: "Sent \(keys) to Calculator. Couldn’t tell from its display whether the keys took.")
             case .unseen: throw UserIssue("Sent \(keys) to Calculator, but its display didn’t change.")
             }
         }

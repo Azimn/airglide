@@ -523,8 +523,17 @@ final class ListeningTests: XCTestCase {
         for words in ["Scroll down.", "scroll up", "page down", "new tab", "open a new tab", "next tab", "go back",
                       "zoom in", "select all", "copy that", "undo that", "reload the page", "press escape",
                       "Can you hear me?", "show my files", "make it a pie chart", "Make it a bar chart.", "check my setup",
-                      "scroll down please"] {
+                      "scroll down please", "chart the selected table", "Chart selected table.", "use selected contacts",
+                      "emergency stop", "Listen in English.", "go ahead and take control"] {
             XCTAssertTrue(session.endsAsSaid(words), words)
+        }
+        // A longer request can begin with each of these, so they keep the pause: "open calculator and add 2 and 2",
+        // "switch to Safari and open a new tab", "press seven eight nine", "close this tab in Chrome",
+        // "draw a clock with fine ticks", "set the clock to 10 10", "stop all tasks", "hang up and end the call",
+        // "read that aloud" with the comments, "pause for a second", and task questions said many ways.
+        for words in ["Open calculator.", "Switch to Safari.", "Press seven.", "Close this tab.", "draw a clock",
+                      "set the clock to ten", "stop all", "hang up", "read that aloud", "pause", "what are you working on"] {
+            XCTAssertFalse(session.endsAsSaid(words), words)
         }
         for words in ["copy", "undo", "paste it here", "cut that", "close this tab", "close the window", "quit the app",
                       "save the file", "press return", "press enter", "press tab", "press delete", "open calculator",
@@ -1034,6 +1043,33 @@ final class VoiceEndpointTests: XCTestCase {
         scroll.partial("and the next one")
         scroll.silence(for: 2000)
         XCTAssertEqual(scroll.commands, ["scroll down", "and the next one"])
+    }
+
+    func testCommandsLeftOnThePauseStayOneRequestWithWhatFollows() {
+        for (first, whole) in [("open calculator", "open calculator and add 2 and 2"),
+                               ("switch to Safari", "switch to Safari and open a new tab"),
+                               ("press seven", "press seven eight nine"),
+                               ("close this tab", "close this tab in Chrome")] {
+            var line = timeline(quick: [], known: [TaskCompleteness.words(first).joined(separator: " ")])
+            line.partial(first)
+            line.silence(for: 500)
+            XCTAssertEqual(line.commands, [], first)
+            line.partial(whole)
+            line.silence(for: 2000)
+            XCTAssertEqual(line.commands, [whole], whole)
+            XCTAssertEqual(line.submittedAt, [.milliseconds(1300)], whole)
+        }
+    }
+
+    func testMovedCommandsRunAtTheCommandPause() {
+        for words in ["chart the selected table", "use selected contacts", "emergency stop", "listen in english",
+                      "go ahead and take control"] {
+            var line = timeline(quick: [words])
+            line.partial(words)
+            line.silence(for: 2000)
+            XCTAssertEqual(line.commands, [words], words)
+            XCTAssertEqual(line.submittedAt, [.milliseconds(400)], words)
+        }
     }
 
     func testTypingKeepsThePause() {

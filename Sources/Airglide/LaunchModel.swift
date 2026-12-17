@@ -95,6 +95,8 @@ extension LaunchModel {
         default: return (provider.rawValue.split(separator: " ").last.map { $0.lowercased() } ?? "", provider)
         }
     }
+    /// Other names people type for a provider.
+    static let otherNames = ["anthropic": "messages"]
     /// API keys are far shorter. A larger file is not a key file.
     static let keyFileLimit = 4096
     static let valueOptions = ["--provider", "--model", "--endpoint", "--key-file", "--effort"]
@@ -140,7 +142,8 @@ extension LaunchModel {
             return .notRequested
         }
         if options.contains("--local") { throw UserIssue("Use either --local or --provider, not both.") }
-        guard let provider = providers.first(where: { $0.name == name.lowercased() })?.provider else {
+        let wanted = otherNames[name.lowercased()] ?? name.lowercased()
+        guard let provider = providers.first(where: { $0.name == wanted })?.provider else {
             let names = providers.map { $0.name }
             throw UserIssue("Unknown provider. Use \(names.dropLast().joined(separator: ", ")) or \(names.last ?? "").")
         }
@@ -153,13 +156,13 @@ extension LaunchModel {
         let screen = options.contains("--screen")
         let actions = options.contains("--actions")
         if provider == .tools && (screen || actions) { throw UserIssue("Mac tools do not use --screen or --actions.") }
-        if actions && !screen { throw UserIssue("Use --actions together with --screen.") }
         // Without the switches the model is text only, as a new model is in Manage Models.
+        // With --actions alone it acts through the controls an app names, without a picture of the screen.
         settings.screenContext = screen
         settings.allowActions = actions
         let effort = try value("--effort")?.lowercased()
         if let effort {
-            guard let levels = effortLevels[name.lowercased()] else {
+            guard let levels = effortLevels[wanted] else {
                 throw UserIssue("Only the openai and messages providers take --effort.")
             }
             guard levels.contains(effort) else {

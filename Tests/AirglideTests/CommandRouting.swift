@@ -182,7 +182,8 @@ final class CommandRouting: XCTestCase {
 
         let worker = Worker()
         for spoken in ["Chart selected table.", "chart  selected table", "Chart selected table!", "Chart select a table",
-                       "chart select the table.", "Chart selected tables?", "chart select table", "chart selected table:"] {
+                       "chart select the table.", "Chart selected tables?", "chart select table", "chart selected table:",
+                       "chart the selected table", "chart selected table now"] {
             XCTAssertEqual(SelectionImport(phrase: spoken), .chart, spoken)
             guard case .selection(.chart)? = ConversationTool(spoken, current: worker, spoken: true) else {
                 return XCTFail("Expected the chart selection for \(spoken)")
@@ -191,7 +192,7 @@ final class CommandRouting: XCTestCase {
         XCTAssertEqual(SelectionImport(phrase: "Use selected contacts."), .contacts)
         XCTAssertEqual(SelectionImport(phrase: "use selected  calendar;"), .calendar)
         XCTAssertEqual(SelectionImport(phrase: "Use selected recipe,"), .recipe)
-        for other in ["chart selected", "chart the selected table", "use selected", "chart selected table now"] {
+        for other in ["chart selected", "use selected", "chart the selected text", "chart selected table and email it"] {
             XCTAssertNil(SelectionImport(phrase: other), other)
         }
 

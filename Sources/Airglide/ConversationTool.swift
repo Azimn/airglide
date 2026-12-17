@@ -10,12 +10,55 @@ enum CommandPhrase {
             .joined(separator: " ")
             .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
     }
+
+    /// Words a request can end on to be polite or to close it. The listener reads them the same way.
+    static let closers = ["please", "thanks", "thank you", "now", "for me"]
+
+    /// The request without the closers it ends on, so "click Save please" names Save. Words that are only closers
+    /// stay as they are, and so do words that end on no closer. `keeping` names closers that can end what the words
+    /// name, as "thanks" ends a "No thanks" button. With `afterComma`, only a closer set off by a comma goes, for
+    /// text typed as said: "type see you at noon, please" types "see you at noon", "type yes please" types it all.
+    static func droppingClosers(_ text: String, keeping: Set<String> = [], afterComma: Bool = false) -> String {
+        let ending = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        var words = Substring(text)
+        var dropped = false
+        search: while true {
+            let core = trimmingEnd(words, ending)
+            for closer in closers where !keeping.contains(closer) {
+                guard let range = core.range(of: closer, options: [.caseInsensitive, .anchored, .backwards]),
+                      range.lowerBound > core.startIndex else { continue }
+                let before = core[..<range.lowerBound]
+                guard let mark = before.last, mark == " " || mark == "," else { continue }
+                let rest = trimmingEnd(before, .whitespacesAndNewlines)
+                guard !afterComma || rest.last == "," else { continue }
+                let kept = trimmingEnd(rest, CharacterSet(charactersIn: ",").union(.whitespacesAndNewlines))
+                guard kept.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+                words = kept
+                dropped = true
+                continue search
+            }
+            break
+        }
+        return dropped ? String(words) : text
+    }
+
+    private static func trimmingEnd(_ text: Substring, _ marks: CharacterSet) -> Substring {
+        var end = text.endIndex
+        while end > text.startIndex {
+            let previous = text.index(before: end)
+            guard text[previous].unicodeScalars.allSatisfy(marks.contains) else { break }
+            end = previous
+        }
+        return text[..<end]
+    }
 }
 
 @MainActor
 enum ConversationTool {
     case selection(SelectionImport)
     case chartDraft(String)
+    /// Shows the newest unsent draft, as "preview the email draft" asks.
+    case draftPreview
     case history(TaskOverviewSnapshot)
     case productivity(ProductivityReviewDescriptor)
     case visual(VisualIntent)
@@ -32,9 +75,10 @@ enum ConversationTool {
             self = .setupCheck
         } else if let selection = SelectionImport(phrase: trimmed) {
             self = .selection(selection)
-        } else if let prefix = trimmed.range(of: #"(?i)^draft (?:the )?chart (?:for|to) +"#, options: .regularExpression) {
-            let words = String(trimmed[prefix.upperBound...])
-            self = .chartDraft(EmailAddress.parse(words, spoken: spoken) ?? words)
+        } else if let address = Self.chartDraftAddress(trimmed, spoken: spoken) {
+            self = .chartDraft(address)
+        } else if Self.previewsDraft(trimmed) {
+            self = .draftPreview
         } else if let command = TranslationCommand.parse(input) {
             self = .translation(command)
         } else if spoken && current.translation.active {
@@ -43,7 +87,7 @@ enum ConversationTool {
             self = .recap(command)
         } else if let request = CommentReadAloudRequest.parse(input) {
             self = .comments(request)
-        } else if let intent = VisualIntent.parse(input) {
+        } else if let intent = VisualIntent.parse(input, diagramActive: current.visual.diagram.isDrawing) {
             self = .visual(intent)
         } else if let descriptor = ProductivityTools.reviewDescriptor(for: input) {
             self = .productivity(descriptor)
@@ -57,6 +101,29 @@ enum ConversationTool {
         } else {
             return nil
         }
+    }
+
+    /// The address a chart draft goes to. "Draft the chart for" always drafts, and the draft asks for an address
+    /// when the words hold none. "Email", "mail" or "send the chart to" drafts only with an address in the words.
+    /// Nothing is sent either way: the draft is saved unsent and shown in Finder.
+    private static func chartDraftAddress(_ input: String, spoken: Bool) -> String? {
+        let pattern = #"(?i)^(?:(?:please|can you|could you|would you) +)?(draft|e-?mail|mail|send) +(?:(?:the|this|that|my) +)?chart +(?:for|to) +"#
+        guard let prefix = input.range(of: pattern, options: .regularExpression) else { return nil }
+        let words = CommandPhrase.droppingClosers(String(input[prefix.upperBound...]))
+        let address = EmailAddress.parse(words, spoken: spoken)
+        let drafts = input[prefix].range(of: #"(?i)\bdraft\b"#, options: .regularExpression) != nil
+        return drafts ? address ?? words : address
+    }
+
+    /// True for "preview the email draft" and the same words a speech recognizer writes for it.
+    private static func previewsDraft(_ input: String) -> Bool {
+        let words = CommandPhrase.normalized(CommandPhrase.droppingClosers(input))
+        let owner = #"(?:the |my |that |this )?(?:unsent )?"#
+        let verb = #"(?:preview|show me|show|reveal|view)"#
+        let pattern = #"(?:(?:please|can you|could you) )?(?:"# + verb + " " + owner + #"(?:chart )?(?:e-?mail|mail) draft|"#
+            + verb + " " + owner + #"draft (?:e-?mail|mail)|preview "# + owner + #"draft|(?:show me|show|reveal|view) "#
+            + #"(?:the |my |that |this )?(?:unsent|chart) draft)"#
+        return words.wholeMatch(of: try! Regex(pattern)) != nil
     }
 
     var readsSelection: Bool {
@@ -98,6 +165,16 @@ enum ConversationTool {
             let draft = try worker.tools.draftChart(to: address)
             NSWorkspace.shared.activateFileViewerSelecting([draft.draftURL])
             message = "Saved unsent chart draft for \(draft.recipient) in \(draft.draftURL.lastPathComponent)."
+        case .draftPreview:
+            // Mail would open an unsent draft ready to send, so Finder shows it instead, where Space previews it.
+            guard let draft = worker.tools.lastChartDraft ?? worker.visual.lastDraft else {
+                throw UserIssue("Draft the chart for an address first.")
+            }
+            guard FileManager.default.fileExists(atPath: draft.draftURL.path) else {
+                throw UserIssue("The draft was moved or deleted. Draft the chart again.")
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([draft.draftURL])
+            message = "The unsent draft for \(draft.recipient) is selected in Finder. Press Space to preview it."
         case .productivity(let descriptor):
             guard !descriptor.blocksExternalTransmission else { throw UserIssue(descriptor.summary) }
             message = "Local · " + (try await worker.productivity.perform(prompt, display: display))

@@ -179,7 +179,7 @@ enum ModelContract: Equatable {
                 keys.insert(name.trimmingCharacters(in: CharacterSet(charactersIn: "\" ")))
             }
         }
-        let shortcut = try! NSRegularExpression(pattern: #"cmd\+(?:shift\+)?[^\s,()"]+"#)
+        let shortcut = try! NSRegularExpression(pattern: #"(?:cmd|ctrl)\+(?:shift\+)?[^\s,()"]+"#)
         let range = NSRange(instruction.startIndex..., in: instruction)
         let named = shortcut.matches(in: instruction, range: range).compactMap { match in
             Range(match.range, in: instruction).map { String(instruction[$0]) }

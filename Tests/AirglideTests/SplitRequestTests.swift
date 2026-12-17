@@ -15,7 +15,7 @@ final class SplitRequestTests: XCTestCase {
     }
 
     @MainActor
-    private func log(launch: @escaping (AppTarget) async throws -> Void) throws -> PlannedStepLog {
+    private func log(launch: @escaping @MainActor (AppTarget) async throws -> Void) throws -> PlannedStepLog {
         try XCTSkipIf(NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.lowercased() == Calculator.bundle,
                       "Calculator is in front here, so nothing would open.")
         let log = try PlannedStepLog()
@@ -122,6 +122,58 @@ final class SplitRequestTests: XCTestCase {
         _ = await log.run("Open calculator and tell me a joke")
         XCTAssertEqual(log.session.status, "Choose a model in Settings to continue.")
         XCTAssertEqual(log.session.reply?.text, "Calculator is in front")
+    }
+
+    /// The app a test shows in front, and the longest the main actor went without a turn.
+    @MainActor
+    private final class Desk {
+        var front: String?
+        var longestGap: Duration = .zero
+        private var beat: Task<Void, Never>?
+
+        func listen() {
+            beat = Task { @MainActor [weak self] in
+                var last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(10))
+                    let now = ContinuousClock.now
+                    self?.longestGap = max(self?.longestGap ?? .zero, now - last)
+                    last = now
+                }
+            }
+        }
+
+        func stop() { beat?.cancel() }
+    }
+
+    @MainActor
+    func testWhenALaunchNeverReportsBackTheAppInFrontLetsTheRestOpen() async throws {
+        let desk = Desk()
+        let log = try PlannedStepLog()
+        defer { log.close(); desk.stop() }
+        log.passes = { step in
+            if case .open = step { return true }
+            return false
+        }
+        log.session.appInFront = { target in desk.front == target.name }
+        log.session.appLaunch = { target in
+            desk.front = target.name
+            // Launch Services never reports back on the first launch, though the app comes to the front.
+            if target.name == "Safari" { try await Task.sleep(for: .seconds(60)) }
+        }
+        desk.listen()
+        let started = ContinuousClock.now
+        let steps = await log.run("Open Safari and Mail")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2), "Neither open waits on the first launch")
+        let opened = steps.compactMap { step -> String? in
+            if case .open(let target) = step { return target.name }
+            return nil
+        }
+        XCTAssertEqual(opened, ["Safari", "Mail"])
+        XCTAssertEqual(log.session.reply?.text, "Mail is in front")
+        XCTAssertNil(log.session.current.error)
+        XCTAssertFalse(log.session.running)
+        XCTAssertLessThan(desk.longestGap, .seconds(1), "The main actor keeps its turns throughout")
     }
 
     @MainActor

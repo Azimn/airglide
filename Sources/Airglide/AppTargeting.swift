@@ -809,6 +809,7 @@ final class AppLaunchCoordinator {
         let target: AppTarget
         var repeatEvents: [LaunchEvent] = []
         var task: Task<AppLaunchOutcome, Error>?
+        let startedAt = ContinuousClock.now
 
         init(target: AppTarget) {
             self.target = target
@@ -820,7 +821,10 @@ final class AppLaunchCoordinator {
     func open(_ target: AppTarget, bounds: CGRect, prompt: String? = nil,
               policy: AppLaunchPolicy = .default, driver: WorkspaceDriver) async throws -> AppLaunchOutcome {
         let key = target.bundle.lowercased()
-        if let existing = active[key], let task = existing.task {
+        // Only a launch still within its own time limit is joined. One whose Launch Services call never came back
+        // stays out of the way, so no open waits on another open's launch.
+        if let existing = active[key], let task = existing.task,
+           ContinuousClock.now - existing.startedAt < policy.timeout + .seconds(2) {
             let repeatEvent = LaunchEvent.repeatRequestObserved(prompt: prompt ?? target.name, whileInFlight: true)
             existing.repeatEvents.append(repeatEvent)
             var outcome = try await task.value
@@ -843,12 +847,16 @@ final class AppLaunchCoordinator {
         }
         slot.task = task
         active[key] = slot
-        defer { active.removeValue(forKey: key) }
+        defer { if active[key] === slot { active.removeValue(forKey: key) } }
 
         return try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {
             task.cancel()
+            // A launch given up on is no longer one to join, even while Launch Services has not called back.
+            Task { @MainActor [weak self] in
+                if self?.active[key] === slot { self?.active.removeValue(forKey: key) }
+            }
         }
     }
 
@@ -1112,6 +1120,7 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
               let windows = value as? [AXUIElement] else { return (false, true) }
         let attribute = kAXMinimizedAttribute as CFString
         for window in windows {
+            AXUIElementSetMessagingTimeout(window, 0.2)
             var minimized: CFTypeRef?
             if AXUIElementCopyAttributeValue(window, attribute, &minimized) == .success,
                minimized as? Bool == true {
@@ -1226,9 +1235,13 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
         guard AXUIElementCopyAttributeValue(appElement, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
               let menuBarRef, CFGetTypeID(menuBarRef) == AXUIElementGetTypeID() else { return nil }
         let menuBar = menuBarRef as! AXUIElement
+        // Every element gets the short timeout: one the app does not answer would otherwise hold the main
+        // thread for the system's default of several seconds, on each check while an app is still launching.
+        AXUIElementSetMessagingTimeout(menuBar, 0.15)
         var childrenRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(menuBar, kAXChildrenAttribute as CFString, &childrenRef) == .success,
               let children = childrenRef as? [AXUIElement], children.count > 1 else { return nil }
+        AXUIElementSetMessagingTimeout(children[1], 0.15)
         var titleRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(children[1], kAXTitleAttribute as CFString, &titleRef) == .success else {
             return nil
@@ -1244,6 +1257,7 @@ struct LiveWorkspaceDriver: WorkspaceDriver {
         }
         guard let windowRef, CFGetTypeID(windowRef) == AXUIElementGetTypeID() else { return nil }
         let window = windowRef as! AXUIElement
+        AXUIElementSetMessagingTimeout(window, 0.15)
         var titleRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success else {
             return nil

@@ -95,8 +95,11 @@ final class Session: ObservableObject {
     /// Sees each step a request takes just before it reaches the desktop. A test answers a step here
     /// to keep it off the desktop; the app leaves this nil and runs every step.
     var standIn: ((PlannedStep) -> Action?)?
-    /// Stands for Launch Services and the wait until an opened app is in front, so tests can hold an open in flight.
-    var appLaunch: ((AppTarget) async throws -> Void)?
+    /// Stands for the Launch Services launch of an app, so tests can hold one in flight or let it never report back.
+    /// Returning means the launch reported back with the app in front.
+    var appLaunch: (@MainActor (AppTarget) async throws -> Void)?
+    /// Stands for the check that an app is in front with a window on this display, for tests with `appLaunch`.
+    var appInFront: (@MainActor (AppTarget) -> Bool)?
     private var closeTimes: [UUID: ContinuousClock.Instant] = [:]
     private var closeTasks: [UUID: Task<Void, Never>] = [:]
     /// The assistant that shows the task list, updated in place for each new list.
@@ -1453,17 +1456,18 @@ final class Session: ObservableObject {
                     state.windows.contains { $0.pid == pid && !$0.bounds.intersection(display.bounds).isEmpty }
             }
             releaseBar()
-            if let front = NSWorkspace.shared.frontmostApplication, visible(front.processIdentifier) {
+            @MainActor func inFront() -> Bool {
+                if let appInFront { return appInFront(target) }
+                guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+                return visible(front.processIdentifier)
+            }
+            if inFront() {
                 return Action(action: .done, message: "\(target.name) is already in front")
             }
             worker.progress = "Opening \(target.name)"
             try Task.checkCancellation()
             defer { inputLane.didChangeDesktop() }
-            if let appLaunch {
-                try await appLaunch(target)
-            } else {
-                try await bringToFront(target, display: display, visible: visible)
-            }
+            try await bringToFront(target, display: display, visible: visible, inFront: inFront)
             return Action(action: .done, message: "\(target.name) is in front")
         }
     }
@@ -1471,10 +1475,17 @@ final class Session: ObservableObject {
     /// Opens the app and returns once it is in front with a window on this display. The app can come to the front
     /// before Launch Services reports the launch, so the front app is watched too. The launch is never waited on past
     /// a deadline: a launch that never reports back ends the request with a message instead of holding it.
-    private func bringToFront(_ target: AppTarget, display: Desktop, visible: @escaping @MainActor (pid_t) -> Bool) async throws {
+    private func bringToFront(_ target: AppTarget, display: Desktop, visible: @escaping @MainActor (pid_t) -> Bool,
+                              inFront: @escaping @MainActor () -> Bool) async throws {
         let launch = LaunchProgress()
+        let standIn = appLaunch
         let opening = Task { @MainActor in
             do {
+                if let standIn {
+                    try await standIn(target)
+                    launch.done = true
+                    return
+                }
                 let app = try await target.open(display: display)
                 for _ in 0..<60 {
                     try Task.checkCancellation()
@@ -1498,7 +1509,7 @@ final class Session: ObservableObject {
             try Task.checkCancellation()
             if launch.done { return }
             if let error = launch.error { throw error }
-            if let front = NSWorkspace.shared.frontmostApplication, visible(front.processIdentifier) { return }
+            if inFront() { return }
             guard ContinuousClock.now < deadline else { throw UserIssue("\(target.name) didn’t come to the front. Try again.") }
             try await Task.sleep(for: .milliseconds(50))
         }

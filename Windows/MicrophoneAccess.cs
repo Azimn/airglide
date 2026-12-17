@@ -74,7 +74,47 @@ static partial class MicrophoneAccess
     static readonly TimeSpan keep = TimeSpan.FromSeconds(20);
 
     /// The registry now, with what opening the microphone said when the registry cannot tell.
-    public static Readings Read(bool fresh = false)
+    public static Readings Read(bool fresh = false) => Remember(ReadNow(fresh));
+
+    // The switches as they were when this run last saw the microphone refused.
+    static Readings? refusedWith;
+
+    static Readings Remember(Readings readings)
+    {
+        var state = Evaluate(readings);
+        if (SwitchedOff(state) || state == State.Policy) lock (gate) refusedWith = readings;
+        return readings;
+    }
+
+    /// Whether this run saw the microphone refused and a switch was turned on since. A process Windows refused may
+    /// keep being refused for a while after that, so the microphone is opened again before listening.
+    public static bool AfterRefusal(Readings now)
+    {
+        lock (gate) return refusedWith is { } before && SwitchTurnedOn(before, now);
+    }
+
+    /// Checks start and end with a run that has seen no refusal.
+    public static void ForgetRefusal() { lock (gate) refusedWith = null; }
+
+    /// How long to wait before the one more try when Windows still refuses. Checks shorten it.
+    public static TimeSpan RetryDelay { get; set; } = TimeSpan.FromMilliseconds(700);
+
+    /// Opens the microphone once, and once more after a short wait if it is still refused. Runs off the interface
+    /// thread. Once it opens, the refusal is forgotten.
+    public static bool OpensAgain()
+    {
+        var source = Live;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(RetryDelay);
+            if (source.OpenOnce() != Capture.Opened) continue;
+            lock (gate) refusedWith = null;
+            return true;
+        }
+        return false;
+    }
+
+    static Readings ReadNow(bool fresh)
     {
         var source = Live;
         var readings = Readings.From(source, probe: false);

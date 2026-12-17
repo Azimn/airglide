@@ -15,7 +15,10 @@ sealed partial class Bar
     string? blocked;
     string microphonePane = MicrophoneAccess.SettingsPane;
     UserDefaults? reminders;
-    bool opening;
+    bool opening, restart;
+
+    /// Starts Airglide again, as the note offers when Windows keeps refusing after a switch was turned on. Checks replace it.
+    internal Action RestartApp = () => new LivePermissionClient().RelaunchApp();
 
     /// Opens a page of Settings. Checks replace it to see which page would open.
     internal Action<string> OpenSettingsPage = pane => new LivePermissionClient().OpenSettings(pane);
@@ -26,7 +29,11 @@ sealed partial class Bar
     Border MicrophoneHint()
     {
         AutomationProperties.SetName(microphoneWords,"Microphone note");
-        var settings = microphoneSettings = Btn("Microphone settings",() => OpenSettingsPage(microphonePane));
+        var settings = microphoneSettings = Btn("Microphone settings",() =>
+        {
+            if (restart) RestartApp();
+            else OpenSettingsPage(microphonePane);
+        });
         settings.BorderThickness = new(1);
         settings.BorderBrush = Ink("#C9D1DB");
         settings.FontSize = 13;
@@ -63,6 +70,14 @@ sealed partial class Bar
         var access = MicrophoneAccess.Evaluate(readings);
         if (!MicrophoneAccess.BlocksListening(access))
         {
+            // Refused earlier in this run and switched on since: Windows may not let this process in at once, so the
+            // microphone is opened again, with one more try after a short wait, before listening is promised.
+            if (MicrophoneAccess.AfterRefusal(readings) && !await Task.Run(MicrophoneAccess.OpensAgain))
+            {
+                session.Status = blocked = MicrophoneAccess.NotYet;
+                ShowRestart();
+                return true;
+            }
             HideMicrophone();
             return false;
         }
@@ -97,9 +112,24 @@ sealed partial class Bar
         microphone.Visibility = Visibility.Visible;
     }
 
+    // Windows still refuses although the switch is on: what fixes it now is starting Airglide again.
+    void ShowRestart()
+    {
+        if (microphone == null || microphoneSettings == null || microphoneDismiss == null) return;
+        reminders = null;
+        restart = true;
+        microphoneWords.Text = MicrophoneAccess.NotYet;
+        microphoneSettings.Content = "Restart Airglide";
+        AutomationProperties.SetName(microphoneSettings,"Restart Airglide");
+        microphoneDismiss.ToolTip = "Dismiss";
+        AutomationProperties.SetName(microphoneDismiss,"Dismiss microphone note");
+        microphone.Visibility = Visibility.Visible;
+    }
+
     // The words and the button follow the state: the privacy page for a switch, the sound page for the device.
     void Describe(MicrophoneAccess.Readings readings)
     {
+        restart = false;
         var access = MicrophoneAccess.Evaluate(readings);
         microphoneWords.Text = MicrophoneAccess.Message(readings,MicrophoneAccess.Build);
         microphonePane = MicrophoneAccess.Pane(access);

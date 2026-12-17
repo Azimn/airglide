@@ -340,6 +340,88 @@ static class MicrophoneChecks
         {
             MicrophoneAccess.Live = MicrophoneAccess.Windows;
             MicrophoneAccess.Forget();
+            MicrophoneAccess.ForgetRefusal();
+            bar.Dispose();
+            bar.Hide();
+        }
+    }
+
+    // Refused, then the switch turned on in Settings, then Airglide in front again: the next press listens without a
+    // restart. When Windows still refuses this run, the bar says so and offers a restart instead of blaming the input.
+    [Check]
+    static async Task TurningTheSwitchOnLetsAPressListenWithoutARestart()
+    {
+        var scripted = new Scripted { Device = "Allow", Installation = "Server", Opens = MicrophoneAccess.Capture.Denied };
+        var bar = new Bar(new());
+        int restarts = 0;
+        bar.RestartApp = () => restarts++;
+        bar.OpenSettingsPage = _ => { };
+        bool listened = false;
+        Action seen = () => listened |= bar.Session.Listening;
+        bar.Session.Changed += seen;
+        var wait = MicrophoneAccess.RetryDelay;
+        async Task Pressed(Button listen)
+        {
+            bar.Session.Status = "";
+            listened = false;
+            Press(listen);
+            await Checks.Until(() => bar.Session.Status != "" || listened);
+        }
+        try
+        {
+            MicrophoneAccess.ForgetRefusal();
+            MicrophoneAccess.Live = scripted;
+            MicrophoneAccess.RetryDelay = TimeSpan.FromMilliseconds(150);
+            bar.Open(expand:true);
+            var listen = Named(bar, "Listen · Ctrl+D");
+            await Pressed(listen);
+            Checks.Check(!listened && bar.MicrophoneNote.Contains(MicrophoneAccess.Step(MicrophoneAccess.State.AppsOff, MicrophoneAccess.Build)),
+                "Before the switch is turned on, a press is refused and names it");
+
+            // The person turns both switches on and comes back. Windows now lets this run open the microphone.
+            scripted.Apps = scripted.DesktopApps = "Allow";
+            scripted.Opens = MicrophoneAccess.Capture.Opened;
+            scripted.Opened = 0;
+            await bar.RecheckMicrophone();
+            Checks.Check(bar.MicrophoneNote == "" && bar.Session.Status == "", "Coming back after turning the switch on clears the note");
+            await Pressed(listen);
+            Checks.Check(listened && scripted.Opened == 1 && bar.Session.Status != MicrophoneAccess.NotYet &&
+                !bar.Session.Status.StartsWith("Airglide could not open the microphone") && bar.MicrophoneNote == "",
+                $"The next press opens the microphone once and starts listening, with no restart and no stale text (status now “{bar.Session.Status}”)");
+            bar.Session.StopVoice();
+
+            // Refused again, switched on again, but Windows keeps refusing this run for a while.
+            scripted.Apps = scripted.DesktopApps = null;
+            scripted.Opens = MicrophoneAccess.Capture.Denied;
+            await Pressed(listen);
+            scripted.Apps = scripted.DesktopApps = "Allow";
+            scripted.Opened = 0;
+            await bar.RecheckMicrophone();
+            await Pressed(listen);
+            Checks.Check(!listened && scripted.Opened == 2 && bar.Session.Status == MicrophoneAccess.NotYet &&
+                bar.MicrophoneNote == MicrophoneAccess.NotYet && Named(bar, "Restart Airglide").IsVisible,
+                "When Windows still refuses after one more try, the bar says so and offers a restart instead of blaming the input");
+            SetupChecks.Snap(bar, "microphone-not-yet");
+            Press(Named(bar, "Restart Airglide"));
+            Checks.Check(restarts == 1, "Restart Airglide starts it again");
+
+            // Windows catches up: the next press listens, and later presses open nothing extra.
+            scripted.Opens = MicrophoneAccess.Capture.Opened;
+            scripted.Opened = 0;
+            await Pressed(listen);
+            Checks.Check(listened && scripted.Opened == 1 && bar.MicrophoneNote == "", "Once Windows lets it in, the next press listens");
+            bar.Session.StopVoice();
+            await Pressed(listen);
+            Checks.Check(listened && scripted.Opened == 1, "After that a press listens without opening the microphone first");
+            bar.Session.StopVoice();
+        }
+        finally
+        {
+            bar.Session.Changed -= seen;
+            MicrophoneAccess.Live = MicrophoneAccess.Windows;
+            MicrophoneAccess.RetryDelay = wait;
+            MicrophoneAccess.Forget();
+            MicrophoneAccess.ForgetRefusal();
             bar.Dispose();
             bar.Hide();
         }

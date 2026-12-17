@@ -833,8 +833,7 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertEqual(try DesktopInput(action: Action(action: .key, text: "return")), .key(name: "return", modifiers: []))
         XCTAssertThrowsError(try DesktopInput(action: Action(action: .key, text: "cmd+option+escape")))
         try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "cmd+w")), for: 4242)
-        XCTAssertEqual(driver.events, [.keyDown(55, [.command], []), .keyDown(13, [.command], []),
-                                       .keyUp(13, [.command], []), .keyUp(55, [], [])])
+        XCTAssertEqual(driver.events, [.keyDown(13, [.command], []), .keyUp(13, [.command], [])])
         driver.events.removeAll()
         try desktop.perform(Action(action: .key, text: "cmd+["), for: 4242)
         XCTAssertEqual(driver.events, [.keyDown(33, [.command], []), .keyUp(33, [.command], [])])
@@ -957,8 +956,7 @@ final class ActionExecutionTests: XCTestCase {
         driver.keyboardPID = 1
         try await desktop.perform(newTab, for: 4242)
         XCTAssertEqual(driver.broughtToFront, [4242])
-        XCTAssertEqual(driver.events, [.keyDown(55, [.command], []), .keyDown(17, [.command], []),
-                                       .keyUp(17, [.command], []), .keyUp(55, [], [])])
+        XCTAssertEqual(driver.events, [.keyDown(17, [.command], []), .keyUp(17, [.command], [])])
 
         // Safari does not take it: nothing is pressed, and the reply says so.
         driver.events.removeAll()
@@ -988,7 +986,7 @@ final class ActionExecutionTests: XCTestCase {
         XCTAssertEqual(driver.events.count, 1)
         driver.keyboardPID = nil
         try await desktop.perform(newTab, for: 4242)
-        XCTAssertEqual(driver.events.count, 5)
+        XCTAssertEqual(driver.events.count, 3)
     }
 
     @MainActor
@@ -1095,36 +1093,45 @@ final class ActionExecutionTests: XCTestCase {
     // MARK: Keys as a keyboard presses them
 
     @MainActor
-    func testKeysArePressedTheWayAKeyboardPressesThem() async throws {
+    func testEachKeyIsOneDownAndOneUpWithItsFlagsHeldThirtyMilliseconds() async throws {
         let driver = MockDesktopDriver()
         let desktop = Desktop(id: 1, bounds: testBounds, driver: driver)
-        // Each modifier key goes down before the key and comes up after it, the last one first.
+        var times: [ContinuousClock.Instant] = []
+        driver.onEvent = { _ in times.append(.now) }
+        // One key-down and one key-up, both with the modifier flags, and no events for the modifier keys themselves.
         try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "cmd+shift+z")), for: 4242)
-        XCTAssertEqual(driver.events, [.keyDown(56, [.shift], []), .keyDown(55, [.shift, .command], []),
-                                       .keyDown(6, [.shift, .command], []), .keyUp(6, [.shift, .command], []),
-                                       .keyUp(55, [.shift], []), .keyUp(56, [], [])])
+        XCTAssertEqual(driver.events, [.keyDown(6, [.shift, .command], []), .keyUp(6, [.shift, .command], [])])
+        XCTAssertEqual(times.count, 2)
+        XCTAssertGreaterThanOrEqual(times[1] - times[0], KeyStroke.hold)
+        XCTAssertEqual(KeyStroke.hold, .milliseconds(30))
+
+        // Page down goes out with no flags at all.
         driver.events.removeAll()
         try await desktop.perform(try DesktopInput(action: Action(action: .key, text: "pagedown")), for: 4242)
         XCTAssertEqual(driver.events, [.keyDown(121, [], []), .keyUp(121, [], [])])
+        XCTAssertEqual(KeyStroke.flags(121, []), [])
+        XCTAssertEqual(KeyStroke.flags(125, []), [])
+        XCTAssertEqual(KeyStroke.flags(17, [.command]), .maskCommand)
 
-        // A stopped press still lets go of the modifier.
+        // Typed characters sent as keys are held the same way.
+        driver.events.removeAll()
+        times.removeAll()
+        driver.axWritable = false
+        try await desktop.perform(.type(text: "hi"), for: 4242)
+        XCTAssertEqual(driver.events, [.keyDown(0, [], [104]), .keyUp(0, [], [104]), .keyDown(0, [], [105]), .keyUp(0, [], [105])])
+        XCTAssertGreaterThanOrEqual(times[1] - times[0], KeyStroke.hold)
+
+        // A key that went down comes up even when the press is stopped during the hold.
         driver.events.removeAll()
         let stopped = Task { @MainActor in
             try await desktop.perform(.key(name: "t", modifiers: [.command]), for: 4242)
         }
+        try await Task.sleep(for: .milliseconds(10))
         stopped.cancel()
         _ = try? await stopped.value
         XCTAssertEqual(driver.events.filter { if case .keyDown = $0 { return true }; return false }.count,
                        driver.events.filter { if case .keyUp = $0 { return true }; return false }.count)
 
-        // The flags macOS gives function keys and arrows, and the modifier keys' own codes.
-        XCTAssertTrue(KeyStroke.flags(121, []).contains(.maskSecondaryFn))
-        XCTAssertFalse(KeyStroke.flags(121, []).contains(.maskNumericPad))
-        XCTAssertTrue(KeyStroke.flags(125, []).contains([.maskSecondaryFn, .maskNumericPad]))
-        XCTAssertEqual(KeyStroke.flags(17, [.command]), .maskCommand)
-        XCTAssertEqual(KeyStroke.flags(13, [.command]), .maskCommand)
-        XCTAssertTrue(KeyStroke.isModifier(55))
-        XCTAssertFalse(KeyStroke.isModifier(17))
         XCTAssertEqual(KeyStroke.name(17, [.command]), "⌘ key 17")
         XCTAssertEqual(KeyStroke.name(121, []), "key 121")
         // The report is off unless the app is launched with --key-report.

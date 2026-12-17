@@ -308,10 +308,11 @@ enum ProviderLimitParser {
                     retryable: true
                 ))
             case .timedOut:
+                // Requests wait 60 seconds for an answer. A local server can still be loading its model.
                 return .transportFailure(TransportFailure(
                     kind: .timeout,
                     statusCode: nil,
-                    message: "\(provider.rawValue) timed out. Check your connection and try again.",
+                    message: "\(provider.rawValue) took longer than a minute to answer. Try a faster model, or try again once a local model has loaded.",
                     retryable: true
                 ))
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
@@ -321,8 +322,22 @@ enum ProviderLimitParser {
                     message: "No network connection while contacting \(provider.rawValue).",
                     retryable: true
                 ))
-            case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .secureConnectionFailed,
-                 .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid:
+            case .cannotFindHost, .dnsLookupFailed:
+                return .transportFailure(TransportFailure(
+                    kind: .tlsOrHost,
+                    statusCode: nil,
+                    message: "Could not reach \(provider.rawValue). Check the endpoint URL.",
+                    retryable: false
+                ))
+            case .cannotConnectToHost:
+                return .transportFailure(TransportFailure(
+                    kind: .tlsOrHost,
+                    statusCode: nil,
+                    message: "Could not reach \(provider.rawValue). Check that its server is running and the endpoint URL is right.",
+                    retryable: false
+                ))
+            case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                 .serverCertificateNotYetValid:
                 return .transportFailure(TransportFailure(
                     kind: .tlsOrHost,
                     statusCode: nil,

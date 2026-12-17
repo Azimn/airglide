@@ -345,13 +345,14 @@ static class FocusChecks
             var clock = Stopwatch.StartNew();
             bool fast = await stage.Bar.Display.Refocus(notepad, stage.NotepadPid, default);
             double inFront = clock.Elapsed.TotalMilliseconds;
-            stage.Bar.Activate();
-            await Checks.Until(() => stage.Bar.IsActive);
+            nint own = new System.Windows.Interop.WindowInteropHelper(stage.Bar).Handle;
+            LiveDesktopDriver.Foreground(own);
+            await Checks.Until(() => GetForegroundWindow() == own);
             clock.Restart();
             bool slow = await stage.Bar.Display.Refocus(notepad, stage.NotepadPid, default);
             double fromBar = clock.Elapsed.TotalMilliseconds;
             stage.Lines.Add($"{(fast && slow && GetForegroundWindow() == notepad ? "OK " : "BAD")} giving the keyboard back: " +
-                $"{inFront:0.0} ms with Notepad already in front, {fromBar:0.0} ms from the bar");
+                $"{inFront:0.0} ms with Notepad already in front, {fromBar:0.0} ms from the bar ({Describe(GetForegroundWindow())} in front)");
             stage.All &= fast && slow && GetForegroundWindow() == notepad;
 
             stage.Bar.Session.Approvals.Clear();
@@ -414,14 +415,23 @@ static class FocusChecks
                 {
                     await Task.Delay(1500);
                     string Shown() => Title(window);
-                    // Closing the tab in front shows the other one.
-                    string other = Shown().StartsWith("Second page") ? "First page" : "Second page";
-                    stage.Add(await Request(stage, Ask.Spoken, "Close this tab.", Allow.Click, () => Shown().StartsWith(other), Shown, window));
-                    stage.Add(await Request(stage, Ask.Spoken, "Open a new tab.", Allow.None, () => !Shown().StartsWith(other), Shown, window));
-                    stage.Add(await Request(stage, Ask.Spoken, "Close this tab.", Allow.AltA, () => Shown().StartsWith(other), Shown, window));
-                    stage.Add(await Request(stage, Ask.Typed, "open a new tab", Allow.None, () => !Shown().StartsWith(other), Shown, window));
+                    // Edge's title names the tab in front and how many more are open.
+                    int Tabs()
+                    {
+                        var more = System.Text.RegularExpressions.Regex.Match(Shown(), @" and (\d+) more page");
+                        return more.Success ? int.Parse(more.Groups[1].Value) + 1 : 1;
+                    }
+                    int tabs = Tabs();
+                    stage.Add(await Request(stage, Ask.Spoken, "Close this tab.", Allow.Click, () => Tabs() == tabs - 1, Shown, window));
+                    tabs = Tabs();
+                    stage.Add(await Request(stage, Ask.Spoken, "Open a new tab.", Allow.None, () => Tabs() == tabs + 1, Shown, window));
+                    tabs = Tabs();
+                    stage.Add(await Request(stage, Ask.Spoken, "Close this tab.", Allow.AltA, () => Tabs() == tabs - 1, Shown, window));
+                    tabs = Tabs();
+                    stage.Add(await Request(stage, Ask.Typed, "open a new tab", Allow.None, () => Tabs() == tabs + 1, Shown, window));
                     await Front(window);
-                    stage.Add(await Request(stage, Ask.Typed, "close this tab", Allow.Click, () => Shown().StartsWith(other), Shown, window));
+                    tabs = Tabs();
+                    stage.Add(await Request(stage, Ask.Typed, "close this tab", Allow.Click, () => Tabs() == tabs - 1, Shown, window));
                 }
             }
             timings?.Dispose();

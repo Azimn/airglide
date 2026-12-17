@@ -65,6 +65,12 @@ struct Settings: Codable, Equatable {
     }
 }
 
+/// One Mac tools step: a tool, or a shortcut from the fixed list in the front app.
+enum MacPlan {
+    case command(MacCommand)
+    case shortcut(KeyShortcut)
+}
+
 final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -121,7 +127,7 @@ struct Client {
     }
 
     /// The Mac tools step. A reply with no usable step is asked for once more in the stricter form.
-    func plan(_ prompt: String, context: String, expectsAction: Bool = false) async throws -> MacCommand {
+    func plan(_ prompt: String, context: String, expectsAction: Bool = false) async throws -> MacPlan {
         do {
             return try await planOnce(prompt, context: context, expectsAction: expectsAction, strict: false)
         } catch is ModelReplyIssue {
@@ -130,21 +136,27 @@ struct Client {
         }
     }
 
-    func planOnce(_ prompt: String, context: String, expectsAction: Bool = false, strict: Bool) async throws -> MacCommand {
+    func planOnce(_ prompt: String, context: String, expectsAction: Bool = false, strict: Bool) async throws -> MacPlan {
         var instruction = MacCommand.instructions + "\nLast output: " + context + "\nUser: " + prompt
         if strict { instruction += "\n" + ModelReply.stricter(allowed: "the actions in the examples above") }
         let request = try request(prompt: instruction, jpeg: Data())
-        return try Self.command(from: payload(await send(request)), expectsAction: expectsAction)
+        return try Self.macPlan(from: payload(await send(request)), expectsAction: expectsAction)
     }
 
-    static func command(from bytes: Data, expectsAction: Bool = false) throws -> MacCommand {
+    static func macPlan(from bytes: Data, expectsAction: Bool = false) throws -> MacPlan {
+        if let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any], object["action"] as? String == "key" {
+            guard let text = object["text"] as? String, let shortcut = KeyShortcut.named(text) else {
+                throw ModelReplyIssue(kind: .invalid)
+            }
+            return .shortcut(shortcut)
+        }
         guard let command = try? JSONDecoder().decode(MacCommand.self, from: bytes) else {
             throw ModelReplyIssue(kind: .invalid)
         }
         if expectsAction, command.action == .answer, ModelReply.declinesToAct(command.text ?? "") {
             throw ModelReplyIssue(kind: .words)
         }
-        return command
+        return .command(command)
     }
 
     private func send(_ request: URLRequest) async throws -> Data {
@@ -355,6 +367,8 @@ struct Client {
         let actions = control ? """
         You may also propose one click (x,y), scroll (x,y,pixels, positive up, negative down, max magnitude 1200),
         type (text up to 240 UTF-16 units, single line), or key (text one of \(Action.keys)).
+        A key can also be one shortcut in the front app, e.g. {"action":"key","text":"cmd+w"}, from: \(KeyShortcut.menu).
+        To do something a shortcut does, press it instead of explaining how.
         Only act inside the front app. Prefer a listed control ID over coordinates, e.g. {"action":"click","control":2}.
         Use IDs from this step only. Never guess a target. If the intended app is in the background, ask the user to bring it forward.
         Inputs can run immediately. Only act on explicit user requests. Check results against the screenshot. Avoid repeating unsuccessful steps.

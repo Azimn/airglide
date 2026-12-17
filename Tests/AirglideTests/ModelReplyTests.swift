@@ -172,8 +172,42 @@ final class ModelReplyTests: XCTestCase {
         ReplyFixture.reset()
         ReplyFixture.replies = [(200, chat("<think>easy</think> The answer is 4.")),
                                 (200, chat(#"{"action":"answer","text":"4"}"#))]
-        let answer = try await planner.plan("what is two plus two", context: "")
+        guard case .command(let answer) = try await planner.plan("what is two plus two", context: "") else {
+            return XCTFail("Expected the answer tool")
+        }
         XCTAssertEqual(answer.text, "4")
+        XCTAssertEqual(ReplyFixture.bodies.count, 2)
+    }
+
+    func testModelsMayPressOnlyShortcutsFromTheList() async throws {
+        let acting = try Client.instruction(prompt: "close this tab", previous: [], history: [], control: true)
+        XCTAssertTrue(acting.contains(#"{"action":"key","text":"cmd+w"}"#))
+        XCTAssertTrue(acting.contains("cmd+t (new tab)"))
+        XCTAssertTrue(acting.contains("press it instead of explaining how"))
+        let guiding = try Client.instruction(prompt: "close this tab", previous: [], history: [], control: false)
+        XCTAssertFalse(guiding.contains("cmd+t (new tab)"))
+        XCTAssertTrue(MacCommand.instructions.contains(#"{"action":"key","text":"cmd+t"}"#))
+        XCTAssertTrue(MacCommand.instructions.contains("cmd+w (close tab or window)"))
+
+        guard case .shortcut(let shortcut) = try Client.macPlan(from: Data(#"{"action":"key","text":"Command-T"}"#.utf8)) else {
+            return XCTFail("Expected a shortcut")
+        }
+        XCTAssertEqual(shortcut.text, "cmd+t")
+        for refused in [#"{"action":"key","text":"cmd+shift+t"}"#, #"{"action":"key"}"#, #"{"action":"key","text":"cmd+option+escape"}"#] {
+            XCTAssertThrowsError(try Client.macPlan(from: Data(refused.utf8)), refused) { error in
+                XCTAssertEqual((error as? ModelReplyIssue)?.kind, .invalid)
+            }
+        }
+        XCTAssertEqual(try client().decode(chat(#"{"action":"key","text":"Command+W"}"#)).text, "cmd+w")
+
+        let session = ReplyFixture.session()
+        let planner = try client(.tools, endpoint: "http://127.0.0.1:8080/v1/chat/completions", session: session)
+        ReplyFixture.replies = [(200, chat(#"{"action":"key","text":"cmd+option+escape"}"#)),
+                                (200, chat(#"{"action":"key","text":"cmd+w"}"#))]
+        guard case .shortcut(let close) = try await planner.plan("close the chrome tab", context: "", expectsAction: true) else {
+            return XCTFail("Expected a shortcut")
+        }
+        XCTAssertEqual(close.text, "cmd+w")
         XCTAssertEqual(ReplyFixture.bodies.count, 2)
     }
 

@@ -55,7 +55,7 @@ struct Action: Codable, Equatable {
         case .click: return "Click at the pointer"
         case .scroll: return "Scroll \(pixels ?? 0) px"
         case .type: return "Type “\(text ?? "")”"
-        case .key: return "Press \(text ?? "")"
+        case .key: return text.flatMap(KeyShortcut.named)?.label ?? "Press \(text ?? "")"
         case .done: return message ?? "Done"
         default: return message ?? "Here"
         }
@@ -79,7 +79,11 @@ struct Action: Codable, Equatable {
                 guard let pixels, pixels != 0, (-1200...1200).contains(pixels) else { throw malformed }
             }
         case .key:
-            guard let text, Self.keys.contains(text) else { throw malformed }
+            // A key or shortcut from the fixed list, written the one way the rest of the app reads it.
+            guard let text, let shortcut = KeyShortcut.named(text) else { throw malformed }
+            var listed = self
+            listed.text = shortcut.text
+            return listed
         case .type:
             guard let text, !text.isEmpty, text.utf16.count <= 240,
                   text.rangeOfCharacter(from: .controlCharacters) == nil else { throw malformed }

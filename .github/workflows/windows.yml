@@ -74,7 +74,7 @@ jobs:
             Write-Output "REPORT-END"
           }
           Add-Type -AssemblyName System.Drawing
-          Get-ChildItem artifacts -Filter *.png -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -First 60 | ForEach-Object {
+          Get-ChildItem artifacts -Filter *.png -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -First 100 | ForEach-Object {
             $image = [System.Drawing.Image]::FromFile($_.FullName)
             $scale = [Math]::Min(1.0, 720.0 / $image.Width)
             $small = New-Object System.Drawing.Bitmap $image, ([int][Math]::Max(1, $image.Width * $scale)), ([int][Math]::Max(1, $image.Height * $scale))

@@ -163,6 +163,7 @@ abstract record ConversationTool
             default:
                 throw new UserIssue("That request isn’t available here.");
         }
+        worker.Tools.Show(LiveDrawing.After(this, worker), display);
         return new Step("done", message);
     }
 

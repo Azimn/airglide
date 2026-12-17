@@ -575,8 +575,8 @@ static class ReviewLineChecks
     static Desktop.Target Read(nint handle) => Desktop.Target.Read(handle, Forms.Screen.FromHandle(handle).Bounds, 0);
     static nint Handle(Window window) => new System.Windows.Interop.WindowInteropHelper(window).Handle;
 
-    // The buttons a screen reader reaches in a view, by the names it reads, in order.
-    static List<string> Spoken(UIElement root)
+    // The buttons a screen reader reaches in the window that holds a view, by the names it reads, in order.
+    static List<string> Spoken(FrameworkElement root)
     {
         var names = new List<string>();
         void Visit(System.Windows.Automation.Peers.AutomationPeer peer)
@@ -585,7 +585,8 @@ static class ReviewLineChecks
                 names.Add(peer.GetName());
             foreach (var child in peer.GetChildren() ?? new()) Visit(child);
         }
-        Visit(System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(root));
+        Visit((Window.GetWindow(root) is { } window ? System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(window) : null)
+            ?? new System.Windows.Automation.Peers.FrameworkElementAutomationPeer(root));
         return names;
     }
 

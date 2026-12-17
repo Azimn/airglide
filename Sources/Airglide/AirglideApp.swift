@@ -162,6 +162,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         NSApp.setActivationPolicy(.accessory)
         guard let screen = NSScreen.main else { return }
         session = Session(desktop: Desktop(screen: screen))
+        SetupCheck.launch = { [weak self] in self?.session?.launchModel }
         Timings.announce()
         if CommandLine.arguments.contains("--local") {
             session.launchSettings = .localLaunch

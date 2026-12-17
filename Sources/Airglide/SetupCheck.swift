@@ -5,7 +5,8 @@ import Foundation
 struct SetupFacts: Equatable {
     var permissions: PermissionSnapshot
     var settings: Settings
-    /// Whether a key is saved for the chosen model. The key itself is never read for this.
+    /// Whether the chosen model has a key: saved for it, or from the key file of a model chosen with
+    /// launch options. Only the answer is kept, never the key.
     var keyStored: Bool
     /// Spoken commands go through Apple speech recognition unless Airglide runs with --whisper,
     /// which uses a separately installed whisper-cli instead.
@@ -16,6 +17,8 @@ struct SetupFacts: Equatable {
     var dictation: DictationStatus = .unknown
     /// Whether the Voice setting lets Apple's servers recognize speech while Dictation is off.
     var serverRecognition = false
+    /// Whether the key came from the key file of a model chosen with launch options.
+    var keyFromFile = false
 }
 
 /// What the setup check knows about Dictation. Apple's on-device recognizer needs it on, and its
@@ -301,7 +304,8 @@ extension SetupCheck {
             lines.append("Model: none (\(Provider.demo.rawValue))")
         } else {
             lines.append("Model: " + settings.provider.rawValue + (isLocal(settings) ? ", on this Mac" : ""))
-            lines.append("API key: " + (needsKey(settings) ? (facts.keyStored ? "saved" : "not saved") : "not needed"))
+            let key = facts.keyFromFile ? "from the key file" : facts.keyStored ? "saved" : "not saved"
+            lines.append("API key: " + (needsKey(settings) ? key : "not needed"))
             if hasSwitches(settings) {
                 lines.append("Screen context: " + (settings.usesScreen ? "on" : "off"))
                 lines.append("Desktop actions: " + (settings.allowActions ? "on" : "off"))

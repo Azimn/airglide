@@ -328,6 +328,72 @@ struct ObservationPolicy: Equatable, Sendable {
     }
 }
 
+/// When a request may end right after the action its model marked as the last one, with that action's message and
+/// no further look at the screen. Airglide's own check after the action has to confirm the action took effect.
+/// Short of that, the model looks at the screen again, as it does after every other action.
+enum LastStep {
+    /// The sentence that offers the mark, in the instruction for a model that sees the screen and may act.
+    /// A model working from the control list alone is not offered it: without a screenshot nothing can confirm it.
+    static let instruction = #"Add "last":true to an action only when that one action completes the request and its message already tells the user the result."#
+
+    /// What Airglide saw of a marked action.
+    enum Check: Equatable {
+        /// The screen held still until the action and then changed, in the same app, with no new window.
+        case confirmed
+        /// Nothing changed, or something changed that the action may not have done.
+        case unconfirmed
+    }
+
+    /// Whether the mark can count, before the action runs: only on a click, typing or a key that carries a message
+    /// for the user, never on a step asked for again, and never on the first action of a request that asks for more
+    /// than one thing. A scroll never ends a request this way, because a page that moved says nothing about whether
+    /// it moved far enough. Switching apps is a step of its own and never ends one.
+    static func applies(to proposed: Action, request: String, actionsBefore: Int, retried: Bool) -> Bool {
+        guard proposed.last?.isSet == true, !retried, [.click, .type, .key].contains(proposed.action),
+              let message = proposed.message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return false }
+        return actionsBefore > 0 || !asksForSeveralThings(request)
+    }
+
+    /// True when the request has more than one part, split where "open Safari and search for weather" is split.
+    static func asksForSeveralThings(_ request: String) -> Bool {
+        AppPromptParser.stepMarkers.contains { request.range(of: $0, options: .caseInsensitive) != nil }
+    }
+
+    /// The check after a marked action ran.
+    /// - Parameters:
+    ///   - seen: the thumbnail of the screenshot the model chose the action from.
+    ///   - before: the thumbnail taken just before the action.
+    ///   - after: the last thumbnail the observation after the action took, with that observation's outcome.
+    ///   - policy: the observation's own rule for what counts as a change.
+    ///   - workspace: the front app and the windows just before the action and after the observation.
+    static func check(seen: [UInt8], before: [UInt8], after: [UInt8], outcome: ObservationOutcome,
+                      policy: ObservationPolicy, workspace: (before: Workspace, after: Workspace)) -> Check {
+        guard outcome == .changed, !seen.isEmpty, seen.count == before.count, before.count == after.count else {
+            return .unconfirmed
+        }
+        func changed(_ from: [UInt8], _ to: [UInt8]) -> Bool {
+            policy.counts(PixelDiff.compute(before: from, after: to, threshold: policy.pixelThreshold, region: policy.focusRegion))
+        }
+        // A screen that moved by itself before the action could have made the change as well.
+        guard !changed(seen, before), changed(before, after) else { return .unconfirmed }
+        // Another app in front, or a new window such as a dialog asking to confirm, can mean the request is not done.
+        let front = workspace.before.front
+        func windows(_ state: Workspace) -> Set<CGWindowID> {
+            Set(state.windows.filter { $0.pid == front }.map(\.id))
+        }
+        guard workspace.after.front == front, windows(workspace.after).isSubset(of: windows(workspace.before)) else {
+            return .unconfirmed
+        }
+        return .confirmed
+    }
+
+    /// The reply that ends the request: the marked action's own message and style.
+    static func reply(to step: Action) -> Action {
+        Action(action: .done, message: step.message, style: step.style)
+    }
+}
+
 struct DesktopObservation: Equatable, Sendable {
     let outcome: ObservationOutcome
     let changed: Bool

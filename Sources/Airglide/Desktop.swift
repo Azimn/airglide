@@ -339,6 +339,12 @@ struct Desktop {
         }
     }
 
+    /// The screen's thumbnail alone, taken the way observation samples are, so it compares with them and with a
+    /// screenshot's. Nothing is encoded.
+    func thumbnail() async throws -> [UInt8] {
+        try await sample(driver.observationSampler(displayID: id, expectedBounds: bounds))
+    }
+
     /// One observation sample: the screen's thumbnail alone, which is all a comparison reads. Nothing is encoded.
     private func sample(_ sampler: ObservationSampler) async throws -> [UInt8] {
         try Task.checkCancellation()

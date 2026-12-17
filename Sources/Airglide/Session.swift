@@ -1520,6 +1520,9 @@ final class Session: ObservableObject {
         let allowInput = effective.allowActions
         let expectsAction = allowInput && asksToAct
         var strict = false
+        // A step asked for again: after a reply with no usable action, a refused picture, a guard's hint, or a screen
+        // that changed before the step could run. Its mark as the last step is not trusted.
+        var retried = false
         // Said once, with the step's reply, when this model refuses pictures.
         var notice: String?
         func told(_ step: Action) -> Action {
@@ -1561,9 +1564,12 @@ final class Session: ObservableObject {
                 }
                 notice = Self.picturesRefusedControls
                 worker.progress = Self.picturesRefusedControls
+                retried = true
                 continue
             }
+            let askedAgain = retried || strict
             strict = false
+            retried = false
             // Without a picture a place on the screen would be a guess.
             if !seeing { _ = try capabilities.blindStep(proposed) }
             if proposed.action == .open {
@@ -1573,7 +1579,10 @@ final class Session: ObservableObject {
                 continue
             }
             try Task.checkCancellation()
-            guard revision == inputLane.revision else { continue }
+            guard revision == inputLane.revision else {
+                retried = true
+                continue
+            }
             let control = try NativeControl.target(for: proposed, in: controls, display: display.bounds)
             let snapshot = WorkspaceSnapshot(frontPID: state.front, frontApp: state.frontName,
                                              frontBundle: state.frontBundle, pixels: image.pixels)
@@ -1583,6 +1592,7 @@ final class Session: ObservableObject {
             case .allow(let action), .downgradeToGuidance(let action, _): step = action
             case .retry(_, let hint):
                 request += "\n" + hint
+                retried = true
                 continue
             case .blockUnrelatedEdit(let reason), .pause(let reason): throw UserIssue(reason)
             }
@@ -1599,12 +1609,15 @@ final class Session: ObservableObject {
                 guidance.message = "Guide only · \(step.label)"
                 return told(guidance)
             }
+            // The model's mark that this action ends the request counts only where Airglide can check that it took effect.
+            let finishing = seeing && LastStep.applies(to: proposed, request: worker.title,
+                                                       actionsBefore: history.filter(\.needsInput).count, retried: askedAgain)
             worker.progress = "Waiting for desktop"
-            try await inputLane.run(workerID: worker.id) {
+            let check: LastStep.Check? = try await inputLane.run(workerID: worker.id) { () async throws -> LastStep.Check? in
                 // Another worker changed the display after capture. Re-plan on a fresh image.
                 guard inputLane.revision == revision else {
                     worker.progress = "Reading updated screen"
-                    return
+                    return nil
                 }
                 guard state.matches(Workspace(display), step: step, display: display) else {
                     throw UserIssue("Couldn’t verify the target in \(state.frontName). Bring the intended window forward.")
@@ -1621,6 +1634,11 @@ final class Session: ObservableObject {
                     worker.clearCursor()
                     throw UserIssue("The target window changed. Try again.")
                 }
+                // A marked action is judged against the screen and the app's windows just before it.
+                let before = finishing ? (try? await display.thumbnail()) ?? [] : []
+                let ready = finishing ? Workspace(display) : state
+                let watch = ObservationPolicy.default.focused(around: step.x.flatMap { x in step.y.map { CGPoint(x: x, y: $0) } })
+                var verdict = LastStep.Check.unconfirmed
                 if let control {
                     try control.press(pid: state.front)
                 } else {
@@ -1632,13 +1650,40 @@ final class Session: ObservableObject {
                     if seeing, result.observation.outcome == .stalled, KeyShortcut.named(step.text ?? "")?.command != true {
                         throw UserIssue("Input attempted once. Check the window before retrying.")
                     }
+                    if finishing {
+                        verdict = LastStep.check(seen: image.pixels, before: before, after: result.observation.pixels,
+                                                 outcome: result.observation.outcome, policy: watch,
+                                                 workspace: (ready, Workspace(display)))
+                    }
                 }
                 if control != nil { inputLane.didChangeDesktop(by: worker.id) }
-                history.append(step)
+                var executed = step
+                executed.last = nil
+                history.append(executed)
                 if step.x != nil { worker.expireCursor(after: 0.8) }
                 worker.progress = "Checking result"
-                if control != nil { try await Task.sleep(for: pace.observationDelay(for: step)) }
+                if control != nil {
+                    let delay = pace.observationDelay(for: step)
+                    if finishing && !before.isEmpty {
+                        // A marked press is watched rather than waited out, for no longer than the same delay.
+                        let started = ContinuousClock.now
+                        var limit = watch
+                        limit.timeout = delay
+                        if let observation = try? await display.observeChange(from: before, pid: state.front, policy: limit) {
+                            verdict = LastStep.check(seen: image.pixels, before: before, after: observation.pixels,
+                                                     outcome: observation.outcome, policy: limit,
+                                                     workspace: (ready, Workspace(display)))
+                        }
+                        let left = delay - (ContinuousClock.now - started)
+                        if verdict != .confirmed && left > .zero { try await Task.sleep(for: left) }
+                    } else {
+                        try await Task.sleep(for: delay)
+                    }
+                }
+                return verdict
             }
+            if finishing && check == .confirmed { return told(LastStep.reply(to: proposed)) }
+            if check == nil { retried = true }
         }
         throw UserIssue("Paused after ten actions. Send a new request to continue.")
     }

@@ -319,7 +319,7 @@ enum AppPromptParser {
                       isNavigationVerb: matchedVerb.navigation)
     }
 
-    private static let stepMarkers = [" and then ", ", then ", ", and ", " then ", " and "]
+    static let stepMarkers = [" and then ", ", then ", ", and ", " then ", " and "]
 
     /// Splits "open Calculator and add 2 and 2" at its first "and" or "then" when the words before it
     /// open an app on their own. The rest keeps its wording.

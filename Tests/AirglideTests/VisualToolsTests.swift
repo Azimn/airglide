@@ -81,6 +81,77 @@ private final class StubVideoRecorder: RegionVideoRecorder, @unchecked Sendable 
     }
 }
 
+/// A second display next to the main one, for a side desk that draws no panel.
+@MainActor
+private struct ChartScreens: DisplayTopologyProviding, PrimaryFocusProbing {
+    static let primary = DisplayDescriptor(id: 100, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                           frame: CGRect(x: 0, y: 0, width: 1440, height: 900), isMain: true)
+    static let secondary = DisplayDescriptor(id: 200, bounds: CGRect(x: 1440, y: 0, width: 1920, height: 1080),
+                                             frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
+
+    func currentTopology() -> DisplayTopology { DisplayTopology(displays: [Self.primary, Self.secondary]) }
+    func frontmostApp() -> PrimaryFocusSnapshot {
+        PrimaryFocusSnapshot(pid: 4242, bundleIdentifier: "com.apple.TextEdit", localizedName: "TextEdit")
+    }
+}
+
+/// A chart picture read back as 8-bit sRGB, with the circle its pie or donut slices make left of the legend.
+private struct ChartPixels {
+    let width: Int
+    let height: Int
+    let rgba: [UInt8]
+    /// The first four slice colors of ChartArt, enough for charts of up to four values.
+    private static let slices: [[Int]] = [[69, 214, 196], [140, 140, 255], [255, 158, 94], [245, 102, 158]]
+
+    init(_ image: CGImage) throws {
+        let width = image.width, height = image.height
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        self.width = width
+        self.height = height
+        self.rgba = rgba
+    }
+
+    func pixel(_ x: Int, _ y: Int) -> [Int] {
+        let index = (y * width + x) * 4
+        return [Int(rgba[index]), Int(rgba[index + 1]), Int(rgba[index + 2])]
+    }
+
+    func isSlice(_ x: Int, _ y: Int) -> Bool {
+        let color = pixel(x, y)
+        return Self.slices.contains { slice in zip(slice, color).allSatisfy { abs($0 - $1) < 32 } }
+    }
+
+    /// The slice pixels in the left part of the picture, where the circle is, and the circle they span.
+    var circle: (area: Int, x: Int, y: Int, radius: Int) {
+        var area = 0, minX = width, maxX = 0, minY = height, maxY = 0
+        for y in 0..<height {
+            for x in 0..<(width * 45 / 100) where isSlice(x, y) {
+                area += 1
+                minX = min(minX, x)
+                maxX = max(maxX, x)
+                minY = min(minY, y)
+                maxY = max(maxY, y)
+            }
+        }
+        return (area, (minX + maxX) / 2, (minY + maxY) / 2, (maxX - minX) / 2)
+    }
+
+    /// True when the point a quarter of the radius left of the circle's center is a slice: a pie, not a donut's hole.
+    var isFilled: Bool {
+        let circle = self.circle
+        return isSlice(circle.x - circle.radius / 4, circle.y)
+    }
+}
+
 @MainActor
 final class VisualToolsTests: XCTestCase {
     private var tempDir: URL!
@@ -725,5 +796,73 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertTrue(clip.isNewFile)
         XCTAssertEqual(draft?.recipient, "Kate")
         XCTAssertEqual(draft?.isSent, false)
+    }
+
+    // MARK: - Pie and Donut Charts
+
+    /// The table's chart redrawn as the kind given, at one point a pixel.
+    private func chartPicture(_ kind: MacCommand.Kind, of table: MacCommand) throws -> ChartPixels {
+        let chart = try ChartData(MacCommand(action: kind), previous: ChartData(table, previous: nil))
+        let png = try ChartArtRenderer.renderPNG(ChartArt(data: chart), scale: 1).data
+        return try ChartPixels(try XCTUnwrap(NSBitmapImageRep(data: png)?.cgImage))
+    }
+
+    func testPieChartIsFilledAndDonutKeepsItsHole() throws {
+        let table = MacCommand(action: .bar, title: "Visits", labels: ["North", "South"], values: [1, 1])
+        let pie = try chartPicture(.pie, of: table)
+        let donut = try chartPicture(.donut, of: table)
+        let pieCircle = pie.circle
+        let donutCircle = donut.circle
+        XCTAssertGreaterThan(pieCircle.radius, 150)
+        // The pie fills the donut's outer edge.
+        XCTAssertLessThanOrEqual(abs(pieCircle.radius - donutCircle.radius), 3)
+        XCTAssertLessThanOrEqual(abs(pieCircle.x - donutCircle.x), 3)
+        XCTAssertLessThanOrEqual(abs(pieCircle.y - donutCircle.y), 3)
+        // Near the center a pie shows a slice and a donut shows the dark background of its hole.
+        XCTAssertTrue(pie.isFilled, "\(pie.pixel(pieCircle.x - pieCircle.radius / 4, pieCircle.y))")
+        XCTAssertTrue(pie.isSlice(pieCircle.x - pieCircle.radius / 2, pieCircle.y))
+        XCTAssertFalse(donut.isFilled)
+        let hole = donut.pixel(donutCircle.x - donutCircle.radius / 4, donutCircle.y)
+        XCTAssertLessThan(hole.max() ?? 255, 90, "\(hole)")
+        // A whole circle covers about 1.8 times the donut's ring.
+        XCTAssertGreaterThan(Double(pieCircle.area), Double(donutCircle.area) * 1.5)
+    }
+
+    func testChartChangesSaveThePieOrDonutAskedForAndKeepTheData() async throws {
+        let screens = ChartScreens()
+        let side = SideDesk(ChartScreens.secondary.desktop, topologyProvider: screens, focusProbe: screens, renderPanel: false)
+        let tools = MacTools()
+        defer {
+            if let folder = tools.lastSavedFile?.deletingLastPathComponent() { try? FileManager.default.removeItem(at: folder) }
+        }
+        let table = MacCommand(action: .bar, title: "Selected table", labels: ["North", "South", "East"], values: [12, 18, 30])
+        let steps: [(command: MacCommand?, kind: MacCommand.Kind, file: String, filled: Bool?)] = [
+            (table, .bar, "Bar chart ", nil),
+            (MacCommand.direct("Make it a pie chart."), .pie, "Pie chart ", true),
+            (MacCommand.direct("Make it a donut"), .donut, "Donut chart ", false),
+            (MacCommand.direct("Back to a bar chart"), .bar, "Bar chart ", nil)
+        ]
+        var files: [URL] = []
+        for step in steps {
+            let command = try XCTUnwrap(step.command, step.file)
+            let reply = try await tools.perform(command, display: ChartScreens.secondary.desktop, side: side) { _ in }
+            XCTAssertEqual(reply, "Opened on the other screen")
+            let file = try XCTUnwrap(tools.lastSavedFile)
+            XCTAssertTrue(file.lastPathComponent.hasPrefix(step.file), file.lastPathComponent)
+            XCTAssertEqual(file.pathExtension, "png")
+            files.append(file)
+            let chart = try JSONDecoder().decode(ChartData.self, from: Data(tools.context.utf8))
+            XCTAssertEqual(chart.action, step.kind, file.lastPathComponent)
+            XCTAssertEqual(chart.title, "Selected table")
+            XCTAssertEqual(chart.labels, ["North", "South", "East"])
+            XCTAssertEqual(chart.values, [12, 18, 30])
+            XCTAssertEqual(tools.lastOutput?.action, step.kind)
+            if let filled = step.filled {
+                let saved = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: file))?.cgImage)
+                XCTAssertEqual(try ChartPixels(saved).isFilled, filled, file.lastPathComponent)
+            }
+        }
+        XCTAssertEqual(Set(files).count, steps.count)
+        XCTAssertEqual(Set(files.map { $0.deletingLastPathComponent() }).count, 1)
     }
 }

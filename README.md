@@ -1,6 +1,6 @@
 # airglide
 
-airglide is an open-source version of skydive, the desktop assistant chatgpt launched. it is a native mac app that lives in the menu bar. you talk or type, and it answers out loud, points at things on your screen and works in your apps. you pick the model: a cloud one, a local one or your own endpoint.
+airglide is an open-source version of skydive, the desktop assistant chatgpt launched. it is a native mac app that lives in the menu bar. you talk or type, and it answers on screen, or out loud if you turn on speak replies. it points at things on your screen and works in your apps. you pick the model: a cloud one, a local one or your own endpoint.
 
 site: [getairglide.pages.dev](https://getairglide.pages.dev)
 
@@ -98,9 +98,44 @@ ask while airglide is busy and the request waits its turn on the same assistant.
 
 ## download
 
-[Airglide-Mac.dmg](https://github.com/castor639/airglide/releases/latest/download/Airglide-Mac.dmg) for apple silicon macs on macos 14 or later. the build is ad hoc signed, so macos asks you to approve it the first time: system settings, privacy & security, open anyway.
+[Airglide-Mac.dmg](https://github.com/castor639/airglide/releases/latest/download/Airglide-Mac.dmg) for apple silicon macs on macos 14 or later. the build is ad hoc signed, so macos blocks it the first time. don't press return on that first dialog: its default button is move to trash. close it, then open system settings, privacy & security, scroll to the bottom and click open anyway.
 
 [Airglide-Windows.zip](https://github.com/castor639/airglide/releases/download/windows-v0.1.0/Airglide-Windows.zip) for x64 windows 10 (2004 or later) and windows 11. the build is unsigned, so windows smartscreen warns you the first time: more info, run anyway.
+
+## faq
+
+**it does nothing when i ask. why?**
+say or type "check my setup", or pick check setup… in the menu. it lists what is missing and how to fix it: a permission, a model, a key, dictation, or a switch that is off. a new model starts with screen context and actions off, so it can only answer in words until you turn them on in settings.
+
+**the mic does nothing.**
+airglide recognises speech on your mac, and macos allows that only when dictation is on. turn dictation on in system settings, under keyboard, then tap the mic again. or turn on apple's servers in airglide's voice settings, which sends what you say to apple. typing always works.
+
+**which model does it use?**
+none ships with it. in settings you pick openai compatible, anthropic messages, gemini, custom json or mac tools, then add your key and a model id. a model that takes images can use the screen. a text-only model can still act, from the list of controls the front app names.
+
+**can it run locally, or on my own endpoint?**
+yes. every provider takes your own url: https anywhere, or http on localhost. mac tools is text only and looks for a server at `127.0.0.1:8080`. airglide starts no server, you run one yourself. for screen help, point openai compatible at a local model that takes images.
+
+**what leaves my mac?**
+only what goes to your model provider, plus reply text to elevenlabs if you use its voice. the model gets your request, any rules you saved, the current reply and your last three exchanges. with screen context on, each step adds one screenshot, window titles and app names. with actions on, it adds up to 48 control labels from the front window. speech is recognised on your mac unless you turn on apple's servers. no analytics, no update checks. with a local model and no elevenlabs key, airglide sends nothing off your mac.
+
+**does it stream my screen?**
+no. with screen context on it takes one screenshot per step while a request runs, at most 1600 px on the long side, kept in memory only. with screen context off it takes none.
+
+**how fast is it?**
+opening apps, shortcuts like "new tab" or "scroll down", charts, sums, diagrams and clocks run on your mac with no model call. everything else waits on your model: one call for an answer, one per step when it acts. measured on 2026-12-17 by replaying 48 recorded screen requests three times each against openai: `gpt-6-luna` answered a step in a median 2.2 s (worst 9.4 s) and `gpt-6.1-terra` in 3.3 s (worst 12.4 s). low reasoning effort brought `gpt-6-luna` to 1.7 s. `--timings` records the same times on your mac.
+
+**what does it cost?**
+airglide has no prices. you pay your model provider. in that replay a step sent about 1,600 tokens, nearly all of them cached after the first, and got about 100 back. commands that run on your mac cost nothing.
+
+**can i stop it?**
+press stop or esc, or say "stop". actions are off by default. with them on, each one asks "allow once" first unless you let it run without asking. moving the mouse or typing while it drives the pointer ends the task, and it pauses after ten actions.
+
+**can i type instead of talking?**
+yes. click the mark or press `⌥⌘G`, type and press return. typed and spoken requests run the same commands.
+
+**which systems does it run on?**
+macos 14 or later on apple silicon. the windows port is under [windows](#windows). there is no build for intel macs, linux, android or ios.
 
 ## build
 

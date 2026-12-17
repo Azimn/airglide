@@ -351,15 +351,7 @@ sealed partial class Provider
     public Step Decode(byte[] data) => Decode(data, false);
     public Step Decode(string data) => Decode(Encoding.UTF8.GetBytes(data), false);
 
-    Step Decode(byte[] data, bool tools)
-    {
-        string text = Payload(data);
-        Step? action;
-        try { action = JsonSerializer.Deserialize<Step>(text, Options); }
-        catch (JsonException) { action = null; }
-        if (action == null) throw new UserIssue(Incomplete);
-        return action.Validate(tools);
-    }
+    Step Decode(byte[] data, bool tools) => ActionReply.Read(Payload(data), tools, Options);
 
     // A byte order mark is skipped, and a reply whose objects repeat a key reads as incomplete instead of failing.
     string Payload(byte[] data)
@@ -403,12 +395,23 @@ sealed partial class Provider
             case Profile.Demo:
                 throw new UserIssue(Incomplete);
             case Profile.Anthropic:
+                if (Call(Parts("content").Where(part => Line(part, "type") == "tool_use").Select(part => (Line(part, "name"), part["input"]))) is { } use)
+                {
+                    found = use;
+                    break;
+                }
                 if (Word("stop_reason") is string stop && stop != "end_turn") throw new UserIssue(Incomplete);
                 found = JsonValue.Create(string.Concat(Parts("content").Where(part => Line(part, "type") == "text")
                     .Select(part => Line(part, "text"))));
                 break;
             case Profile.Gemini:
                 if (Word("candidates.0.finishReason") is string finish && finish != "STOP") throw new UserIssue(Incomplete);
+                if (Call(Parts("candidates.0.content.parts").Where(part => part["functionCall"] is JsonObject)
+                        .Select(part => (Line((JsonObject)part["functionCall"]!, "name"), part["functionCall"]!["args"]))) is { } function)
+                {
+                    found = function;
+                    break;
+                }
                 found = JsonValue.Create(string.Concat(Parts("candidates.0.content.parts")
                     .Where(part => part["thought"]?.GetValueKind() != JsonValueKind.True).Select(part => Line(part, "text"))));
                 break;
@@ -416,8 +419,16 @@ sealed partial class Provider
                 found = Need(Settings.Path);
                 break;
             default:
+                if (At("choices.0.message.tool_calls", out var calls) && calls is JsonArray { Count: > 0 } list &&
+                    Call(list.OfType<JsonObject>().Select(call => (call["function"] is JsonObject f ? Line(f, "name") : null,
+                        (JsonNode?)(call["function"] is JsonObject g && Line(g, "arguments") is string arguments ? Arguments(arguments) : null)))) is { } tool)
+                {
+                    found = tool;
+                    break;
+                }
                 if (Word("choices.0.finish_reason") is string reason && reason != "stop") throw new UserIssue(Incomplete);
-                if (Word("choices.0.message.refusal") != null) throw new UserIssue(Incomplete);
+                // A refusal is words from the model, shown as such.
+                if (Word("choices.0.message.refusal") is string refusal) throw new UserIssue(Incomplete, new ModelWords(refusal, true));
                 found = Need("choices.0.message.content");
                 break;
         }
@@ -430,6 +441,22 @@ sealed partial class Provider
             text = string.Join("\n", lines.Skip(1).SkipLast(1));
         }
         return text;
+    }
+
+    // One native tool or function call, read as the action of that name with its arguments as fields.
+    static JsonObject? Call(IEnumerable<(string? Name, JsonNode? Input)> calls)
+    {
+        var list = calls.ToList();
+        if (list.Count != 1 || list[0].Name is not { Length: > 0 } name) return null;
+        var action = list[0].Input is JsonObject input ? (JsonObject)input.DeepClone() : new JsonObject();
+        action["action"] ??= name;
+        return action;
+    }
+
+    static JsonNode? Arguments(string text)
+    {
+        try { return JsonNode.Parse(text); }
+        catch (JsonException) { return null; }
     }
 
     // The entry points the rest of the Windows app already calls.

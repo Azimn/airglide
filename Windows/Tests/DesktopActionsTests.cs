@@ -87,6 +87,17 @@ public class DesktopActionsTests
     public void OtherWordsStayWithTheModel(string words) => Assert.Null(Shortcut.Parse(words));
 
     [Fact]
+    public void RequestsForInputAreToldApartFromQuestions()
+    {
+        foreach (string words in new[] { "click the blue button", "close the tab with the video", "scroll the left panel down", "press ctrl+w",
+                     "please open a new tab", "minimize Chrome", "copy the link", "save it", "hit the blue square" })
+            Assert.True(Shortcut.NeedsDesktop(words), words);
+        foreach (string words in new[] { "what is the capital of France", "summarize this page", "copy editing tips", "how do I close a tab",
+                     "make a bar chart of sales", "find hello" })
+            Assert.False(Shortcut.NeedsDesktop(words), words);
+    }
+
+    [Fact]
     public void EveryActionKindCarriesItsRisk()
     {
         Assert.Equal(ActionRisk.CanLoseWork, Shortcut.RiskOf(new Step("shortcut", Text: "close tab")));
@@ -113,6 +124,55 @@ public class DesktopActionsTests
         Assert.Equal("Press Ctrl+W in Google Chrome to close this tab", asked.Request.ActionLabel);
         Assert.IsType<ReviewDecision.MissingConsent>(ReviewPolicy.Evaluate(new Step("shortcut", Text: "copy"),
             new ReviewContext("copy", HasAccessibility: false)));
+    }
+
+    static Step Read(string text, bool tools = false) => ActionReply.Read(text, tools, Json.Options);
+
+    [Fact]
+    public void OneActionIsReadOutOfWordsAFenceOrAReasoningBlock()
+    {
+        Assert.Equal(new Step("shortcut", Text: "close tab"), Read("Sure! Here you go:\n```json\n{\"action\":\"shortcut\",\"text\":\"close tab\"}\n```\nAnything else?"));
+        Assert.Equal(new Step("shortcut", Text: "close tab"), Read("<think>The user wants {\"a\":1} closed.</think>\n{\"action\":\"shortcut\",\"text\":\"close tab\"}"));
+        Assert.Equal(new Step("shortcut", Text: "close tab"), Read("{\"action\":\"key\",\"text\":\"ctrl+w\"}"));
+        Assert.Equal(new Step("shortcut", Text: "new tab"), Read("{\"action\":\"hotkey\",\"keys\":\"Ctrl+T\"}"));
+        Assert.Equal(new Step("key", Text: "return"), Read("{\"action\":\"key\",\"text\":\"enter\"}"));
+        Assert.Equal(new Step("key", Text: "return"), Read("{\"action\":\"shortcut\",\"text\":\"Enter\"}", true));
+        Assert.Equal("Done it", Read("I pressed it. {\"action\":\"done\",\"message\":\"Done it\"}").Message);
+        Assert.Equal("bar", Read("{\"action\":\"bar\",\"title\":\"Sales\",\"labels\":[\"A\",\"B\"],\"values\":[1,2]}").Action);
+        Assert.Equal("Save", Read("{\"action\":\"click\",\"text\":\"Save\"}", true).Text);
+        Assert.Throws<UserIssue>(() => Read("{\"action\":\"point\",\"x\":0.2,\"y\":0.3}", true));
+    }
+
+    [Fact]
+    public void WordsAndUnknownActionsAreToldApart()
+    {
+        var prose = Assert.Throws<UserIssue>(() => Read("I can’t control your browser, but you can press Ctrl+W."));
+        Assert.Equal(ActionReply.Incomplete, prose.Message);
+        Assert.Equal(new ModelWords("I can’t control your browser, but you can press Ctrl+W.", true).Words,
+            Assert.IsType<ModelWords>(prose.InnerException).Words);
+        Assert.True(((ModelWords)prose.InnerException!).Prose);
+        var unknown = Assert.Throws<UserIssue>(() => Read("{\"action\":\"close_tab\"}"));
+        Assert.Equal("Invalid action from model. Try again.", unknown.Message);
+        Assert.False(Assert.IsType<ModelWords>(unknown.InnerException).Prose);
+        var two = Assert.Throws<UserIssue>(() => Read("{\"action\":\"shortcut\",\"text\":\"copy\"} then {\"action\":\"shortcut\",\"text\":\"paste\"}"));
+        Assert.False(Assert.IsType<ModelWords>(two.InnerException).Prose);
+        Assert.Null(Assert.Throws<UserIssue>(() => Read("  ")).InnerException);
+    }
+
+    [Fact]
+    public void ANativeToolCallIsReadAsTheActionItNames()
+    {
+        var chat = new Profile { Kind = Profile.Chat, Model = "m" };
+        Assert.Equal(new Step("shortcut", Text: "close tab"), Provider.Decode(chat,
+            """{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"type":"function","function":{"name":"shortcut","arguments":"{\"text\":\"close tab\"}"}}]}}]}"""));
+        var anthropic = new Profile { Kind = Profile.Anthropic, Endpoint = Profile.Endpoints[Profile.Anthropic], Model = "m" };
+        Assert.Equal(new Step("shortcut", Text: "copy"), Provider.Decode(anthropic,
+            """{"content":[{"type":"text","text":"Copying."},{"type":"tool_use","name":"shortcut","input":{"text":"copy"}}],"stop_reason":"tool_use"}"""));
+        var gemini = new Profile { Kind = Profile.Gemini, Endpoint = Profile.Endpoints[Profile.Gemini], Model = "m" };
+        Assert.Equal(new Step("open", Text: "Notepad"), Provider.Decode(gemini,
+            """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"open","args":{"text":"Notepad"}}}]},"finishReason":"STOP"}]}"""));
+        var refusal = Assert.Throws<UserIssue>(() => Provider.Decode(chat, """{"choices":[{"message":{"refusal":"I can’t help with that.","content":null}}]}"""));
+        Assert.Equal("I can’t help with that.", Assert.IsType<ModelWords>(refusal.InnerException).Words);
     }
 
     [Fact]
@@ -171,6 +231,66 @@ public class DesktopActionsTests
         var reviews = await EverydayRequests.Drive(other, screen, "type hello world");
         Assert.Equal(new[] { "Insert “hello world” in Notepad" }, reviews);
         Assert.Equal(new[] { "hello world" }, screen.Field.Inserted);
+    });
+
+    [Fact]
+    public void WordsInsteadOfAnActionAreAskedForOnceMoreStrictly()
+    {
+        foreach (var profile in Providers)
+            MainActor.Run(async () =>
+            {
+                var (session, desktop, model) = EverydayRequests.Make(profile, "Google Chrome");
+                model.Replies.Enqueue("I can’t control your browser, but you can press Ctrl+W.");
+                model.Replies.Enqueue("""{"action":"shortcut","text":"close tab"}""");
+                var reviews = await EverydayRequests.Drive(session, desktop, "close the tab with the video");
+                Assert.Equal(new[] { "Press Ctrl+W in Google Chrome to close this tab" }, reviews);
+                Assert.Equal(new[] { "keys ctrl+w" }, desktop.Driver.Sent);
+                Assert.DoesNotContain("Your last reply was not one valid action.", model.Asked[0]);
+                Assert.Contains("Your last reply was not one valid action. Output only one JSON object", model.Asked[1]);
+            });
+    }
+
+    [Fact]
+    public void WordsTwiceForADesktopRequestSayWhyNothingHappened()
+    {
+        foreach (var profile in Providers)
+            MainActor.Run(async () =>
+            {
+                var (session, desktop, model) = EverydayRequests.Make(profile, "Google Chrome");
+                model.Rest = "I can’t control your browser, but you can press Ctrl+W.";
+                await EverydayRequests.Drive(session, desktop, "close the tab with the video");
+                Assert.Empty(desktop.Changes);
+                Assert.Equal(2, model.Asked.Count);
+                string shown = session.Reply?.Text ?? "";
+                Assert.StartsWith("This model answered in words instead of an action, so Airglide couldn’t act.", shown);
+                Assert.Contains("Manage Models (grid button or tray)", shown);
+                Assert.EndsWith("It said: “I can’t control your browser, but you can press Ctrl+W.”", shown);
+            });
+    }
+
+    [Fact]
+    public void AQuestionAnsweredInWordsIsTheAnswer()
+    {
+        foreach (var profile in Providers)
+            MainActor.Run(async () =>
+            {
+                var (session, desktop, model) = EverydayRequests.Make(profile);
+                model.Rest = "Paris is the capital of France.";
+                await EverydayRequests.Drive(session, desktop, "what is the capital of France");
+                Assert.Equal("Paris is the capital of France.", session.Reply?.Text);
+                Assert.Single(model.Asked);
+            });
+    }
+
+    [Fact]
+    public void AnActionAirglideDoesNotKnowIsAskedForAgainThenExplained() => MainActor.Run(async () =>
+    {
+        var (session, desktop, model) = EverydayRequests.Make(Vision, "Google Chrome");
+        model.Rest = """{"action":"close_tab"}""";
+        await EverydayRequests.Drive(session, desktop, "close the tab with the video");
+        Assert.Equal(2, model.Asked.Count);
+        Assert.StartsWith("This model didn’t answer with an action Airglide knows, so Airglide couldn’t act.", session.Reply?.Text);
+        Assert.Empty(desktop.Changes);
     });
 
     [Fact]

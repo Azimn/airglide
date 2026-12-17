@@ -1694,6 +1694,30 @@ sealed class Session
         return step;
     }
 
+    /// Asks the model, and asks once more with the contract stated strictly when the reply is words or an action
+    /// Airglide doesn't know. Words that answer a question are the answer. Words twice for a desktop request say
+    /// plainly why nothing happened. Returns whether it asked again.
+    async Task<(Step Step, bool Retried)> Strictly(Func<string, Task<Step>> ask, string request, Worker worker, bool tools, bool vision,
+        CancellationToken token)
+    {
+        static string? Said(UserIssue issue) => issue.InnerException is ModelWords { Prose: true, Words.Length: > 0 } words ? words.Words : null;
+        Step Answer(string text) => tools ? new("answer", Text: Characters.Prefix(text, 2000)) : new("done", Characters.Prefix(text, 2000));
+        bool desktop = Shortcut.NeedsDesktop(worker.Title);
+        try { return (await ask(request), false); }
+        catch (UserIssue first) when (first.InnerException is ModelWords)
+        {
+            if (!desktop && Said(first) is { } answer) return (Answer(answer), false);
+        }
+        token.ThrowIfCancellationRequested();
+        worker.Progress = "Asking for one action";
+        try { return (await ask(request + "\n" + ActionReply.Strict(tools)), true); }
+        catch (UserIssue again) when (again.InnerException is ModelWords words)
+        {
+            if (!desktop && Said(again) is { } answer) return (Answer(answer), true);
+            return (Answer(ActionReply.Explain(words, vision)), true);
+        }
+    }
+
     async Task<Step?> LocateControl(Worker worker, Desktop display, CancellationToken token)
     {
         var state = Desktop.Read(display);
@@ -1755,7 +1779,8 @@ sealed class Session
                 else if (config != null)
                 {
                     string request = RuleStore.ModelRequest(prompt, taskID: worker.Id.ToString());
-                    command = await (await Client(worker, config, token)).Plan(request, worker.Tools.Context, token);
+                    var client = await Client(worker, config, token);
+                    command = (await Strictly(text => client.Plan(text, worker.Tools.Context, token), request, worker, true, false, token)).Step;
                 }
                 else throw new UserIssue("Choose a model in Settings to continue.");
                 token.ThrowIfCancellationRequested();
@@ -1789,7 +1814,8 @@ sealed class Session
         {
             // Without a screenshot the model can still answer, run a local tool or choose an action that needs none.
             var client = await Client(worker, config, token);
-            var answer = await client.Next(request, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token, act: true);
+            var (answer, _) = await Strictly(text => client.Next(text, Array.Empty<byte>(), worker.Previous, Array.Empty<Step>(), last, token: token, act: true),
+                request, worker, false, false, token);
             if (answer.Action == "done") return answer;
             if (answer.Action == "screen" || !Tools.Actions.Contains(answer.Action) && !Shortcut.Plain(answer))
                 throw new UserIssue(config.UsesScreen ? NoCapture : NoScreen);
@@ -1812,7 +1838,10 @@ sealed class Session
             token.ThrowIfCancellationRequested();
             if (revision != inputLane.Revision) continue;
             string context = state.Summary + Desktop.Context(controls, display.Bounds);
-            var proposed = await vision.Next(request, image.Jpeg, worker.Previous, steps, last, context, token);
+            var (proposed, retried) = await Strictly(text => vision.Next(text, image.Jpeg, worker.Previous, steps, last, context, token),
+                request, worker, false, true, token);
+            // Asking again counts toward the ten steps of a turn.
+            if (retried) i++;
             token.ThrowIfCancellationRequested();
             if (revision != inputLane.Revision) continue;
             // A local tool ends the turn. A shortcut, an app or a control named by its label needs no position on the

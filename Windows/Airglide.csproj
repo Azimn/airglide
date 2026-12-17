@@ -17,6 +17,13 @@
     <!-- Lets the project compile on Linux and macOS. It still only runs on Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- A release build keeps no folder names from the machine that made it and asks git nothing,
+         so the same sources give the same Airglide.exe on any Windows machine. -->
+    <PathMap>$(MSBuildProjectDirectory)=/_/Windows</PathMap>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
   <ItemGroup>
     <!-- Tests build as their own project and share the sources in Core. -->
     <Compile Remove="Tests/**" />

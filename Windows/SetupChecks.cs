@@ -312,19 +312,19 @@ static class SetupChecks
             MicrophoneAccess.Live = scripted;
             bar.Hide();
             bar.Launch(false,defaults,coordinator);
-            await Task.Delay(100);
+            await Task.Delay(300);
             Checks.Check(bar.IsVisible && bar.MicrophoneNote == "" && !Open().Any(window => !before.Contains(window) && window is not Bar),
                 "A later launch with nothing off shows only the mark");
             bar.Hide();
             scripted.Present = false;
             bar.Launch(false,defaults,coordinator);
-            await Task.Delay(100);
+            await Task.Delay(300);
             Checks.Check(bar.IsVisible && bar.MicrophoneNote == "","A missing microphone is not brought up at every launch");
             bar.Hide();
             scripted.Present = true;
             scripted.DesktopApps = "Deny";
             bar.Launch(false,defaults,coordinator);
-            await Task.Delay(150);
+            await Until(() => bar.MicrophoneNote != "");
             string step = MicrophoneAccess.Step(MicrophoneAccess.State.DesktopAppsOff,MicrophoneAccess.Build);
             Checks.Check(bar.IsVisible && bar.MicrophoneNote.Contains(step) && bar.Session.Status == "" &&
                 !Open().Any(window => !before.Contains(window) && window is not Bar) && Named(bar,"Don’t remind me at launch") != null &&
@@ -337,12 +337,12 @@ static class SetupChecks
             bar.Hide();
             scripted.DesktopApps = "Deny";
             bar.Launch(false,defaults,coordinator);
-            await Task.Delay(100);
+            await Until(() => bar.MicrophoneNote != "");
             Click(bar,"Don’t remind me at launch");
             Checks.Check(bar.MicrophoneNote == "" && defaults.Bool(FirstRun.RemindersOffKey),"Don’t remind me is remembered");
             bar.Hide();
             bar.Launch(false,defaults,coordinator);
-            await Task.Delay(100);
+            await Task.Delay(300);
             Checks.Check(bar.MicrophoneNote == "","After Don’t remind me a launch shows no note");
         }
         finally

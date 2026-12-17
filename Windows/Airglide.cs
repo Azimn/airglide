@@ -124,6 +124,7 @@ sealed partial class Bar : Window, IDisposable
             var sounds = new SoundMonitor();
             session = new Session(new Host(this),new Speech(sounds),prefs,sounds: sounds,
                 inputLane: Desktop.Lane,takeover: Desktop.Takeover) { LaunchSettings = launch, SpeechModel = LocalSpeech.Model };
+            StartupTimer.Mark("session built");
         }
         assistant = forked ?? session.Current;
         worker = new(this);
@@ -333,12 +334,8 @@ sealed partial class Bar : Window, IDisposable
     public void Launch(bool preview, UserDefaults? defaults = null, PermissionsCoordinator? coordinator = null)
     {
         var store = defaults ?? UserDefaults.Standard;
-        bool fresh = AccessSetup.NeedsSetup(store);
-        var readings = fresh ? null : MicrophoneAccess.Read();
-        var first = preview || session.LaunchSettings != null ? FirstRun.Launch.None :
-            FirstRun.AtLaunch(!fresh,readings != null && MicrophoneAccess.SwitchedOff(MicrophoneAccess.Evaluate(readings)),
-                store.Bool(FirstRun.RemindersOffKey));
-        if (first == FirstRun.Launch.Welcome)
+        bool plain = preview || session.LaunchSettings != null;
+        if (!plain && FirstRun.AtLaunch(!AccessSetup.NeedsSetup(store),false,true) == FirstRun.Launch.Welcome)
         {
             new WindowInteropHelper(this).EnsureHandle();
             var welcome = Permissions(store,coordinator);
@@ -346,7 +343,14 @@ sealed partial class Bar : Window, IDisposable
             return;
         }
         Open(expand:false);
-        if (first == FirstRun.Launch.Microphone) ShowMicrophone(readings!,store);
+        // The microphone is read once the mark is on screen, so the launch never waits for the audio devices.
+        if (!plain) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,() =>
+        {
+            var readings = MicrophoneAccess.Read();
+            if (FirstRun.AtLaunch(true,MicrophoneAccess.SwitchedOff(MicrophoneAccess.Evaluate(readings)),
+                    store.Bool(FirstRun.RemindersOffKey)) == FirstRun.Launch.Microphone)
+                ShowMicrophone(readings,store);
+        });
         if (preview) Submit("/demo");
     }
 

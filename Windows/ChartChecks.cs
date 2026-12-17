@@ -90,6 +90,8 @@ static class ChartChecks
             await Checks.Until(() => session.Pending != null || !session.Running, 15000);
             asked = Aim(bar);
             await Checks.Until(() => Find(bar, "Allow once") != null);
+            // The review grows out of the bar. It is clicked where it rests.
+            await Task.Delay(1000);
             var allow = Find(bar, "Allow once");
             if (allow == null)
             {
@@ -100,9 +102,10 @@ static class ChartChecks
             new LiveDesktopDriver().PostMouseClick(new CGPoint(centre.X, centre.Y), PointerButton.Left, 1, KeyModifiers.None);
             await Checks.Until(() => !session.Running, 15000);
             await Task.Delay(200);
+            string clicked = $"clicked {centre.X:0},{centre.Y:0}{(session.Pending != null ? ", still asking" : "")}";
             Checks.Check(session.Reply?.Text == "Opened Selected table in Airglide" && Charts().Count == 1 && ShowsBars(tools, 5) &&
                 tools.LastChart!.Values.SequenceEqual(new[] { 2d, 44, 20, 3, 1 }),
-                $"A spoken request is charted after a click on Allow once ({session.Reply?.Text ?? session.Status} · asked at {asked} · now {Aim(bar)})");
+                $"A spoken request is charted after a click on Allow once ({session.Reply?.Text ?? session.Status} · asked at {asked} · {clicked} · now {Aim(bar)})");
 
             // A selection without numbers says so and opens nothing.
             foreach (var view in Charts()) view.Close();

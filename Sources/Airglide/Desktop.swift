@@ -178,7 +178,7 @@ struct Desktop {
                 try Task.checkCancellation()
                 try validateTarget(pid: pid, takeover: takeover)
                 takeover?.recordSyntheticInput()
-                try await pressKey(code, modifiers: modifiers, for: pid)
+                try await pressKey(code, modifiers: modifiers, for: pid, takeover: takeover)
                 if count + 1 < repeatCount {
                     try await Task.sleep(for: .milliseconds(16))
                 }
@@ -530,52 +530,134 @@ struct Desktop {
     }
 
     /// Presses a shortcut in the app and checks, where a cheap check exists, that it did what it is for: a tab or
-    /// window opened or closed, another tab came up, or the page moved.
+    /// window opened or closed, another tab came up, or the page moved. Each check says only what it saw, and
+    /// `--key-report` says which reading gave the verdict, or why none did.
     @MainActor
     func press(_ shortcut: KeyShortcut, for pid: pid_t, takeover: HumanTakeoverMonitor? = nil) async throws -> KeyOutcome {
         let effect = shortcut.effect
         let shapeBefore = effect.map { $0 != .pageMoved } == true ? driver.windowShape(pid: pid) : nil
-        var pixelsBefore: [UInt8] = []
-        var why = ""
-        if effect == .pageMoved {
-            if !driver.isScreenCaptureAuthorized() {
-                why = "no Screen Recording permission for this build"
-            } else {
-                do { pixelsBefore = try await thumbnail() } catch { why = "the screen thumbnail failed: \(error.localizedDescription)" }
-            }
-        }
+        var page = PageBefore()
+        if effect == .pageMoved { page = await pageBefore(pid: pid) }
         try await perform(shortcut.input, for: pid, takeover: takeover)
-        let outcome = try await check(effect, shapeBefore: shapeBefore, pixelsBefore: pixelsBefore, pid: pid, takeover: takeover)
-        if let code = DesktopKeyCode.code(for: shortcut.key) {
-            if outcome == .unchecked && why.isEmpty {
-                why = effect == nil ? "nothing checks this shortcut"
-                    : effect == .pageMoved ? "the screen could not be compared" : "Accessibility gave no window to compare"
-            }
-            KeyReport.write("checked", code: code, modifiers: shortcut.modifiers, pid: pid,
-                            note: "check \(effect.map { "\($0)" } ?? "none") saw \(outcome)" + (why.isEmpty ? "" : " because " + why))
+        let verdict: (outcome: KeyOutcome, by: String)
+        switch effect {
+        case nil: verdict = (.unchecked, "none: nothing checks this shortcut")
+        case .pageMoved?: verdict = try await pageMoved(since: page, pid: pid, takeover: takeover)
+        case let effect?: verdict = try await shapeCheck(effect, before: shapeBefore, pid: pid)
         }
-        return outcome
+        if let code = DesktopKeyCode.code(for: shortcut.key) {
+            KeyReport.write("checked", code: code, modifiers: shortcut.modifiers, pid: pid,
+                            note: "check \(effect.map { "\($0)" } ?? "none") saw \(verdict.outcome), verdict \(verdict.by)")
+        }
+        return verdict.outcome
     }
 
+    /// Whether the app's windows show the shortcut's effect within `keyboardWait`. Windows that cannot be read before
+    /// the key, or at any time after it, cannot tell.
     @MainActor
-    private func check(_ effect: ShortcutEffect?, shapeBefore: WindowShape?, pixelsBefore: [UInt8], pid: pid_t,
-                       takeover: HumanTakeoverMonitor?) async throws -> KeyOutcome {
-        guard let effect else { return .unchecked }
-        if effect == .pageMoved {
-            guard !pixelsBefore.isEmpty else { return .unchecked }
-            let observation = try await observeChange(from: pixelsBefore, pid: pid, policy: .default, takeover: takeover)
-            switch observation.outcome {
-            case .changed: return .confirmed
-            case .stalled: return .unseen
-            default: return .unchecked
-            }
-        }
-        guard let before = shapeBefore, effect.checkable(before) else { return .unchecked }
+    private func shapeCheck(_ effect: ShortcutEffect, before: WindowShape?, pid: pid_t) async throws -> (outcome: KeyOutcome, by: String) {
+        guard let before else { return (.unchecked, "none: Accessibility gave no window to compare") }
+        guard effect.checkable(before) else { return (.unchecked, "none: Accessibility gave no focused element") }
         let deadline = ContinuousClock.now + Self.keyboardWait
+        var readAfter = false
         while true {
             try await Task.sleep(for: .milliseconds(50))
-            if effect.seen(from: before, to: driver.windowShape(pid: pid)) { return .confirmed }
-            if ContinuousClock.now >= deadline { return .unseen }
+            let after = driver.windowShape(pid: pid)
+            if effect.seen(from: before, to: after) { return (.confirmed, "by the app's windows") }
+            readAfter = readAfter || after != nil
+            if ContinuousClock.now >= deadline {
+                return readAfter ? (.unseen, "by the app's windows, which stayed as they were")
+                    : (.unchecked, "none: Accessibility gave no window after the key")
+            }
+        }
+    }
+
+    /// What a page-moved check compares against: the screen's thumbnail and the page's position from before the key,
+    /// and why either is missing.
+    struct PageBefore {
+        var pixels: [UInt8] = []
+        var screenMissing = "not read"
+        var reader: PageReader?
+        var position: PagePosition?
+        var positionMissing = "not read"
+    }
+
+    /// Reads the screen and the page's position before a page key. The screen is read only where Screen Recording is
+    /// already allowed: Airglide never asks for it here.
+    @MainActor
+    private func pageBefore(pid: pid_t) async -> PageBefore {
+        var page = PageBefore()
+        if !driver.isScreenCaptureAuthorized() {
+            page.screenMissing = "no Screen Recording permission for this build"
+        } else {
+            do {
+                page.pixels = try await thumbnail()
+                page.screenMissing = ""
+            } catch {
+                page.screenMissing = "the screen thumbnail failed: \(error.localizedDescription)"
+            }
+        }
+        if let reader = driver.pageReader(pid: pid) {
+            let position = reader()
+            page.reader = reader
+            page.position = position
+            page.positionMissing = position.scrollBar == nil && position.firstLineTop == nil
+                ? "its scroll bar and first line gave no values" : ""
+        } else {
+            page.positionMissing = "Accessibility gave no page within its bounds"
+        }
+        return page
+    }
+
+    /// Whether the page moved after a page key, from two independent readings: the screen, compared the way every
+    /// action's result is, and the page's position over Accessibility. A reading that moved is enough. A page that
+    /// stayed is said to have stayed only when a reading saw it stay and none saw it move; the two disagreeing, a person
+    /// acting during the check, or no reading at all cannot tell. Every wait ends within `keyboardWait`, after the
+    /// screen's own watch.
+    @MainActor
+    private func pageMoved(since before: PageBefore, pid: pid_t,
+                           takeover: HumanTakeoverMonitor?) async throws -> (outcome: KeyOutcome, by: String) {
+        let start = before.reader == nil ? nil : before.position
+        /// Reads the page's position until it moves or `wait` ends; nil when it was never read both times.
+        func position(within wait: Duration) async throws -> (moved: Bool, by: String)? {
+            guard let reader = before.reader, let start, start.scrollBar != nil || start.firstLineTop != nil else { return nil }
+            let deadline = ContinuousClock.now + wait
+            var last: (moved: Bool, by: String)?
+            while true {
+                if let seen = reader().moved(since: start) {
+                    if seen.moved { return seen }
+                    last = seen
+                }
+                if ContinuousClock.now >= deadline { return last }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let positionMissing = before.positionMissing.isEmpty ? "it could not be read again after the key" : before.positionMissing
+        guard !before.pixels.isEmpty else {
+            guard let seen = try await position(within: Self.keyboardWait) else {
+                return (.unchecked, "none: the screen: \(before.screenMissing); the page's position: \(positionMissing)")
+            }
+            return (seen.moved ? .confirmed : .unseen, "by the page's position: \(seen.by); the screen: \(before.screenMissing)")
+        }
+        let observation = try await observeChange(from: before.pixels, pid: pid, policy: .default, takeover: takeover)
+        switch observation.outcome {
+        case .changed:
+            // The screen can change for other reasons; a page position that is read and stays says it did not move.
+            guard let seen = try await position(within: .milliseconds(300)) else { return (.confirmed, "by the screen, which changed") }
+            if seen.moved { return (.confirmed, "by the screen and the page's position: \(seen.by)") }
+            return (.unchecked, "none: the screen changed but the page's position did not (\(seen.by))")
+        case .stalled:
+            guard let seen = try await position(within: .zero) else {
+                return (.unseen, "by the screen, which stayed the same; the page's position: \(positionMissing)")
+            }
+            if seen.moved { return (.confirmed, "by the page's position: \(seen.by), though the screen looked the same") }
+            return (.unseen, "by the screen, which stayed the same, and the page's position: \(seen.by)")
+        case .humanTakeover:
+            return (.unchecked, "none: a person used the mouse or keyboard during the check (\(observation.takeover?.detail ?? "input"))")
+        case .frontAppChanged:
+            return (.unchecked, "none: another app came to the front during the check")
+        case .windowClosed:
+            return (.unchecked, "none: the window closed during the check")
         }
     }
 
@@ -585,14 +667,17 @@ struct Desktop {
     /// is pressed once more. When it comes back again, nothing was pressed, and the error says so.
     @MainActor
     func pressKey(_ code: CGKeyCode, modifiers: KeyModifiers, units: [UniChar] = [], for pid: pid_t,
-                  note: String? = nil) async throws {
+                  note: String? = nil, takeover: HumanTakeoverMonitor? = nil) async throws {
         for attempt in 1...2 {
             let echo = driver.watchOwnKeys(code: code)
             defer { echo.stop() }
             KeyReport.write("before", code: code, modifiers: modifiers, pid: pid, note: note)
             try driver.postKeyDown(code: code, modifiers: modifiers, units: units)
+            // The system counts these keys as hardware input; the takeover watch learns they are Airglide's own.
+            takeover?.recordSyntheticInput()
             try? await Task.sleep(for: KeyStroke.hold)
             try driver.postKeyUp(code: code, modifiers: modifiers, units: units)
+            takeover?.recordSyntheticInput()
             let cameBack = echo.cameBack
             KeyReport.write("after", code: code, modifiers: modifiers, pid: pid,
                             note: (note.map { $0 + ", " } ?? "") + "came back to Airglide \(cameBack ? "yes" : "no")")
@@ -629,7 +714,7 @@ struct Desktop {
                 throw UserIssue("Stopped typing because the active app changed.")
             }
             takeover?.recordSyntheticInput()
-            try await pressKey(0, modifiers: [], units: Array(character.utf16), for: pid)
+            try await pressKey(0, modifiers: [], units: Array(character.utf16), for: pid, takeover: takeover)
         }
     }
 

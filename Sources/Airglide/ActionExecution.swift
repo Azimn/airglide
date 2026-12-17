@@ -543,13 +543,16 @@ final class HumanTakeoverMonitor {
             }
         }
         if let idleSeconds = probe.secondsSinceLastHardwareInput().flatMap(Self.inputAge) {
-            let withinSyntheticGrace: Bool
+            // Airglide posts its keys where a keyboard's go, so they count as hardware input too. Input is a person's
+            // only when it came after Airglide's own last input, not when it is that input.
+            let ownInput: Bool
             if let lastSyntheticInputAt {
-                withinSyntheticGrace = (current - lastSyntheticInputAt) <= syntheticGraceWindow
+                let since = current - lastSyntheticInputAt
+                ownInput = since <= syntheticGraceWindow || idleSeconds + Self.ownInputSlack >= since.inSeconds
             } else {
-                withinSyntheticGrace = false
+                ownInput = false
             }
-            if !withinSyntheticGrace && idleSeconds <= Self.hardwareInputWindow {
+            if !ownInput && idleSeconds <= Self.hardwareInputWindow {
                 let event = HumanTakeoverEvent(
                     kind: .hardwareInput,
                     detectedAt: current,
@@ -565,6 +568,8 @@ final class HumanTakeoverMonitor {
 
     /// Physical input younger than this, outside the synthetic grace window, means a person is acting.
     static let hardwareInputWindow = 0.12
+    /// How much later than Airglide's own record of its last input the system may date that same input, in seconds.
+    static let ownInputSlack = 0.025
 
     /// A usable age in seconds, or nil for a reading that cannot be an age. macOS reports
     /// event types it has never seen with very large values; scripted probes can say anything.
@@ -805,6 +810,9 @@ protocol DesktopDriver: Sendable {
     @MainActor func appName(pid: pid_t) -> String?
     /// How many windows the app has, and its focused window's title and tabs, read over Accessibility.
     @MainActor func windowShape(pid: pid_t) -> WindowShape?
+    /// Finds the page the keyboard scrolls in the app's focused window and returns a reading of where it is scrolled,
+    /// which reads the same scroll bar and line each time. Nil when no page is found within the walk's bounds.
+    @MainActor func pageReader(pid: pid_t) -> PageReader?
     @MainActor func postMouseMove(to point: CGPoint) throws
     @MainActor func postMouseClick(at point: CGPoint, button: MouseButton, clicks: Int, modifiers: KeyModifiers) throws
     @MainActor func postMouseDown(at point: CGPoint, button: MouseButton, modifiers: KeyModifiers) throws
@@ -823,6 +831,7 @@ extension DesktopDriver {
     @MainActor func watchOwnKeys(code: CGKeyCode) -> KeyEcho { KeyEcho() }
     @MainActor func appName(pid: pid_t) -> String? { nil }
     @MainActor func windowShape(pid: pid_t) -> WindowShape? { nil }
+    @MainActor func pageReader(pid: pid_t) -> PageReader? { nil }
 
     /// A driver without a cheaper way samples with whole captures.
     func observationSampler(displayID: CGDirectDisplayID, expectedBounds: CGRect) -> ObservationSampler {
@@ -1019,6 +1028,32 @@ struct WindowShape: Equatable, Sendable {
     var typing: Bool? = nil
 }
 
+/// Where a page is scrolled, as Accessibility tells it: its vertical scroll bar's value, from 0 at the top to 1 at the
+/// bottom, and the top of its first line of text on the screen. Either can be unread.
+struct PagePosition: Equatable, Sendable {
+    var scrollBar: Double?
+    var firstLineTop: CGFloat?
+
+    /// Whether the page moved between `before` and this reading, and which reading says so; nil when neither the
+    /// scroll bar nor the first line was read both times. One reading that moved is enough.
+    func moved(since before: PagePosition) -> (moved: Bool, by: String)? {
+        var stayed: [String] = []
+        if let start = before.scrollBar, let end = scrollBar {
+            let text = { (value: Double) in String(format: "%.3f", value) }
+            if abs(end - start) > 0.0005 { return (true, "the scroll bar went from \(text(start)) to \(text(end))") }
+            stayed.append("the scroll bar stayed at \(text(start))")
+        }
+        if let start = before.firstLineTop, let end = firstLineTop {
+            if abs(end - start) >= 4 { return (true, "the first line went from y \(Int(start)) to y \(Int(end))") }
+            stayed.append("the first line stayed at y \(Int(start))")
+        }
+        return stayed.isEmpty ? nil : (false, stayed.joined(separator: " and "))
+    }
+}
+
+/// Reads where a page is scrolled now.
+typealias PageReader = @MainActor () -> PagePosition
+
 extension DesktopInput {
     /// Input that reaches the app as key presses, which go wherever the keyboard is.
     var postsKeys: Bool {
@@ -1157,6 +1192,77 @@ struct LiveDesktopDriver: DesktopDriver {
             }
         }
         return WindowShape(windows: windows.count, title: read(window, kAXTitleAttribute) as? String, tabs: tabs, typing: typing)
+    }
+
+    @MainActor func pageReader(pid: pid_t) -> PageReader? {
+        func read(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        }
+        func element(_ value: CFTypeRef?) -> AXUIElement? {
+            guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return (value as! AXUIElement)
+        }
+        func role(_ node: AXUIElement) -> String? { read(node, kAXRoleAttribute) as? String }
+        func top(_ node: AXUIElement) -> CGFloat? {
+            guard let value = read(node, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+            var point = CGPoint.zero
+            return AXValueGetValue(value as! AXValue, .cgPoint, &point) ? point.y : nil
+        }
+        func area(_ node: AXUIElement) -> CGFloat {
+            guard let value = read(node, kAXSizeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return 0 }
+            var size = CGSize.zero
+            return AXValueGetValue(value as! AXValue, .cgSize, &size) ? size.width * size.height : 0
+        }
+        // This runs on the main actor, so the whole walk stops after a quarter second whatever it has found.
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        let app = AXUIElementCreateApplication(pid)
+        guard let window = element(read(app, kAXFocusedWindowAttribute)) else { return nil }
+        // The scroll area around what has the keyboard, where a page down goes; else the window's largest one.
+        var scrollArea: AXUIElement?
+        var node = element(read(app, kAXFocusedUIElementAttribute))
+        for _ in 0..<12 {
+            guard let current = node, ContinuousClock.now < deadline else { break }
+            if role(current) == kAXScrollAreaRole as String { scrollArea = current; break }
+            if role(current) == kAXWindowRole as String { break }
+            node = element(read(current, kAXParentAttribute))
+        }
+        if scrollArea == nil {
+            var queue = [window]
+            var visited = 0
+            var largest: CGFloat = 0
+            while !queue.isEmpty, visited < 150, ContinuousClock.now < deadline {
+                let next = queue.removeFirst()
+                visited += 1
+                let kind = role(next)
+                if kind == kAXScrollAreaRole as String {
+                    let size = area(next)
+                    if size > largest { largest = size; scrollArea = next }
+                } else if kind != "AXWebArea" {
+                    queue.append(contentsOf: (read(next, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(40))
+                }
+            }
+        }
+        guard let scrollArea else { return nil }
+        let scrollBar = element(read(scrollArea, kAXVerticalScrollBarAttribute))
+        // The first line of text in the page, depth first in the order the page gives it.
+        var line: AXUIElement?
+        var stack = [(scrollArea, 0)]
+        var visited = 0
+        while let entry = stack.popLast(), visited < 150, ContinuousClock.now < deadline {
+            let (next, depth) = entry
+            visited += 1
+            if role(next) == kAXStaticTextRole as String, top(next) != nil { line = next; break }
+            guard depth < 12 else { continue }
+            let children = read(next, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            stack.append(contentsOf: children.prefix(40).reversed().map { ($0, depth + 1) })
+        }
+        guard scrollBar != nil || line != nil else { return nil }
+        return {
+            PagePosition(scrollBar: scrollBar.flatMap { (read($0, kAXValueAttribute) as? NSNumber)?.doubleValue },
+                         firstLineTop: line.flatMap { top($0) })
+        }
     }
 
     func captureScreen(displayID: CGDirectDisplayID, expectedBounds: CGRect) async throws -> (jpeg: Data, pixels: [UInt8]) {

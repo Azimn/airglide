@@ -1146,6 +1146,14 @@ func waitForReply(_ endings: [String], seconds: Double = 12) -> String {
     return shown.map { "\"\($0.prefix(100))\"" }.joined(separator: " ")
 }
 
+/// What a reply that is not a press says, for a failed step: a reply that could not tell fails as surely as one that
+/// saw nothing happen.
+func notPressed(_ shown: String) -> String {
+    if shown.contains("Couldn’t check") || shown.contains("Couldn’t tell") { return "Airglide could not tell whether it landed" }
+    if shown.contains(", but ") { return "Airglide saw it not land" }
+    return "Airglide did not say it pressed it"
+}
+
 /// How much of the app's output the sweep has printed. Top-level values here are set only when the sweep reaches
 /// them, after the scenarios run, so this one lives in a type.
 enum AppLog {
@@ -1329,12 +1337,15 @@ func calculatorStep(_ request: String, reply expected: String, display number: S
     print("sweep: \"\(request)\": Airglide says \(shown); Calculator shows \(display); "
           + (landed ? "landed" : "did not land (expected \u{201C}\(expected)\u{201D} and \(number) on the display)"))
     printKeyReport()
-    if !landed { fail("\u{201C}\(request)\u{201D} did not land in Calculator: Airglide says \(shown), the display shows \(display)") }
+    if !landed {
+        fail("\u{201C}\(request)\u{201D} did not land in Calculator (\(notPressed(shown))): Airglide says \(shown), the display shows \(display)")
+    }
 }
 
 /// In one session, three times: Safari quit and opened again on a long page, then "scroll down" and "open a new tab"
 /// typed as requests. Each key must reach Safari, as its page and its tabs show, and Airglide must say it pressed it.
 /// Then Calculator: "press 7" on a cleared display, a sum, and "press 7" again, each checked on the display.
+/// A reply that says Airglide could not check the key fails the step like one that saw the key not land.
 /// Requests are typed, so Airglide's bar has the keyboard while one is typed and lets go when it is sent; a spoken
 /// request never gives the bar the keyboard. Scrolling comes first, so the page it scrolls is the long page.
 func runKeysLand() {
@@ -1368,7 +1379,10 @@ func runKeysLand() {
             print("sweep: round \(round) \"scroll down\": Airglide says \(shown); the page moved "
                   + (moved.map { $0 ? "yes" : "no" } ?? "unknown") + " (before: \(describe(beforeScroll)); after: \(describe(afterScroll)))")
             printKeyReport()
-            if !landed { fail("round \(round): \u{201C}scroll down\u{201D} did not land: Airglide says \(shown), page moved \(moved.map { "\($0)" } ?? "unknown")") }
+            if !landed {
+                fail("round \(round): \u{201C}scroll down\u{201D} did not land (\(notPressed(shown))): Airglide says \(shown), "
+                     + "page moved \(moved.map { "\($0)" } ?? "unknown")")
+            }
         } else {
             fail("round \(round): could not type the request \u{201C}scroll down\u{201D}")
         }
@@ -1386,7 +1400,9 @@ func runKeysLand() {
             print("sweep: round \(round) \"open a new tab\": Airglide says \(shown); a tab opened \(opened ? "yes" : "no") "
                   + "(before: \(describe(beforeTab)); after: \(describe(afterTab)))")
             printKeyReport()
-            if !landed { fail("round \(round): \u{201C}open a new tab\u{201D} did not land: Airglide says \(shown), tab opened \(opened)") }
+            if !landed {
+                fail("round \(round): \u{201C}open a new tab\u{201D} did not land (\(notPressed(shown))): Airglide says \(shown), tab opened \(opened)")
+            }
         } else {
             fail("round \(round): could not type the request \u{201C}open a new tab\u{201D}")
         }

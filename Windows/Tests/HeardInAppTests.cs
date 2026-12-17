@@ -55,9 +55,14 @@ public class HeardInAppTests
             var (session, desktop, controls) = Make(front, labels);
             session.Submit(heard);
             for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
-            Assert.NotNull(session.Pending);
-            Assert.Contains($"“{pressed}”", session.Pending!.Message);
-            session.Approve();
+            // Words heard only after a fix, or with no app named, are reviewed, and the review names the control
+            // pressed. "Click 7 in Calculator" names both and runs without one.
+            Assert.Equal(heard != "Click 7 in Calculator", session.Pending != null);
+            if (session.Pending != null)
+            {
+                Assert.Contains($"“{pressed}”", session.Pending.Message);
+                session.Approve();
+            }
             await session.Current.Settled(desktop.Clock);
             Assert.Equal(new[] { pressed }, controls.Where(control => control.Presses == 1).Select(control => control.Name));
             Assert.Equal(1, controls.Sum(control => control.Presses));

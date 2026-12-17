@@ -4,16 +4,22 @@ import ApplicationServices
 // Drives the real pointer over the running app: a slow sweep across the display,
 // repeated passes over the mark, a hover, a click and a drag of the mark.
 // Exits 0 when the app is still running at the end, 1 when it died.
+// Modes: idle, tasks, setup (the first-run window's checks, then the idle sweep)
+// and setup-only (the first-run window's checks alone).
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 2, let pid = pid_t(arguments[1]) else {
-    print("usage: pointer-sweep <pid> [screenshot-directory]")
+    print("usage: pointer-sweep <pid> [screenshot-directory] [idle|tasks|setup|setup-only]")
     exit(2)
 }
 let shots = arguments.count >= 3 ? arguments[2] : nil
 let mode = arguments.count >= 4 ? arguments[3] : "idle"
+/// Problems that fail the sweep once every other check has run.
+var failures: [String] = []
+let application = AXUIElementCreateApplication(pid)
+_ = AXUIElementSetMessagingTimeout(application, 3)
 
 guard let screen = NSScreen.main else {
     print("sweep: no display attached")
@@ -96,6 +102,14 @@ let top = frame.maxY - visible.maxY
 let mark = CGPoint(x: visible.midX - frame.minX, y: top + 2 + 14 + 31)
 print("sweep: display \(Int(frame.width))x\(Int(frame.height)), menu bar \(Int(top)), mark at \(Int(mark.x)),\(Int(mark.y))")
 print("sweep: accessibility trusted: \(AXIsProcessTrusted())")
+
+if mode == "setup" || mode == "setup-only" {
+    checkSetupWindow()
+    if mode == "setup-only" {
+        check("the first-run window")
+        finish()
+    }
+}
 
 let probe = CGPoint(x: 200, y: 300)
 move(to: probe)
@@ -208,7 +222,15 @@ for step in 0..<300 {
 usleep(1_500_000)
 capture("5-end")
 check("the whole sweep")
-print("sweep: finished")
+finish()
+
+func finish() -> Never {
+    for failure in failures {
+        print("sweep: failed: \(failure)")
+    }
+    print(failures.isEmpty ? "sweep: finished" : "sweep: finished with \(failures.count) failed check(s)")
+    exit(failures.isEmpty ? 0 : 1)
+}
 
 // MARK: - Work in progress while the pointer moves
 
@@ -410,4 +432,325 @@ func runTasks() {
     wander(1.5)
     describePanels("the task scenes")
     check("the task scenes")
+}
+
+// MARK: - The first-run window
+
+func fail(_ message: String) {
+    print("sweep: FAILED: \(message)")
+    failures.append(message)
+}
+
+/// A window on screen as the window server lists it, front to back; Quartz bounds, top left origin.
+struct ListedWindow {
+    let id: Int
+    let pid: pid_t
+    let owner: String
+    let name: String
+    let layer: Int
+    let alpha: Double
+    let bounds: CGRect
+
+    var text: String {
+        "#\(id) \(owner) (pid \(pid)) \"\(name)\" layer \(layer) alpha \(alpha) at \(describe(bounds))"
+    }
+}
+
+func listedWindows() -> [ListedWindow] {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.compactMap { entry in
+        guard let dict = entry[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: dict) else { return nil }
+        return ListedWindow(id: entry[kCGWindowNumber as String] as? Int ?? 0,
+                            pid: entry[kCGWindowOwnerPID as String] as? pid_t ?? 0,
+                            owner: entry[kCGWindowOwnerName as String] as? String ?? "?",
+                            name: entry[kCGWindowName as String] as? String ?? "",
+                            layer: entry[kCGWindowLayer as String] as? Int ?? 0,
+                            alpha: entry[kCGWindowAlpha as String] as? Double ?? 1,
+                            bounds: bounds)
+    }
+}
+
+func describe(_ rect: CGRect) -> String {
+    "\(Int(rect.minX.rounded())),\(Int(rect.minY.rounded())) \(Int(rect.width.rounded()))x\(Int(rect.height.rounded()))"
+}
+
+/// The app's largest normal window: the first-run window when setup has not been finished.
+func setupWindow() -> ListedWindow? {
+    listedWindows().filter { $0.pid == pid && $0.layer == 0 && $0.bounds.width > 100 }
+        .max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+}
+
+/// The display's visible area (without menu bar and Dock) in Quartz coordinates.
+var visibleQuartz: CGRect {
+    CGRect(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY, width: visible.width, height: visible.height)
+}
+
+func axValue(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+}
+
+func axElement(_ value: CFTypeRef?) -> AXUIElement? {
+    guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+func axString(_ element: AXUIElement, _ attribute: String) -> String? {
+    axValue(element, attribute) as? String
+}
+
+func axBool(_ element: AXUIElement, _ attribute: String) -> String {
+    guard let value = axValue(element, attribute) else { return "unknown" }
+    return (value as? Bool).map { $0 ? "true" : "false" } ?? "unknown"
+}
+
+func axFrame(_ element: AXUIElement) -> CGRect? {
+    guard let position = axValue(element, kAXPositionAttribute), let size = axValue(element, kAXSizeAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero
+    var extent = CGSize.zero
+    _ = AXValueGetValue(position as! AXValue, .cgPoint, &point)
+    _ = AXValueGetValue(size as! AXValue, .cgSize, &extent)
+    return CGRect(origin: point, size: extent)
+}
+
+func axChildren(_ element: AXUIElement) -> [AXUIElement] {
+    (axValue(element, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+}
+
+/// Everything an element says about itself in words.
+func axText(_ element: AXUIElement) -> String {
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { axString(element, $0) }
+        .joined(separator: " ")
+}
+
+/// The first element under `root`, breadth first, that matches; its ancestors come with it, nearest last.
+func axFind(_ root: AXUIElement, _ match: (AXUIElement) -> Bool) -> (element: AXUIElement, ancestors: [AXUIElement])? {
+    var queue: [(AXUIElement, [AXUIElement])] = [(root, [])]
+    var index = 0
+    while index < queue.count && index < 4000 {
+        let (element, ancestors) = queue[index]
+        index += 1
+        if match(element) { return (element, ancestors) }
+        for child in axChildren(element) { queue.append((child, ancestors + [element])) }
+    }
+    return nil
+}
+
+func axSetupWindow(_ listed: ListedWindow) -> AXUIElement? {
+    let windows = (axValue(application, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    return windows.first { window in
+        guard let frame = axFrame(window) else { return false }
+        return abs(frame.minX - listed.bounds.minX) < 2 && abs(frame.minY - listed.bounds.minY) < 2
+    } ?? windows.first
+}
+
+/// Whether the app is in front and the first-run window has the keyboard, as its traffic lights show it.
+func isKey(_ window: AXUIElement?) -> Bool {
+    guard let window, axBool(application, kAXFrontmostAttribute) == "true",
+          let focused = axElement(axValue(application, kAXFocusedWindowAttribute)) else { return false }
+    return CFEqual(focused, window)
+}
+
+func reportKeyState(_ stage: String, _ window: AXUIElement?) {
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+    let running = NSRunningApplication(processIdentifier: pid)
+    let front = NSWorkspace.shared.frontmostApplication
+    let started = Date()
+    let windows = (axValue(application, kAXWindowsAttribute) as? [AXUIElement])?.count
+    let latency = Int(Date().timeIntervalSince(started) * 1000)
+    let focused = axElement(axValue(application, kAXFocusedWindowAttribute)).flatMap { axString($0, kAXTitleAttribute) }
+    let main = axElement(axValue(application, kAXMainWindowAttribute)).flatMap { axString($0, kAXTitleAttribute) }
+    let frontName = front?.localizedName ?? "?"
+    let frontPid = front?.processIdentifier ?? 0
+    let windowMain = window.map { axBool($0, kAXMainAttribute) } ?? "unknown"
+    let windowFocused = window.map { axBool($0, kAXFocusedAttribute) } ?? "unknown"
+    let count = windows.map { String($0) } ?? "no"
+    let parts: [String] = [
+        "sweep: first-run window \(stage): app frontmost (AX) \(axBool(application, kAXFrontmostAttribute))",
+        "app active (Workspace) \(running?.isActive ?? false)",
+        "front app \(frontName) (pid \(frontPid))",
+        "focused window \"\(focused ?? "none")\"",
+        "main window \"\(main ?? "none")\"",
+        "window main \(windowMain)",
+        "window focused \(windowFocused)",
+        "the app answered AX in \(latency) ms with \(count) window(s)"
+    ]
+    print(parts.joined(separator: ", "))
+}
+
+/// What the window server and the accessibility hit test put under a point.
+func reportHits(_ point: CGPoint) {
+    let stack = listedWindows().filter { $0.bounds.contains(point) }
+    print("sweep: windows under \(Int(point.x)),\(Int(point.y)), front first: "
+          + (stack.prefix(4).map(\.text).joined(separator: " | ")))
+    var hit: AXUIElement?
+    let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+    if let hit {
+        var owner: pid_t = 0
+        _ = AXUIElementGetPid(hit, &owner)
+        print("sweep: accessibility hit at \(Int(point.x)),\(Int(point.y)): pid \(owner)\(owner == pid ? " (the app)" : ""), "
+              + "role \(axString(hit, kAXRoleAttribute) ?? "?"), \"\(axText(hit).prefix(80))\"")
+    } else {
+        print("sweep: accessibility hit at \(Int(point.x)),\(Int(point.y)): none (error \(result.rawValue))")
+    }
+}
+
+func captureWindow(_ id: Int, _ name: String) -> Data? {
+    guard let shots else { return nil }
+    let path = "\(shots)/\(name).png"
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    task.arguments = ["-x", "-o", "-l\(id)", path]
+    try? task.run()
+    task.waitUntilExit()
+    return FileManager.default.contents(atPath: path)
+}
+
+/// The walkthrough's lines are on screen only while it is open.
+func walkthroughOpen(_ window: AXUIElement) -> Bool {
+    axFind(window) { axText($0).contains("⌥⌘G") } != nil
+}
+
+func walkthroughControl(_ window: AXUIElement) -> (element: AXUIElement, ancestors: [AXUIElement])? {
+    axFind(window) { axText($0).contains("Quick walkthrough") }
+}
+
+/// Where to click the walkthrough control: the disclosure triangle beside or inside it when there is one,
+/// otherwise the start of its row, where the chevron sits, just before a bare label.
+func walkthroughPoint(_ control: (element: AXUIElement, ancestors: [AXUIElement])) -> CGPoint? {
+    let scope = control.ancestors.last ?? control.element
+    if let triangle = axFind(scope, { axString($0, kAXRoleAttribute) == kAXDisclosureTriangleRole })?.element,
+       let box = axFrame(triangle), box.width > 0 {
+        return CGPoint(x: box.minX + min(8, box.width / 2), y: box.midY)
+    }
+    guard let box = axFrame(control.element), box.width > 0 else { return nil }
+    if axString(control.element, kAXRoleAttribute) == kAXStaticTextRole {
+        return CGPoint(x: box.minX - 8, y: box.midY)
+    }
+    return CGPoint(x: box.minX + min(8, box.width / 2), y: box.midY)
+}
+
+/// The part of the window where the control can be seen: inside its scroll area if it sits in one, and on the display.
+func shownArea(_ ancestors: [AXUIElement], window: ListedWindow) -> CGRect {
+    var area = window.bounds.intersection(CGRect(origin: .zero, size: frame.size))
+    if let scroll = ancestors.last(where: { axString($0, kAXRoleAttribute) == kAXScrollAreaRole }),
+       let box = axFrame(scroll) {
+        area = area.intersection(box)
+    }
+    return area
+}
+
+func scroll(at point: CGPoint, lines: Int32) {
+    move(to: point)
+    for _ in 0..<6 {
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                  wheel1: lines, wheel2: 0, wheel3: 0) else { return }
+        event.location = point
+        event.post(tap: .cghidEventTap)
+        usleep(40_000)
+    }
+    usleep(400_000)
+}
+
+/// The first-run window: where it opened, whether it has the keyboard, what is under its controls,
+/// and whether one posted click on the walkthrough opens it.
+func checkSetupWindow() {
+    var listed = setupWindow()
+    for _ in 0..<20 where listed == nil {
+        usleep(250_000)
+        listed = setupWindow()
+    }
+    capture("setup-1-opened")
+    guard let window = listed else {
+        fail("the first-run window did not open")
+        return
+    }
+    print("sweep: first-run window \(window.text)")
+    print("sweep: visible area \(describe(visibleQuartz)) (Quartz), \(describe(visible)) (Cocoa); display \(describe(frame))")
+    let inside = visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(window.bounds)
+    print("sweep: first-run window inside the visible area: \(inside)")
+    if !inside { fail("the first-run window at \(describe(window.bounds)) is not inside the visible area \(describe(visibleQuartz))") }
+    _ = captureWindow(window.id, "setup-1-window")
+
+    guard AXIsProcessTrusted() else {
+        fail("the sweep is not trusted for accessibility, so it can't find the first-run window's controls")
+        return
+    }
+    let element = axSetupWindow(window)
+    var key = isKey(element)
+    for _ in 0..<8 where !key {
+        usleep(250_000)
+        key = isKey(element)
+    }
+    reportKeyState("when it opened", element)
+    if !key { fail("the first-run window is not the key window of the front app after it opened") }
+    guard let element else {
+        fail("the first-run window is not in the accessibility tree")
+        return
+    }
+    var buttons: [String] = []
+    _ = axFind(element) { node in
+        if axString(node, kAXRoleAttribute) == kAXButtonRole { buttons.append("\"\(axText(node).prefix(40))\"") }
+        return false
+    }
+    print("sweep: buttons in the first-run window: \(buttons.prefix(16).joined(separator: ", "))")
+
+    guard var control = walkthroughControl(element) else {
+        fail("the walkthrough control is not in the first-run window's accessibility tree")
+        return
+    }
+    let role = axString(control.element, kAXRoleAttribute) ?? "?"
+    let place = axFrame(control.element).map(describe) ?? "?"
+    let inScroll = control.ancestors.contains { axString($0, kAXRoleAttribute) == kAXScrollAreaRole }
+    print("sweep: walkthrough control: role \(role), at \(place), in a scroll area: \(inScroll)")
+    if walkthroughOpen(element) { fail("the walkthrough was open before the click") }
+
+    // Bring the control into view first if it sits below the fold of a scroll area. Scrolling is not a click.
+    for lines in [Int32(-10), 10] {
+        guard let point = walkthroughPoint(control),
+              !shownArea(control.ancestors, window: window).insetBy(dx: 2, dy: 2).contains(point) else { break }
+        print("sweep: the walkthrough control at \(Int(point.x)),\(Int(point.y)) is out of view; scrolling \(lines < 0 ? "down" : "up")")
+        let over = shownArea(control.ancestors, window: window)
+        scroll(at: CGPoint(x: over.midX, y: over.midY), lines: lines)
+        if let again = walkthroughControl(element) { control = again }
+    }
+    guard let point = walkthroughPoint(control),
+          shownArea(control.ancestors, window: window).insetBy(dx: 1, dy: 1).contains(point) else {
+        fail("the walkthrough control can't be brought into view")
+        return
+    }
+    reportHits(point)
+    let before = captureWindow(window.id, "setup-2-window-before-click")
+    glide(from: pointer(), to: point, steps: 16)
+    usleep(150_000)
+    post(.leftMouseDown, point)
+    usleep(60_000)
+    post(.leftMouseUp, point)
+    print("sweep: one click on the walkthrough control at \(Int(point.x)),\(Int(point.y))")
+    usleep(1_000_000)
+    move(to: CGPoint(x: point.x, y: max(2, point.y - 40)))
+    usleep(300_000)
+    capture("setup-3-after-one-click")
+    let after = setupWindow()
+    let changed = after.flatMap { captureWindow($0.id, "setup-3-window") } != before
+    let opened = walkthroughOpen(element)
+    let now = after.map { describe($0.bounds) } ?? "gone"
+    print("sweep: after one click: walkthrough open \(opened), window image changed \(changed), window \(now) (was \(describe(window.bounds)))")
+    reportKeyState("after one click", element)
+    if let after, !visibleQuartz.insetBy(dx: -0.5, dy: -0.5).contains(after.bounds) {
+        fail("after the click the first-run window at \(describe(after.bounds)) is not inside the visible area")
+    }
+    if !opened {
+        fail("one click on the walkthrough control did not open it")
+        // A second click tells a first click that only brought the window forward from clicks that never arrive.
+        post(.leftMouseDown, point)
+        usleep(60_000)
+        post(.leftMouseUp, point)
+        usleep(1_000_000)
+        capture("setup-4-after-a-second-click")
+        print("sweep: after a second click: walkthrough open \(walkthroughOpen(element))")
+        reportKeyState("after a second click", element)
+    }
 }

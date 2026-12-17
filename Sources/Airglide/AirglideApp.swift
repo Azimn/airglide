@@ -149,6 +149,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private var rulesWindow: NSWindow?
     private var hotKey: EventHotKeyRef?
     private var sideDeskPreview: SideDesk?
+    /// `--window-report`: writes the setup, settings and rules windows' key state, level and frame to standard error
+    /// when they open, change key state or size, and each mouse down the app receives, so the pointer sweep records them.
+    private let windowReport = CommandLine.arguments.contains("--window-report")
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--check-setup") {
             let chosen = ModelLibrary.load().active?.settings ?? Settings()
@@ -212,6 +215,13 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         canvas.contentView = container
         menu()
         shortcuts()
+        if windowReport {
+            NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                let point = event.window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? NSEvent.mouseLocation
+                self?.report(event.window, "mouse down at \(Int(point.x)),\(Int(point.y))")
+                return event
+            }
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(updateScreen),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(checkSetup), name: .openSetupCheck, object: nil)
@@ -395,6 +405,12 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         preferences = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        report(window, "opened")
+        if windowReport {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak window] in
+                self?.report(window, "a second after opening")
+            }
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -409,6 +425,44 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             guard let self, !canvas.isVisible, preferences == nil else { return }
             show()
         }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        report(notification.object as? NSWindow, "became key")
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        report(notification.object as? NSWindow, "resigned key")
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        report(notification.object as? NSWindow, "resized")
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        report(preferences, "app became active")
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        report(preferences, "app resigned active")
+    }
+
+    /// One line for `--window-report`. Without the option it does nothing.
+    private func report(_ window: NSWindow?, _ event: String) {
+        guard windowReport else { return }
+        func text(_ rect: CGRect) -> String {
+            "\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))x\(Int(rect.height))"
+        }
+        var parts = ["window report: \(event)", "app active \(NSApp.isActive)",
+                     "app key window \"\(NSApp.keyWindow?.title ?? "none")\""]
+        if let window {
+            parts.append("window \"\(window.title)\" key \(window.isKeyWindow)")
+            parts.append("is the app's key window \(NSApp.keyWindow === window)")
+            parts.append("can become key \(window.canBecomeKey), main \(window.isMainWindow), visible \(window.isVisible)")
+            parts.append("level \(window.level.rawValue), style \(window.styleMask.rawValue)")
+            parts.append("frame \(text(window.frame)), visible area \(window.screen.map { text($0.visibleFrame) } ?? "none")")
+        }
+        FileHandle.standardError.write(Data(("Airglide: " + parts.joined(separator: ", ") + "\n").utf8))
     }
 
     private func menu() {

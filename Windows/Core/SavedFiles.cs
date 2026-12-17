@@ -21,7 +21,7 @@ sealed record SavedFiles(string Name, string Shown, string None, Func<string, bo
         "Create a chart, document, diagram or clock first.", file => Extension(file, userFacing));
     public static readonly SavedFiles Last = Files with { Name = "last file", Shown = "Here is your last file" };
     public static readonly SavedFiles Charts = new("charts", "Here are your charts", "No charts yet. Ask for a chart to start one.",
-        file => Named(file, "Bar chart ", ".png") || Named(file, "Donut chart ", ".png"));
+        file => Named(file, "Bar chart ", ".png") || Named(file, "Pie chart ", ".png") || Named(file, "Donut chart ", ".png"));
     public static readonly SavedFiles Notes = new("notes", "Here are your notes",
         "No notes yet. Say “write a note saying Hello” to start one.",
         file => Extension(file, ".txt", ".rtf", ".csv") && !Named(file, "draft-", ".rtf"));

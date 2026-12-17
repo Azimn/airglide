@@ -18,6 +18,7 @@ class Program
     [STAThread]
     public static int Main()
     {
+        StartupTimer.Begin();
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 #if DEBUG
         if (Option("--test") is string report) return Checks.Run(app,report);
@@ -28,10 +29,16 @@ class Program
         try
         {
             var launch = Args.Contains("--local") ? Profile.Local : null;
-            var bar = new Bar(Preferences.Load(),launch);
+            var prefs = Preferences.Load();
+            StartupTimer.Mark("profiles read");
+            var bar = new Bar(prefs,launch);
+            StartupTimer.Mark("bar built");
             app.Exit += (_,_) => bar.Dispose();
             bar.Launch(Args.Contains("--demo"));
+            StartupTimer.Mark("first window opened");
             bar.StartWatchers();
+            StartupTimer.Mark("watchers started");
+            StartupTimer.Watch(app,bar);
             return app.Run();
         }
         catch (Exception e) { MessageBox.Show(e.Message,"Airglide"); return 1; }
@@ -266,6 +273,7 @@ sealed partial class Bar : Window, IDisposable
         };
         tray = new Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
             Text = "Airglide · Ctrl+Alt+G", Visible = true };
+        StartupTimer.Mark("tray icon");
         Closing += (_,e) => { if (tray?.Visible == true) { e.Cancel = true; HideSession(); } };
         tray.DoubleClick += (_,_) => Toggle();
         tray.ContextMenuStrip = new Forms.ContextMenuStrip();

@@ -32,9 +32,12 @@ public class ToolsTests
         Assert.Equal("45*9", Tools.Direct("calculate 45 * 9")?.Text);
         Assert.Equal("84*36", Tools.Direct("Calculate 84 * 36.")?.Text);
         Assert.Equal("7+8", Tools.Direct("7 + 8")?.Text);
-        // Anything the Mac's direct grammar does not know goes to the model.
+        // A sum as it is said needs no model either.
+        Assert.Equal("6*7", Tools.Direct("what is 6 times 7")?.Text);
+        Assert.Equal("84*36", Tools.Direct("Calculate 84 × 36")?.Text);
+        // Anything else the Mac's direct grammar does not know goes to the model.
         foreach (string words in new[] { "open Notes", "can you hear me?", "stop", "calculate 4.5*2", "make it bigger", "1+2=3",
-            "write a note about the launch plan", "create a note: buy milk", "what is 6 times 7", "Calculate 84 × 36",
+            "write a note about the launch plan", "create a note: buy milk",
             "write a summary in Notepad", "Make a bar chart with May 32, June 45", "make a bar chart", "open file explorer" })
             Assert.Null(Tools.Direct(words));
     }

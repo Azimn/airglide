@@ -374,7 +374,7 @@ public class DesktopActionsTests
     public void NoModelSaysWhatWorksWithoutOne() => MainActor.Run(() =>
     {
         var (session, _, _) = EverydayRequests.Make(null);
-        session.Submit("Open Calculator and add 2 and 2", true);
+        session.Submit("Summarize the page I have open", true);
         Assert.Equal(Session.NeedsModel, session.Status);
         Assert.Contains("close this tab", Session.NeedsModel);
         Assert.Contains("Manage Models", Session.NeedsModel);

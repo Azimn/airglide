@@ -1946,6 +1946,11 @@ final class Session: ObservableObject {
                 }
                 return told(step)
             }
+            // ⌘L reaches the address bar only in a web browser; anywhere else it does something unrelated.
+            if step.action == .key, KeyShortcut.named(step.text ?? "")?.browsersOnly == true,
+               !ShortcutRequest.isBrowser(state.frontBundle) {
+                throw UserIssue(ShortcutRequest.needsBrowser)
+            }
             guard effective.allowActions && AXIsProcessTrusted() else {
                 if step.x != nil { worker.fly(step, in: display.bounds.size, duration: 5) }
                 var guidance = step

@@ -21,6 +21,8 @@ class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 #if DEBUG
         if (Option("--test") is string report) return Checks.Run(app,report);
+        // The selection stress check starts copies of itself as other UI Automation clients.
+        if (Option("--uia-poller") is string polled) return SelectionImportChecks.Poller(polled);
 #endif
         // An elevated restart waits here for the instance it replaces.
         using var instance = LivePermissionClient.SingleInstance(Args);

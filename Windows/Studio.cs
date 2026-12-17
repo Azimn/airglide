@@ -261,8 +261,8 @@ sealed class MovieDesk : IMovieDesk
         reveal.Click += (_,_) =>
         {
             if (studio.Exported is not string file) return;
-            try { Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { "/select," + file } })?.Dispose(); }
-            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            try { FileReveal.Select(file); }
+            catch (UserIssue) { }
         };
         var trailing = new StackPanel { Orientation = Orientation.Horizontal, Children = { exporting, reveal } };
         DockPanel.SetDock(trailing, Dock.Right);

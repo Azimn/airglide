@@ -16,13 +16,13 @@ Extract the whole ZIP to a writable folder and run **Airglide.exe**. The unsigne
 
 ## Try it offline
 
-Try “calculate 84 * 36”, “write a note saying Hello”, “make it a donut chart” after a chart, and “show my files”. Other requests, such as a new chart or a summary, go to the selected model. Charts, calculations, live diagrams and clocks use native Airglide windows, and a diagram or clock changes in its window as you add to it or edit it. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
+Try “calculate 84 * 36”, “write a note saying Hello”, “make it a donut chart” after a chart, and “show my files”. Other requests, such as a new chart or a summary, go to the selected model. Charts, calculations, live diagrams and clocks use native Airglide windows, and a diagram or clock changes in its window as you add to it or edit it. Notepad opens UTF-8 documents. Find PNG and text revisions in a new Airglide folder under your home Downloads directory. “Show my files” selects the newest file Airglide saved in File Explorer, and “show my charts”, “show my diagrams”, “show my clocks”, “show my drafts”, “show my movies”, “show my notes” or “show that file” the newest of one kind. Use “switch to Notepad” to restore an existing window. Offline and Windows tools profiles recognize exact launch requests for Notepad, File Explorer, Calculator, Paint, Chrome, Edge and VS Code when installed.
 
 ### Point and click by name
 
 Focus a window, click the Airglide mark and ask “point to Edit in Notepad”. To click, enable **Allow desktop actions with individual approval** in a vision profile and try “click File in Notepad”. Review the app, control and location, then choose **Allow once** or **Decline**. These commands resolve locally using Windows UI Automation and skip screen capture and model requests. Spoken replies still use ElevenLabs when enabled.
 
-Use the visible label and the app name or executable stem. “Click File” uses the current app. Airglide checks a named app against the foreground process remembered when the composer opened. It stops on missing or ambiguous controls, mismatched apps, or changed targets. Custom-drawn surfaces and some hosted apps may lack a matching control or process name.
+Use the visible label and the app name or executable stem. “Click File” uses the current app. Whisper often writes “in” as “and”, so “Click 7 and Calculator” presses 7 in Calculator, unless a control is labelled “7 and Calculator”. A label with “and” in it, such as “Find and Replace”, works when that control is there. Airglide checks a named app against the foreground process remembered when the composer opened. It stops on missing or ambiguous controls, mismatched apps, or changed targets. Custom-drawn surfaces and some hosted apps may lack a matching control or process name.
 
 ### Work on a second monitor
 

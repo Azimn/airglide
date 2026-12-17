@@ -931,6 +931,11 @@ sealed class Session
         // A named local press can use Desktop Control alone. A guide-only
         // profile must still review the exact control before any input.
         var click = secondary || preview ? null : NamedClick.Parse(prompt);
+        // The words as heard, when “and” was read as “in”, or a label with “and” in it: either is pressed
+        // when one control has exactly that label. "Click 7 and Calculator" presses a “7 and Calculator” button
+        // when there is one, and "click Find and Replace" presses Find and Replace.
+        var literal = secondary || preview ? null : NamedClick.Literal(click == null ? prompt : placement.Prompt) is { } words &&
+            words != click ? words : null;
         var controlQuery = secondary || preview ? null : TargetQuery.Parse(prompt);
         bool locate = controlQuery?.Intent == TargetQuery.IntentKind.Locate && Desktop.CanControl;
         var conversation = request.Parallel ? Standby : owner ?? Standby;
@@ -945,7 +950,7 @@ sealed class Session
         AppTarget? target;
         try
         {
-            target = !secondary && !preview && tool == null && direct == null && click == null && edit == null
+            target = !secondary && !preview && tool == null && direct == null && click == null && literal == null && edit == null
                 ? AppTarget.ResolveOrFail(prompt, Apps?.Invoke()) : null;
         }
         catch (Exception e)
@@ -956,7 +961,7 @@ sealed class Session
         bool movieMode = local && tool == null && !secondary && !preview && !hearingCheck && target == null &&
             direct == null && (Desktop.MovieMode || IsMovieEdit(prompt, owner ?? Current));
         if (config == null && !(hearingCheck || secondary || preview || movieMode || tool != null || locate ||
-            direct != null || target != null || click != null || edit != null))
+            direct != null || target != null || click != null || literal != null || edit != null))
         {
             Status = "Choose a model in Settings to continue.";
             if (!spoken)
@@ -1064,9 +1069,12 @@ sealed class Session
                     step = await tool.Perform(prompt, worker, display, Desktop, config, token: token);
                 else if (tool != null) step = await PerformTool(tool, worker, display, config, token);
                 else if (edit != null) step = await InsertText(edit, worker, display, token);
-                else if (click != null) step = await ClickControl(click, worker, display, !nativeActions, token);
+                else if (click != null) step = (await ClickControl(click, literal, placement.Prompt, worker, display, !nativeActions, false, token))!;
+                // Without such a control the words are a request of their own, for the model when there is one.
+                else if (literal != null && await ClickControl(literal, null, prompt, worker, display, !nativeActions, config != null, token)
+                    is { } pressed) step = pressed;
                 else if (target != null) step = Done(await OpenApp(target, worker, display, token));
-                else if (locate && await LocateControl(worker, display, token) is { } guidance) step = guidance;
+                else if (locate && await LocateControl(worker, display, placement.Prompt, token) is { } guidance) step = guidance;
                 else if (locate && config == null)
                     throw new UserIssue("Couldn’t identify a unique visible control. Try the exact label.");
                 else if (!local && direct is { Action: "calculate" } sum) step = new("done", Calculator.Evaluate(sum.Text));
@@ -1310,20 +1318,23 @@ sealed class Session
         Publish();
     }
 
-    static readonly Regex andApp = new(@"^(?<head>(?:(?:please|can you|could you) )?(?:click|press|tap|point to|where is|find|locate|show me|highlight)\b.*\S) and (?<app>[^,]+?)[.!?]*\z",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
-    // Speech recognition often hears "in Calculator" as "and Calculator". When the words after the last
-    // "and" of a click or point name an app, they are read as the app. "click Save and close" stays as it is.
+    // Speech recognition often hears "in Calculator" as "and Calculator", "an", "inn", "on" or "and the". When the
+    // words after the last of them in a click or point name an app, or the app that was in front, they are read as
+    // the app. "click Save and close" stays as it is.
     string InApp(string prompt)
     {
-        if (andApp.Match(prompt) is not { Success: true } match || match.Groups["head"].Value.Contains(" in ", StringComparison.OrdinalIgnoreCase))
-            return prompt;
-        string app = match.Groups["app"].Value.Trim();
-        AppTarget? named;
-        try { named = AppTarget.ResolveResult("open " + app, Apps?.Invoke()).Target; }
+        if (NamedClick.HeardIn(prompt) is not { } heard) return prompt;
+        try
+        {
+            if (AppTarget.ResolveResult("open " + heard.App, Apps?.Invoke()).Target != null) return heard.Request;
+        }
+        catch (Exception) { }
+        try
+        {
+            var display = Desktop.Display(Current);
+            return NamesFrontApp(heard.App, Desktop.Read(display), display) ? heard.Request : prompt;
+        }
         catch (Exception) { return prompt; }
-        return named == null ? prompt : match.Groups["head"].Value + " in " + app;
     }
 
     static readonly Regex namesMovie = new(@"(?i)\b(movie|video|clip|film|sequence)\b");
@@ -1561,31 +1572,43 @@ sealed class Session
         }, token);
     }
 
-    async Task<Step> ClickControl(NamedClick request, Worker worker, Desktop display, bool review, CancellationToken token)
+    /// Presses one named control after review. A literal reading of the words as heard wins when one control
+    /// has that label. An optional click gives nothing instead of failing, so the words can go on as a request.
+    async Task<Step?> ClickControl(NamedClick request, NamedClick? literal, string heard, Worker worker, Desktop display,
+        bool review, bool optional, CancellationToken token)
     {
-        if (!Desktop.CanControl) throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
+        if (!Desktop.CanControl)
+            return optional ? null : throw new UserIssue("Turn on Desktop Control in Airglide → Permissions.");
         // The app the person was using gets the keyboard back from the bar before its control is found.
         Desktop.ReleaseBar(worker);
         var state = Desktop.Read(display);
-        if (request.App is { } app && !NamesFrontApp(app, state, display))
-            throw new UserIssue($"Bring {app} to the front, then try again.");
-        worker.Progress = $"Finding {request.Label}";
         // The label names one control the same way pointing at it does: a tab, the text in a button or
         // a split button around it never competes with the button itself.
-        async Task<IReadOnlyList<ISessionControl>> Found() =>
-            ControlGrounder.OneTarget(await Desktop.Scan(state.Front, display, request.Label, token),
-                control => control.Frame, control => control.Role, control => control.Role != "Text");
-        var matches = await Found();
-        // A window still laying itself out, as a browser is just after it opens, can't always be searched
-        // in time. A second look a moment later finds its control.
-        if (matches.Count == 0 && !token.IsCancellationRequested)
+        async Task<List<ISessionControl>> Find(string label)
         {
-            await Sleep(400, token);
-            matches = await Found();
+            worker.Progress = $"Finding {label}";
+            var found = ControlGrounder.OneTarget(await Desktop.Scan(state.Front, display, label, token),
+                control => control.Frame, control => control.Role, control => control.Role != "Text");
+            token.ThrowIfCancellationRequested();
+            return found;
         }
-        token.ThrowIfCancellationRequested();
+        var matches = literal == null ? new List<ISessionControl>() : await Find(literal.Label);
+        if (matches.Count == 1) worker.Title = heard;
+        else
+        {
+            if (request.App is { } app && !NamesFrontApp(app, state, display))
+                return optional ? null : throw new UserIssue($"Bring {app} to the front, then try again.");
+            matches = await Find(request.Label);
+            // A window still laying itself out, as a browser is just after it opens, can't always be searched
+            // in time. A second look a moment later finds its control.
+            if (matches.Count == 0)
+            {
+                await Sleep(400, token);
+                matches = await Find(request.Label);
+            }
+        }
         if (matches.Count != 1)
-            throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.");
+            return optional ? null : throw new UserIssue($"Couldn’t identify one visible “{request.Label}” control in {state.FrontName}.");
         var control = matches[0];
         var click = control.Click(display.Bounds);
         return await inputLane.Run(worker.Id, async () =>
@@ -1632,10 +1655,14 @@ sealed class Session
             string.Equals(state.FrontName, named.Name, StringComparison.CurrentCultureIgnoreCase));
     }
 
-    async Task<Step?> LocateControl(Worker worker, Desktop display, CancellationToken token)
+    async Task<Step?> LocateControl(Worker worker, Desktop display, string heard, CancellationToken token)
     {
         var state = Desktop.Read(display);
-        var control = await Desktop.Locate(worker.Title, display, state.Front, token);
+        // As for a click, a control with exactly the label as heard wins over the label read before “in”.
+        var control = heard != worker.Title && TargetQuery.Parse(heard) is { Label: { } label } &&
+            await Desktop.Locate(heard, display, state.Front, token) is { } exact &&
+            string.Equals(exact.Name.Trim(), label, StringComparison.CurrentCultureIgnoreCase)
+                ? exact : await Desktop.Locate(worker.Title, display, state.Front, token);
         token.ThrowIfCancellationRequested();
         if (control == null) return null;
         var click = control.Click(display.Bounds);

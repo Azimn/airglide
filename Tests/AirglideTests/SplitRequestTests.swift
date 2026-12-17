@@ -77,6 +77,7 @@ final class SplitRequestTests: XCTestCase {
         await waitUntil { !worker.running }
         XCTAssertFalse(worker.running, "No caption stays on with nothing running")
         XCTAssertEqual(worker.error, Session.stoppedEarly)
+        XCTAssertEqual(session.status, Session.stoppedEarly + " Didn’t run “add two and two”.")
         XCTAssertTrue(worker.queue.isEmpty)
         XCTAssertFalse(log.steps.contains { if case .calculation = $0 { return true } else { return false } })
     }
@@ -88,9 +89,39 @@ final class SplitRequestTests: XCTestCase {
         let steps = await log.run("Open calculator and add two and two")
         let worker = log.session.current
         XCTAssertEqual(worker.error, "Couldn’t verify a Calculator window on this display.")
+        XCTAssertEqual(log.session.status, "Couldn’t verify a Calculator window on this display. Didn’t run “add two and two”.")
         XCTAssertFalse(worker.running)
         XCTAssertTrue(worker.queue.isEmpty)
         XCTAssertFalse(steps.contains { if case .calculation = $0 { return true } else { return false } })
+    }
+
+    @MainActor
+    func testStoppingOrClosingDuringTheOpenSaysTheRestDidNotRun() async throws {
+        for close in [false, true] {
+            let log = try log { _ in try await Task.sleep(for: .seconds(30)) }
+            defer { log.close() }
+            let session = log.session
+            session.submit("Open calculator and add two and two", spoken: true)
+            let worker = session.current
+            await waitUntil { worker.progress == "Opening Calculator" }
+            if close { session.remove(worker) } else { session.stop() }
+            XCTAssertEqual(session.status, "Stopped before “add two and two”.", close ? "close" : "stop")
+            // The stopped open ends later; the line stays and nothing more runs.
+            await waitUntil { !worker.running }
+            XCTAssertEqual(session.status, "Stopped before “add two and two”.", close ? "close" : "stop")
+            XCTAssertTrue(worker.queue.isEmpty)
+            XCTAssertFalse(log.steps.contains { if case .calculation = $0 { return true } else { return false } })
+        }
+    }
+
+    @MainActor
+    func testARestThatCannotRunSaysWhy() async throws {
+        // The open finishes at once, and the rest needs a model this profile does not have.
+        let log = try log { _ in }
+        defer { log.close() }
+        _ = await log.run("Open calculator and tell me a joke")
+        XCTAssertEqual(log.session.status, "Choose a model in Settings to continue.")
+        XCTAssertEqual(log.session.reply?.text, "Calculator is in front")
     }
 
     @MainActor

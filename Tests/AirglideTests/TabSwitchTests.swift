@@ -35,14 +35,14 @@ final class TabSwitchTests: XCTestCase {
         let next = try XCTUnwrap(KeyShortcut.named("ctrl+tab"))
         XCTAssertEqual(KeyShortcut.named("Control-Tab")?.text, "ctrl+tab")
         XCTAssertEqual(KeyShortcut.named("⌃⇧⇥")?.text, "ctrl+shift+tab")
-        XCTAssertEqual(next.modifiers, [.control])
-        XCTAssertEqual(KeyShortcut.named("ctrl+shift+tab")?.modifiers, [.control, .shift])
+        XCTAssertEqual(next.modifiers, KeyModifiers.control)
+        XCTAssertEqual(try XCTUnwrap(KeyShortcut.named("ctrl+shift+tab")).modifiers, [KeyModifiers.control, .shift])
         XCTAssertEqual(next.symbols, "⌃⇥")
         XCTAssertEqual(Action(action: .key, text: "ctrl+tab").label, "Press ⌃⇥ · Next tab")
         XCTAssertEqual(try Action(action: .key, text: "Control+Tab").validated().text, "ctrl+tab")
         XCTAssertTrue(KeyShortcut.menu.contains("ctrl+tab (next tab)"))
         // The plain tab key and other control keys are unchanged.
-        XCTAssertEqual(KeyShortcut.named("tab")?.modifiers, [])
+        XCTAssertEqual(try XCTUnwrap(KeyShortcut.named("tab")).modifiers, KeyModifiers())
         XCTAssertNil(KeyShortcut.named("ctrl+c"))
     }
 

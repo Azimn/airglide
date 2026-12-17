@@ -37,7 +37,7 @@ enum Calculator {
     }
 
     /// Presses Calculator's keys in order, as "press 7, 8, 9" asks: digits, + − × ÷ and =, with nothing cleared first.
-    static func press(_ keys: String, display: Desktop, point: (Action) -> Void) async throws {
+    static func press(_ presses: String, display: Desktop, point: (Action) -> Void) async throws {
         let app = try await AppTarget(name: "Calculator", bundle: bundle).open(display: display)
         for _ in 0..<40 {
             if app.isActive && app.isFinishedLaunching && Workspace(display).windows.contains(where: { $0.pid == app.processIdentifier }) { break }
@@ -45,7 +45,7 @@ enum Calculator {
         }
         let pid = app.processIdentifier
         let buttons = findButtons(AXUIElementCreateApplication(pid))
-        for key in keys {
+        for key in presses {
             try Task.checkCancellation()
             let label = String(key)
             let target = buttons[label] ?? buttons[["*": "×", "/": "÷", "-": "−"][label] ?? label]

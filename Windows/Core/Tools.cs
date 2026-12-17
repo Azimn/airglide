@@ -146,6 +146,13 @@ partial class Tools
     /// The chart a request describes, completed from the previous chart. Nothing changes yet.
     public ChartData Chart(Step command) => new(command, lastChart);
 
+    /// What the bar says about a chart about to be kept: the same title and numbers in another kind of chart are a
+    /// change of that chart, anything else a chart opened in Airglide.
+    public string Shown(ChartData chart) =>
+        lastChart is { } before && before.Action != chart.Action && before.Title == chart.Title &&
+        before.Labels.SequenceEqual(chart.Labels) && before.Values.SequenceEqual(chart.Values)
+            ? $"Changed {chart.Title} to a {chart.Action} chart" : $"Opened {chart.Title} in Airglide";
+
     /// Saves a rendered chart and makes it the one that revisions and drafts refer to.
     public string KeepChart(Step command, ChartData chart, byte[] png)
     {

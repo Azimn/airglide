@@ -29,8 +29,9 @@ sealed class PromptCounter
     {
         if (!Tools.Charts.Contains(command.Action)) return new(command.Action);
         var chart = worker.Tools.Chart(command);
+        string shown = worker.Tools.Shown(chart);
         worker.Tools.KeepChart(command, chart, ChartArtRenderer.RenderPNG(new ChartArt(chart)).Data);
-        return new($"Opened {chart.Title} in Airglide");
+        return new(shown);
     }
 
     /// Says or types one line, answers each review it asks for and waits until the task has ended.
@@ -88,7 +89,8 @@ public class PromptCountTests
         await counter.Say("Make a bar chart with Live 2, Fixture 44, Partial 20, Reference 3, Blocked 1.");
         await counter.Say("Make it a pie chart.");
         Report(counter);
-        Assert.All(counter.Replies, reply => Assert.EndsWith("in Airglide", reply));
+        Assert.Equal(new[] { "Opened Overview in Airglide", "Changed Overview to a pie chart" },
+            counter.Replies.Select(reply => reply[(reply.IndexOf('→') + 2)..]));
         Assert.Equal(new[] { "pie" }, new[] { counter.Session.Current.Tools.LastChart?.Action });
         Assert.Empty(counter.Asked);
     });

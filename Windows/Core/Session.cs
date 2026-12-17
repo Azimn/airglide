@@ -102,6 +102,8 @@ interface ISessionDesktop
     /// Minimizes or maximizes the window of the app in front of a display, once its review is allowed.
     Task ShowWindow(int pid, Desktop display, string command, CancellationToken token) =>
         throw new UserIssue("This window can’t be changed here.");
+    /// True when the front window of an app on a display shows a tab strip, read within a short time.
+    Task<bool> HasTabs(int pid, Desktop display, CancellationToken token) => Task.FromResult(false);
 }
 
 /// Owns the request pipeline and everything the assistants share: the team, the status,
@@ -1735,6 +1737,10 @@ sealed class Session
         // The app the person was using gets the keyboard back from the bar before it is read.
         Desktop.ReleaseBar(worker);
         var state = Desktop.Read(display);
+        // A tab command goes only to an app with tabs: one known to have them, or one whose window shows a tab strip.
+        if (TabbedApps.Needs(shortcut) && !TabbedApps.Known(state.FrontName, state.FrontBundle) &&
+            !await Desktop.HasTabs(state.Front, display, token))
+            throw new UserIssue(TabbedApps.NoTabs(state.FrontName, shortcut));
         worker.Progress = "Waiting for desktop";
         return await inputLane.Run(worker.Id, async () =>
         {

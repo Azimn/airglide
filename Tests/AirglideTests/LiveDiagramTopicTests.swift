@@ -25,6 +25,11 @@ final class LiveDiagramTopicTests: XCTestCase {
                       "add the review under actions", "add speech and audio under voice control", "add milk to the list"] {
             XCTAssertNil(VisualIntent.parse(words, diagramActive: true), words)
         }
+        // A polite start still starts the diagram, rather than looking for an app named "live diagram".
+        for words in ["Please Start a live diagram", "please start live diagram.", "Can you start a live diagram?"] {
+            XCTAssertEqual(VisualIntent.parse(words), .startLiveDiagram(title: nil), words)
+        }
+        XCTAssertEqual(VisualIntent.parse("Please start a live diagram, Roadmap"), .startLiveDiagram(title: "Roadmap"))
         // The lead-in still works either way.
         XCTAssertEqual(VisualIntent.parse("Add to the diagram, speech under voice control."),
                        .addDiagramTopic(label: "speech", parent: "voice control", isSummary: false))

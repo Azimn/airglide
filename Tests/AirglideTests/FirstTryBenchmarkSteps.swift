@@ -13,6 +13,12 @@ extension BenchRecorder {
             effect.windowText = BenchText.shown(typing: keys)
             effect.review = true
             return effect
+        case .calculation(let expression):
+            var effect = BenchEffect("enter \(expression) in Calculator")
+            effect.input = .init(kind: "type", value: expression + "=", app: "Calculator")
+            effect.windowText = BenchText.shown(typing: expression + "=")
+            effect.review = true
+            return effect
         case .bringForward(let name):
             var effect = BenchEffect("bring \(name) forward")
             if let target = AppTarget.resolve("open " + name) {

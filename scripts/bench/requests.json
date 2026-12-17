@@ -2118,7 +2118,8 @@
         "front_app": "Calculator",
         "window_text": [
           "4"
-        ]
+        ],
+        "calls": 0
       },
       "model_expect": [
         {
@@ -2130,7 +2131,7 @@
           "value": "2+2="
         }
       ],
-      "human": "Calculator comes to the front and shows 4 after 2 + 2 is entered.",
+      "human": "Calculator comes to the front, 2 + 2 is entered after you approve, Calculator shows 4 and Airglide says \"2 plus 2 is 4\".",
       "wrong": "A document is written, another app opens, or another sum is entered.",
       "note": "The longer form of the reported \"open calculator\" failure: a request that names an app and then more can reach the model planner, which wrote a TextEdit document."
     },

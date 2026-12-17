@@ -808,6 +808,9 @@ final class Session: ObservableObject {
         // "Press 7, 8, 9" presses Calculator's keys when Calculator is in front, as after "open Calculator and".
         let calculatorKeys = placement.secondary || tool != nil || direct != nil || click != nil || edit != nil
             || shortcut != nil || hearingCheck ? nil : CalculatorKeys.request(prompt)
+        // "Add 2 and 2" goes into Calculator when it is in front, as after "open Calculator and", and is answered in words
+        // anywhere else.
+        let calculatorSum = placement.secondary || tool != nil || direct?.action != .answer ? nil : SpokenSum.command(prompt)
         // An explicit app name is a local Launch Services request. It needs neither
         // a screenshot nor a model's permission to synthesize keyboard input.
         // "Open Calculator and add 2 and 2" opens the app the same way and runs the rest after it.
@@ -977,6 +980,10 @@ final class Session: ObservableObject {
                           let pressed = try await enterCalculatorKeys(calculatorKeys, worker: worker, display: display,
                                                                       review: !nativeActions, offline: config.provider == .demo) {
                     step = pressed
+                } else if let calculatorSum,
+                          let entered = try await enterCalculatorSum(calculatorSum, worker: worker, display: display,
+                                                                     review: !nativeActions) {
+                    step = entered
                 } else if let target {
                     step = try await openApp(target, worker: worker, display: display)
                 } else if locate, let guidance = try await locateControl(worker, display: display) {
@@ -1399,6 +1406,27 @@ final class Session: ObservableObject {
             return nil
         }
         return try await pressCalculatorKeys(keys, worker: worker, display: display, review: review)
+    }
+
+    /// Enters "add 2 and 2" in Calculator when it is in front, after the same review as pressing its keys, and answers
+    /// with the result. Nil when another app is in front or Calculator cannot take the sum, so it is answered in words.
+    private func enterCalculatorSum(_ sum: SpokenSum.Calculation, worker: Worker, display: Desktop,
+                                    review: Bool) async throws -> Action? {
+        guard let expression = sum.expression else { return nil }
+        if standIn?(.calculation(expression)) != nil { return Action(action: .done, message: sum.answer) }
+        guard Workspace(display).frontBundle?.lowercased() == Calculator.bundle,
+              AXIsProcessTrusted() && CGPreflightPostEventAccess() else { return nil }
+        let said = sum.answer.components(separatedBy: " is ").first ?? expression
+        return try await inputLane.run(workerID: worker.id) {
+            guard !takeover.explicitHumanControl else { throw UserIssue("You have control.") }
+            try await confirm(Action(action: .done, message: "Calculate \(said) in Calculator"), worker: worker, required: review)
+            defer { inputLane.didChangeDesktop() }
+            try await Calculator.enter(expression, display: display) { [weak worker] action in
+                guard !Task.isCancelled else { return }
+                worker?.fly(action, in: display.bounds.size, duration: 3)
+            }
+            return Action(action: .done, message: sum.answer)
+        }
     }
 
     /// Presses Calculator's keys after the same review as entering a calculation.
@@ -2038,4 +2066,6 @@ enum PlannedStep {
     case bringForward(String)
     /// Keys to press in Calculator, as "press 7, 8, 9" asks, before the front app is known.
     case calculatorKeys(String)
+    /// A sum entered in Calculator, as "add 2 and 2" asks, before the front app is known.
+    case calculation(String)
 }

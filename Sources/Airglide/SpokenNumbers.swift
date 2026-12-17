@@ -136,7 +136,7 @@ enum SpokenNumbers {
 /// "84 x 36", "two plus two", "10 divided by 4" or "15 percent of 80". It is answered here, exactly, in a short
 /// sentence that reads well aloud. Words that are not purely a sum are no sum, so they go on as before.
 enum SpokenSum {
-    private enum Operation: Equatable {
+    private enum Operation: Hashable {
         case add, subtract, multiply, divide
 
         var spoken: String {
@@ -199,6 +199,11 @@ enum SpokenSum {
         }
         guard !operators.isEmpty, operators.count <= 8, let final = one(part) else { return nil }
         operands.append(final)
+        return spoken(operands, operators)
+    }
+
+    /// The sum and its result as said, as "2 plus 2 is 4".
+    private static func spoken(_ operands: [Decimal], _ operators: [Operation]) -> String {
         guard let result = evaluate(operands, operators) else {
             return "Dividing by zero has no answer."
         }
@@ -207,6 +212,79 @@ enum SpokenSum {
             sentence += " \(operation.spoken) \(SpokenNumbers.text(value))"
         }
         return sentence + " is " + said(result)
+    }
+
+    /// A sum said as a command, such as "add 2 and 2": what is said back, and what Calculator is given when it is in
+    /// front. The expression is nil when Calculator cannot take it: a decimal, a division by zero or a long sum.
+    struct Calculation: Equatable {
+        let expression: String?
+        let answer: String
+    }
+
+    /// "Add 2 and 2", "add 2 to 2", "add 2 plus 2", "add 12, 7 and 30", "subtract 3 from 10", "multiply 6 by 7",
+    /// "multiply 6 and 7" or "divide 10 by 2", with numbers only, in digits or words. Nil for anything else, such as
+    /// "add milk and eggs to my list" or "add 2 and 2 to the chart".
+    static func command(_ request: String) -> Calculation? {
+        let words = SpokenNumbers.core(request)
+        guard words.count >= 3, words.count <= 30, let verb = words.first else { return nil }
+        let rest = Array(words.dropFirst())
+        /// The words on each side of a word said once.
+        func sides(_ word: String) -> (Decimal, Decimal)? {
+            guard let index = rest.firstIndex(of: word), rest.lastIndex(of: word) == index,
+                  let left = one(Array(rest[..<index])), let right = one(Array(rest[(index + 1)...])) else { return nil }
+            return (left, right)
+        }
+        /// Two or more numbers said as a list, as "12, 7 and 30".
+        func list() -> [Decimal]? {
+            guard let numbers = SpokenNumbers.numbers(rest), (2...9).contains(numbers.count),
+                  numbers.allSatisfy({ $0 <= 1_000_000_000_000 }) else { return nil }
+            return numbers
+        }
+        let operands: [Decimal]
+        let operation: Operation
+        switch verb {
+        case "add":
+            operation = .add
+            if rest.contains("to") {
+                guard let pair = sides("to") else { return nil }
+                operands = [pair.0, pair.1]
+            } else if rest.contains("plus") {
+                guard let pair = sides("plus") else { return nil }
+                operands = [pair.0, pair.1]
+            } else {
+                guard let numbers = list() else { return nil }
+                operands = numbers
+            }
+        case "subtract":
+            guard let pair = sides("from") else { return nil }
+            operation = .subtract
+            operands = [pair.1, pair.0]
+        case "multiply":
+            operation = .multiply
+            if let pair = sides("by") ?? sides("times") {
+                operands = [pair.0, pair.1]
+            } else {
+                guard !rest.contains("by"), !rest.contains("times"), let numbers = list() else { return nil }
+                operands = numbers
+            }
+        case "divide":
+            guard let pair = sides("by") else { return nil }
+            operation = .divide
+            operands = [pair.0, pair.1]
+        default:
+            return nil
+        }
+        let operators = Array(repeating: operation, count: operands.count - 1)
+        let signs: [Operation: String] = [.add: "+", .subtract: "-", .multiply: "*", .divide: "/"]
+        let whole = operands.allSatisfy { value in
+            var source = value
+            var rounded = Decimal()
+            NSDecimalRound(&rounded, &source, 0, .plain)
+            return rounded == value
+        }
+        let expression = operands.map(SpokenNumbers.text).joined(separator: signs[operation] ?? "+")
+        let enterable = whole && evaluate(operands, operators) != nil && (try? MacTools.expression(expression)) != nil
+        return Calculation(expression: enterable ? expression : nil, answer: spoken(operands, operators))
     }
 
     /// The one number the words say, or nil when they say none or several.

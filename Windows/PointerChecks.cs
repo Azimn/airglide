@@ -18,6 +18,7 @@ static class PointerChecks
     [DllImport("user32")] static extern nint GetAncestor(nint window, int flags);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32")] static extern bool EnumWindows(Visit visit, nint state);
+    [DllImport("user32")] static extern int GetWindowLongW(nint window, int index);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern nint SendMessageW(nint window, int message, nint wide, string text);
     [DllImport("user32")] static extern nint SendMessageW(nint window, int message, nint wide, nint low);
     delegate bool Visit(nint window, nint state);
@@ -209,10 +210,11 @@ static class PointerChecks
                 bool above = Place(view) >= 0 && Place(view) < Place(notepad);
                 bool seen = hit == view || owner == Environment.ProcessId && hit != 0;
                 bool kept = GetForegroundWindow() == notepad;
-                bool ok = above && seen && (!keyboard || kept) && !shown[0].Topmost;
+                bool topmost = (GetWindowLongW(view, -20) & 0x8) != 0;
+                bool ok = above && seen && (!keyboard || kept) && !topmost;
                 all &= ok;
                 lines.Add($"{(ok ? "OK " : "BAD")} “{words}” · {asked} · {Reply(session)} · {shown[0].Title} is {(above ? "above" : "BELOW")} the app, " +
-                    $"at its centre {FocusChecks.Describe(hit)} · in front {FocusChecks.Describe(GetForegroundWindow())}{(shown[0].Topmost ? " · stays topmost" : "")}");
+                    $"at its centre {FocusChecks.Describe(hit)} · in front {FocusChecks.Describe(GetForegroundWindow())}{(topmost ? " · stays topmost" : "")}");
             }
         }
         finally

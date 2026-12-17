@@ -446,6 +446,12 @@ sealed class Timings : IDisposable
         }
     }
 
+    /// Opening the microphone failed. The screen says it in plain words; the code Windows gave is kept here.
+    public void MicrophoneFailed(string detail)
+    {
+        lock (gate) Line(clock(), null, "mic_error", $"detail={Value(detail)}");
+    }
+
     /// The first frame of the mark is on screen.
     public void Visible()
     {

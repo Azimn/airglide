@@ -9,10 +9,16 @@ sealed class WindowsMicrophone : LocalSpeechMicrophone
 {
     public const int Rate = 16000;
 
-    /// Whether the privacy page of Settings and any App Privacy policy let desktop apps listen.
-    public static bool Authorized() => MicrophoneAccess.Evaluate(MicrophoneAccess.Read() with { HasDevice = true }) == MicrophoneAccess.State.On;
+    /// Whether the privacy page of Settings and any App Privacy policy let desktop apps listen, as far as Windows
+    /// says: a switch never set counts by what opening the microphone said.
+    public static bool Authorized() =>
+        MicrophoneAccess.Current() is not (MicrophoneAccess.State.Policy or MicrophoneAccess.State.DeviceOff or
+            MicrophoneAccess.State.AppsOff or MicrophoneAccess.State.DesktopAppsOff);
 
     public static bool Available() => MicrophoneAccess.Live.HasCaptureDevice();
+
+    /// Raised when Windows refuses to open the microphone, so the bar can show which switch to turn on.
+    public static event Action? Refused;
 
     public bool IsAuthorized() => Authorized();
     public bool HasMicrophone() => Available();
@@ -58,10 +64,16 @@ sealed class WindowsMicrophone : LocalSpeechMicrophone
                 if (e.Exception != null && !disposed) onChange?.Invoke();
             };
             try { device.StartRecording(); }
-            catch (Exception)
+            catch (Exception failure)
             {
                 device.Dispose();
-                throw;
+                // Never the raw code on screen: say what happened and what to do.
+                var readings = MicrophoneAccess.Readings.From(MicrophoneAccess.Live, probe: false);
+                var capture = MicrophoneAccess.Classify(failure, readings.HasDevice,
+                    readings.Settled && MicrophoneAccess.Evaluate(readings) == MicrophoneAccess.State.On);
+                MicrophoneAccess.Forget();
+                if (capture == MicrophoneAccess.Capture.Denied) Refused?.Invoke();
+                throw new UserIssue(MicrophoneAccess.Failure(capture, MicrophoneAccess.Build), failure);
             }
             if (onChange == null) return;
             try

@@ -31,6 +31,8 @@ class Program
         try
         {
             Timings.Active = Timings.Open(Args);
+            // A microphone switch never set is checked by opening the microphone once, while the window is built.
+            MicrophoneAccess.Prefetch();
             var launch = Args.Contains("--local") ? Profile.Local : null;
             var prefs = Preferences.Load();
             StartupTimer.Mark("profiles read");
@@ -318,7 +320,7 @@ sealed partial class Bar : Window, IDisposable
         voice.Failure = msg => notice = msg;
         if (Application.Current is { } app)
         {
-            EventHandler returned = (_,_) => RecheckMicrophone();
+            EventHandler returned = (_,_) => _ = RecheckMicrophone();
             app.Activated += returned;
             Closed += (_,_) => app.Activated -= returned;
         }
@@ -361,9 +363,9 @@ sealed partial class Bar : Window, IDisposable
         }
         Open(expand:false);
         // The microphone is read once the mark is on screen, so the launch never waits for the audio devices.
-        if (!plain) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,() =>
+        if (!plain) Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,async () =>
         {
-            var readings = MicrophoneAccess.Read();
+            var readings = await Task.Run(() => MicrophoneAccess.Read());
             if (FirstRun.AtLaunch(true,MicrophoneAccess.SwitchedOff(MicrophoneAccess.Evaluate(readings)),
                     store.Bool(FirstRun.RemindersOffKey)) == FirstRun.Launch.Microphone)
                 ShowMicrophone(readings,store);
@@ -519,12 +521,7 @@ sealed partial class Bar : Window, IDisposable
 
     void ToggleVoice() => session.ToggleOutput();
 
-    void Listen()
-    {
-        if (!session.Listening && MicrophoneOff()) return;
-        session.Select(assistant);
-        session.ToggleMic();
-    }
+    void Listen() => ListenWhenAllowed();
 
     // Stops this bar's task. When it is idle, stops listening, and when it is not
     // listening either, dismisses its reply or closes its bar.

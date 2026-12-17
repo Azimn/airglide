@@ -6,7 +6,7 @@ public class FirstRunTests
     public void TheWindowListsFourRequestsAndTheirFollowUp()
     {
         Assert.Equal(4, FirstRun.Examples.Count);
-        Assert.Equal("“Open Calculator”, then “Click 7 in Calculator” and choose Allow once", FirstRun.Line(FirstRun.Examples[1]));
+        Assert.Equal("“Open Calculator”, then “Click 7 in Calculator”", FirstRun.Line(FirstRun.Examples[1]));
         Assert.Equal("“Can you hear me?”", FirstRun.Line(FirstRun.Examples[0]));
         Assert.Equal(new[] { "Can you hear me?", "Open Calculator", "Click 7 in Calculator", "Calculate 84 * 36", "Write a note saying hello" },
             FirstRun.Requests);
@@ -30,13 +30,8 @@ public class FirstRunTests
             session.Submit(request);
             Assert.NotEqual("Choose a model in Settings to continue.", session.Status);
             for (int i = 0; i < 50 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
-            if (session.Pending != null)
-            {
-                // The press waits for Allow once, as the window says.
-                Assert.Equal("Click 7 in Calculator", request);
-                Assert.Equal(0, desktop.Controls[0].Presses);
-                session.Approve();
-            }
+            // Nothing asks first: the press names the key and the app, and the rest are Airglide's own.
+            Assert.Null(session.Pending);
             await session.Current.Settled(desktop.Clock);
             replies.Add(session.Reply?.Text ?? session.Status);
         }

@@ -107,12 +107,11 @@ public class PieChartTests
         Assert.StartsWith("Donut chart ", Path.GetFileName(tools.KeepChart(new Step("donut"), donut, new byte[] { 1 })));
         Assert.Equal("donut", tools.LastChart?.Action);
 
+        // A pie chart is saved into Airglide's own folder, so it shows the passing safety check with every provider.
         var cloud = new ReviewContext(Prompt: "Make a pie chart", Provider: Profile.Anthropic);
-        var review = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("pie", Title: "Sales"), cloud)).Request;
-        Assert.Equal("Change: Create pie chart “Sales” in Downloads\\Airglide", review.Summary);
-        Assert.Equal("Drawing chart", review.ActionLabel);
-        var untitled = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("pie"), cloud)).Request;
-        Assert.Equal("Create pie chart “Pie chart” in Downloads\\Airglide", untitled.ProposedChange);
+        var notice = Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("pie", Title: "Sales"), cloud)).Notice;
+        Assert.True(notice?.IsTransientBanner);
+        Assert.Equal("Drawing chart", Tools.Progress("pie"));
         Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("pie"), cloud with { Provider = Profile.Tools }));
     }
 

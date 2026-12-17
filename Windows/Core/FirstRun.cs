@@ -9,7 +9,7 @@ static class FirstRun
     public static readonly IReadOnlyList<(string Request, string? Then)> Examples = new (string, string?)[]
     {
         ("Can you hear me?", null),
-        ("Open Calculator", "then “Click 7 in Calculator” and choose Allow once"),
+        ("Open Calculator", "then “Click 7 in Calculator”"),
         ("Calculate 84 * 36", null),
         ("Write a note saying hello", null)
     };

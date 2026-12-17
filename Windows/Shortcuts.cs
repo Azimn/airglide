@@ -69,10 +69,10 @@ static class ShortcutChecks
             SendMessageW(Field(first),WM_SETTEXT,0,"original text");
             string app = new Workspace(bar.Display).FrontName;
 
-            // Ctrl+A is only proven by what typing does next: the whole text is replaced.
+            // Ctrl+A is only proven by what typing does next: the whole text is replaced. Selecting changes nothing, so it runs at once.
             string asked = await Allowed(session,"select all");
-            Checks.Check(asked == $"Press Ctrl+A in {app} to select everything" && session.Reply?.Text == $"Pressed Ctrl+A in {app}",
-                $"Select all asks first with the keys and the app, then presses them ({asked} · {session.Reply?.Text ?? session.Status})");
+            Checks.Check(asked == "" && session.Reply?.Text == $"Pressed Ctrl+A in {app}",
+                $"Select all presses the keys without a review ({asked} · {session.Reply?.Text ?? session.Status})");
             await Allowed(session,"type replaced");
             Checks.Check(await Checks.Until(() => ActionExecutionChecks.NotepadText(first) == "replaced",2000),
                 "Ctrl+A reached Notepad: typing replaced the whole text (" + ActionExecutionChecks.NotepadText(first) + ")");
@@ -88,30 +88,32 @@ static class ShortcutChecks
             SendMessageW(Field(first),EM_SETSEL,0,0);
             SetForegroundWindow(first);
             await Checks.Until(() => GetForegroundWindow() == first);
-            session.Submit("select all");
+            // Enter changes the text and the request names no app, so it asks; a press would show as a line break.
+            session.Submit("press enter");
             await Done(session);
-            Checks.Check(session.Pending?.Message == $"Press Ctrl+A in {app} to select everything",
-                "Select all asks again for the window in front (" + (session.Pending?.Message ?? session.Status) + ")");
+            Checks.Check(session.Pending?.Message == $"Press Enter in {app}",
+                "Press enter asks first for the window in front (" + (session.Pending?.Message ?? session.Status) + ")");
             SetForegroundWindow(second);
             await Checks.Until(() => GetForegroundWindow() == second);
             session.Approve();
             await Done(session);
             await Task.Delay(300);
-            Checks.Check(session.Current.Status == WorkerStatus.Failed && Selection(first) == (0,0) && Selection(second) == (0,0),
-                "A shortcut allowed after another window came to the front is refused and presses nothing (" + session.Status + ")");
+            Checks.Check(session.Current.Status == WorkerStatus.Failed && ActionExecutionChecks.NotepadText(first) == "replaced" &&
+                ActionExecutionChecks.NotepadText(second) == "second",
+                "A key allowed after another window came to the front is refused and presses nothing (" + session.Status + ")");
 
             SetForegroundWindow(first);
             await Checks.Until(() => GetForegroundWindow() == first);
             await Allowed(session,"select all");
             Checks.Check(await Checks.Until(() => Selection(first) == (0,"replaced".Length),2000) && Selection(second) == (0,0),
-                "Allowed with the reviewed window in front, Ctrl+A selects all of its text and nothing in the other window");
+                "With the first window in front again, Ctrl+A selects all of its text and nothing in the other window");
 
             asked = await Allowed(session,"maximize this window");
-            Checks.Check(asked == $"Maximize the {app} window" && await Checks.Until(() => IsZoomed(first),2000),
-                "Maximize this window asks first, then maximizes the window that was in front (" + asked + ")");
+            Checks.Check(asked == "" && await Checks.Until(() => IsZoomed(first),2000),
+                "Maximize this window maximizes the window that was in front without a review (" + asked + ")");
             asked = await Allowed(session,"minimize this window");
-            Checks.Check(asked == $"Minimize the {app} window" && await Checks.Until(() => IsIconic(first),2000),
-                "Minimize this window asks first, then minimizes it (" + asked + ")");
+            Checks.Check(asked == "" && await Checks.Until(() => IsIconic(first),2000),
+                "Minimize this window minimizes it without a review (" + asked + ")");
         }
         finally
         {

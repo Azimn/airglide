@@ -76,14 +76,13 @@ public class CommandRouting
     public void TestSelectedRowsImportedAtomicallyIntoOneWorker() => MainActor.Run(async () =>
     {
         var (session, desktop, _) = Sessions.Make();
+        // A selection the person just asked to use is read without a review.
         async Task Import(string request, string rows)
         {
             desktop.Selected = rows;
             session.Submit(request);
-            for (int i = 0; i < 100 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
-            Assert.Equal("Read the selected text and use it locally · " + request, session.Pending?.Message);
-            session.Approve();
             await session.Current.Finished();
+            Assert.Null(session.Pending);
         }
         await Import("use selected calendar", "Review\tMonday\t09:30\t60");
         var worker = session.Current;
@@ -100,11 +99,13 @@ public class CommandRouting
         Assert.Equal("Alex", worker.Productivity.Contacts[0].Name);
         Assert.Empty(new Worker().Productivity.CalendarEvents);
 
-        // A selection that changes while the review is open is never used.
-        desktop.Selected = "Other\talex@example.invalid";
-        session.Submit("use selected contacts");
+        // A selection that changes while a review is open is never used. Words heard only after the fix for
+        // how speech recognition hears the chart import still ask.
+        desktop.Selected = "Live\t2\nFixture\t44";
+        session.Submit("Chart select a table.", true);
         for (int i = 0; i < 100 && session.Pending == null; i++) await Task.Delay(1);
-        desktop.Selected = "Changed\tsomeone@example.invalid";
+        Assert.Equal("Read the selected text and use it locally · Chart select a table.", session.Pending?.Message);
+        desktop.Selected = "Changed\t9";
         session.Approve();
         await session.Current.Finished();
         Assert.Equal("The selection changed. Check the document and try again.", session.Status);

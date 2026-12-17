@@ -212,7 +212,7 @@ sealed partial class AccessSetup : Window
         kind == PermissionKind.Microphone ? "for voice" :
         kind == PermissionKind.SpeechRecognition ? "turn speech into text on this PC" :
         kind == PermissionKind.ScreenRecording ? "lets a model see the screen" :
-        kind == PermissionKind.Accessibility ? "clicks and typing, after Allow once" :
+        kind == PermissionKind.Accessibility ? "clicks and typing in other apps" :
         "shows or hides Airglide from any app";
 
     /// One gate: what it is for, its state, and one button that fixes it or opens its page of Settings.

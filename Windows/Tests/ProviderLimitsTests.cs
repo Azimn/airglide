@@ -308,7 +308,7 @@ public class ProviderLimitsTests
     }
 
     [Fact]
-    public void LocalToolsRunWithAPassingShieldAndCloudToolsAsk()
+    public void LocalToolsRunWithAPassingShieldAndUnknownToolsAsk()
     {
         var offline = new ReviewContext(Prompt: "Show my files");
         var shield = Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("reveal"), offline)).Notice;
@@ -316,21 +316,16 @@ public class ProviderLimitsTests
         Assert.Equal(new ReviewDecision.Allow(null), ReviewPolicy.EvaluateCommand(new Step("answer", Text: "Hi"), offline));
         // A summary writes a note like a document, and an action the policy does not know is never run unseen.
         Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("summary"), offline));
-        var summary = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("summary"), offline with { Provider = Profile.Anthropic })).Request;
-        Assert.Equal("Writing in Notepad", summary.ActionLabel);
-        Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("delete-everything"), offline));
+        var unknown = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("delete-everything"), offline)).Request;
+        Assert.Equal("Asks every time: Airglide doesn't know this action.", unknown.Scope);
+        Assert.True(unknown.RequiresExplicitAffirmation);
 
+        // Charts, notes and calculations only change Airglide's own windows and folders, whichever model planned them.
         var cloud = new ReviewContext(Prompt: "Work it out", Provider: Profile.Anthropic);
-        var sum = Assert.IsType<ReviewDecision.RequireReview>(
-            ReviewPolicy.EvaluateCommand(new Step("calculate", Text: "4+5"), cloud)).Request;
-        Assert.Equal("Enter calculation “4+5” in Calculator", sum.ProposedChange);
-        Assert.Equal("Entering calculation", sum.ActionLabel);
-        Assert.Contains("requests sent to Anthropic follow", sum.DataBoundary.LocalRetentionNote);
-        Assert.Equal(new ReviewDecision.Allow(null),
-            ReviewPolicy.EvaluateCommand(new Step("calculate", Text: "4+5"), cloud with { HasAccessibility = false }));
-        var chart = Assert.IsType<ReviewDecision.RequireReview>(
-            ReviewPolicy.EvaluateCommand(new Step("donut", Title: "Sales"), cloud)).Request;
-        Assert.Equal("Review file action", chart.Title);
-        Assert.Equal("Change: Create donut chart “Sales” in Downloads\\Airglide", chart.Summary);
+        var summary = Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("summary"), cloud)).Notice;
+        Assert.Contains("requests sent to Anthropic follow", summary?.LocalRetentionNote);
+        Assert.Equal(new ReviewDecision.Allow(null), ReviewPolicy.EvaluateCommand(new Step("calculate", Text: "4+5"), cloud));
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("donut", Title: "Sales"), cloud));
+        Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step("pie", Title: "Sales"), cloud));
     }
 }

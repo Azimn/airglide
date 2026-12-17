@@ -293,6 +293,15 @@ sealed partial class Bar : Window, IDisposable
             items.Add("Show or Hide Airglide    Ctrl+Alt+G",null,(_,_)=>Toggle());
             items.Add("Toggle Command Field",null,(_,_)=>ToggleCommand());
             items.Add("Stop All",null,(_,_)=>ResetSession());
+            // What "Allow for this app until I quit" allowed, each app taken back with one click.
+            if (session.Approvals.Apps is { Count: > 0 } allowed)
+            {
+                var apps = new Forms.ToolStripMenuItem("Apps allowed until you quit");
+                foreach (var grant in allowed)
+                    apps.DropDownItems.Add(new Forms.ToolStripMenuItem(grant.Name+"  ×",null,(_,_)=>session.Approvals.Revoke(grant.App))
+                        { AccessibleName = "Stop allowing "+grant.Name, ToolTipText = "Ask again before actions in "+grant.Name });
+                items.Add(apps);
+            }
             foreach (var p in prefs.Profiles.Prepend(Profile.Offline))
                 items.Add(new Forms.ToolStripMenuItem(p.Title,null,(_,_)=>Switch(p))
                     { Checked = session.LaunchSettings == null && (p == profile || profile == null && p == Profile.Offline) });

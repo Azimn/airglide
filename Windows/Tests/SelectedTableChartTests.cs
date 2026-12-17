@@ -2,9 +2,13 @@ namespace Airglide;
 
 public class SelectedTableChartTests
 {
-    static async Task<Worker> Ask(Session session, string request = "Chart selected table")
+    // "Chart select a table" is how speech recognition often hears the chart import. Words heard only after that fix
+    // are reviewed, which leaves a review open in which the window or the selection can change.
+    const string Heard = "Chart select a table";
+
+    static async Task<Worker> Ask(Session session, string request = "Chart selected table", bool spoken = false)
     {
-        session.Submit(request);
+        session.Submit(request, spoken);
         for (int i = 0; i < 200 && session.Pending == null && session.Current.Running; i++) await Task.Delay(1);
         return session.Current;
     }
@@ -14,14 +18,20 @@ public class SelectedTableChartTests
     {
         var (session, desktop, _) = Sessions.Make();
         desktop.Selected = "Status, Count\nLive, 2\nFixture, 44";
-        var worker = await Ask(session);
-        Assert.Equal("Read the selected text and use it locally · Chart selected table", session.Pending?.Message);
+        // Asked for in so many words, the selection is read and charted without a review.
+        var typed = await Ask(session);
+        await typed.Finished();
+        Assert.Null(session.Pending);
+        Assert.Equal(new[] { "direct Chart selected table" }, desktop.Calls);
+        desktop.Calls.Clear();
+        var worker = await Ask(session, Heard, true);
+        Assert.Equal("Read the selected text and use it locally · " + Heard, session.Pending?.Message);
         var bound = session.ReviewGate.ActiveRequest?.TargetFingerprint;
         Assert.Equal(desktop.Fingerprint(), bound);
         Assert.Empty(desktop.Calls);
         session.Approve();
         await worker.Finished();
-        Assert.Equal(new[] { "direct Chart selected table" }, desktop.Calls);
+        Assert.Equal(new[] { "direct " + Heard }, desktop.Calls);
         Assert.Equal(WorkerStatus.Completed, worker.Status);
         Assert.Null(session.Pending);
     });
@@ -31,7 +41,7 @@ public class SelectedTableChartTests
     {
         var (session, desktop, _) = Sessions.Make();
         desktop.Selected = "Live\t2\nFixture\t44";
-        var worker = await Ask(session);
+        var worker = await Ask(session, Heard, true);
         Assert.NotNull(session.Pending);
         desktop.FrontProcess = 43;
         session.Approve();
@@ -59,7 +69,8 @@ public class SelectedTableChartTests
     {
         var (session, desktop, _) = Sessions.Make();
         desktop.Selected = "Live 2\nFixture 44";
-        var worker = await Ask(session);
+        var worker = await Ask(session, Heard, true);
+        Assert.NotNull(session.Pending);
         desktop.Selected = "Live 2\nFixture 45";
         session.Approve();
         await worker.Finished();

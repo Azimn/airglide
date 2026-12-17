@@ -232,7 +232,7 @@ enum ConversationTool {
             message = try CommentReadAloud.select(from: comments, limit: request.count, reaction: "").spokenScript
         case .setupCheck:
             worker.progress = "Checking setup"
-            let findings = try await SetupCheck.run(settings: config) { worker.progress = $0 }
+            let findings = try await SetupCheck.run(settings: config, launch: launch) { worker.progress = $0 }
             // The reply names the most important finding. The setup view shows them all, each with its fix.
             if !findings.isEmpty { NotificationCenter.default.post(name: .openSetupCheck, object: nil) }
             message = SetupCheck.summary(findings)

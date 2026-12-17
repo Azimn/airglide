@@ -70,6 +70,8 @@ run first-launch false setup --window-report
 via=open
 run first-launch-opened false setup-only --window-report
 via=exec
+# The first-run checks put Calculator in front with its window minimised.
+pkill -x Calculator 2>/dev/null
 # Work in progress while the pointer moves: previews, replies, two assistants,
 # an app opening, coaching, a pending review and listening without a microphone.
 run tasks true tasks

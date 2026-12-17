@@ -14,16 +14,22 @@ extension Settings {
 }
 
 extension SetupFacts {
-    /// Reads what macOS reports now, whether a key is saved and whether Dictation is on.
-    /// Nothing is sent over the network.
+    /// Reads what macOS reports now, whether the model has a key and whether Dictation is on.
+    /// A model chosen with launch options has the key from its key file. Nothing is sent over the network.
     @MainActor
-    static func current(settings: Settings, defaults: UserDefaults = .standard) async -> SetupFacts {
+    static func current(settings: Settings, launch: LaunchModel? = nil,
+                        defaults: UserDefaults = .standard) async -> SetupFacts {
         let permissions = LivePermissionClient().snapshot(
             requestedScreen: defaults.bool(forKey: PermissionsCoordinator.requestedScreenKey),
             requestedControl: defaults.bool(forKey: PermissionsCoordinator.requestedControlKey)
         )
-        // Keychain lookups can block, so they stay off the interface thread.
-        let stored = await Task.detached { SetupCheck.keyStored(for: settings) }.value
+        let stored: Bool
+        if let launchKey = SetupCheck.launchHasKey(settings, launch: launch) {
+            stored = launchKey
+        } else {
+            // Keychain lookups can block, so they stay off the interface thread.
+            stored = await Task.detached { SetupCheck.keyStored(for: settings) }.value
+        }
         let appleSpeech = CommandLine.value("--whisper") == nil
         var dictation = DictationStatus.unknown
         if appleSpeech {
@@ -31,7 +37,8 @@ extension SetupFacts {
         }
         return SetupFacts(permissions: permissions, settings: settings, keyStored: stored,
                           appleSpeech: appleSpeech, dictation: dictation,
-                          serverRecognition: VoiceSettings.load(from: defaults).serverRecognition)
+                          serverRecognition: VoiceSettings.load(from: defaults).serverRecognition,
+                          keyFromFile: SetupCheck.launchHasKey(settings, launch: launch) == true)
     }
 }
 
@@ -183,12 +190,32 @@ extension SetupCheck {
         return Vault.contains(account: account)
     }
 
+    /// The launch model of the running session. The setup view is made without the session, so the app
+    /// sets this once it has one. It gives the model, never the key on its own.
+    @MainActor static var launch: @MainActor () -> LaunchModel? = { nil }
+
+    /// For the model chosen with launch options, whether its key file gave a key; nil for any other
+    /// model, whose key is the one saved for it. Requests use the same key, and only the answer leaves here.
+    static func launchHasKey(_ settings: Settings, launch: LaunchModel?) -> Bool? {
+        guard let key = launch?.key(for: settings) else { return nil }
+        return !key.isEmpty
+    }
+
+    /// The client the test request uses: the launch model's key and effort for the launch model,
+    /// as its requests have, and the saved key for any other model.
+    static func client(for settings: Settings, launch: LaunchModel?) async throws -> Client {
+        let launchKey = launch?.key(for: settings)
+        var client = try await launchKey == nil ? Client.load(settings) : Client(settings, key: launchKey)
+        client.effort = launch?.effort(for: settings)
+        return client
+    }
+
     /// Sends the same text-only test request as Manage Models, with its timeout. It throws only when
     /// cancelled, and gives nil when the request could not be made, as when the key can't be read.
-    static func test(_ settings: Settings) async throws -> ProbeResult? {
+    static func test(_ settings: Settings, launch: LaunchModel? = nil) async throws -> ProbeResult? {
         do {
-            let client = try await Client.load(settings)
-            return try await client.probe()
+            let tester = try await SetupCheck.client(for: settings, launch: launch)
+            return try await tester.probe()
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -200,22 +227,31 @@ extension SetupCheck {
     /// The spoken or typed check: what macOS and the model settings say, then a test request
     /// when a model is chosen, since the person asked for the check.
     @MainActor
-    static func run(settings: Settings, progress: (String) -> Void) async throws -> [SetupFinding] {
-        var facts = await SetupFacts.current(settings: settings)
+    static func run(settings: Settings, launch: LaunchModel? = nil,
+                    progress: (String) -> Void) async throws -> [SetupFinding] {
+        var facts = await SetupFacts.current(settings: settings, launch: launch)
         if canTest(facts) {
             progress("Testing your model")
-            facts.probe = try await test(settings)
+            facts.probe = try await test(settings, launch: launch)
         }
         return findings(facts)
     }
 
     /// Prints the check for --check-setup and quits. The connection is tested only with --test-connection.
+    /// Launch options choose the model here as they do for the app, with the key from the key file.
     @MainActor
-    static func printReportAndExit(settings: Settings, testConnection: Bool) {
+    static func printReportAndExit(settings: Settings, testConnection: Bool,
+                                   arguments: [String] = CommandLine.arguments) {
+        let choice = LaunchModel.parse(arguments)
+        if let line = choice.warning ?? choice.issue {
+            FileHandle.standardError.write(Data(("Airglide: " + line + "\n").utf8))
+        }
+        let launch = choice.model
+        let chosen = launch?.settings ?? settings
         Task {
-            var facts = await SetupFacts.current(settings: settings)
+            var facts = await SetupFacts.current(settings: chosen, launch: launch)
             if testConnection && canTest(facts) {
-                facts.probe = try? await test(settings)
+                facts.probe = try? await test(chosen, launch: launch)
             }
             // An app opened by Launch Services is a child of launchd. From a shell, macOS
             // may answer permission questions for the shell app instead.
@@ -251,8 +287,10 @@ final class SetupCheckModel: ObservableObject {
     @Published private(set) var serverRecognition: Bool
 
     private let current: @MainActor () -> Settings
+    private let launch: @MainActor () -> LaunchModel?
     private let keyLookup: KeyLookup
-    private let testAction: TestAction
+    /// Nil for the real test request, which uses the launch model's key for the launch model.
+    private let testAction: TestAction?
     private let dictationCheck: DictationCheck
     private let serverSetting: ServerSetting
     private let appleSpeech: Bool
@@ -260,15 +298,19 @@ final class SetupCheckModel: ObservableObject {
     private var dictationTask: Task<Void, Never>?
     /// Whether the mic's permissions were granted when the view last read the facts.
     private var voiceGranted: Bool?
+    /// Whether the key is the launch model's, from its key file.
+    private var keyFromFile = false
     private var generation = 0
 
     init(settings: @escaping @MainActor () -> Settings,
+         launch: @escaping @MainActor () -> LaunchModel? = { SetupCheck.launch() },
          keyLookup: @escaping KeyLookup = SetupCheck.keyStored(for:),
-         testAction: @escaping TestAction = SetupCheck.test,
+         testAction: TestAction? = nil,
          appleSpeech: Bool = CommandLine.value("--whisper") == nil,
          dictationCheck: @escaping DictationCheck = { await SetupCheck.dictationStatus() },
          serverSetting: @escaping ServerSetting = { VoiceSettings.load().serverRecognition }) {
         current = settings
+        self.launch = launch
         self.keyLookup = keyLookup
         self.testAction = testAction
         self.dictationCheck = dictationCheck
@@ -276,7 +318,9 @@ final class SetupCheckModel: ObservableObject {
         self.appleSpeech = appleSpeech
         let chosen = settings()
         self.settings = chosen
-        keyStored = keyLookup(chosen)
+        let launchKey = SetupCheck.launchHasKey(chosen, launch: launch())
+        keyStored = launchKey ?? keyLookup(chosen)
+        keyFromFile = launchKey == true
         serverRecognition = serverSetting()
         checkDictation()
     }
@@ -289,7 +333,8 @@ final class SetupCheckModel: ObservableObject {
     func facts(permissions: PermissionSnapshot) -> SetupFacts {
         noteVoicePermissions(permissions.canUseVoice)
         return SetupFacts(permissions: permissions, settings: settings, keyStored: keyStored,
-                          appleSpeech: appleSpeech, probe: probe, dictation: dictation, serverRecognition: serverRecognition)
+                          appleSpeech: appleSpeech, probe: probe, dictation: dictation, serverRecognition: serverRecognition,
+                          keyFromFile: keyFromFile)
     }
 
     /// Asks about Dictation again once the Microphone and Speech Recognition permissions are granted,
@@ -321,7 +366,9 @@ final class SetupCheckModel: ObservableObject {
             test = .idle
             settings = chosen
         }
-        keyStored = keyLookup(chosen)
+        let launchKey = SetupCheck.launchHasKey(chosen, launch: launch())
+        keyStored = launchKey ?? keyLookup(chosen)
+        keyFromFile = launchKey == true
         serverRecognition = serverSetting()
         checkDictation()
     }
@@ -343,7 +390,8 @@ final class SetupCheckModel: ObservableObject {
         generation += 1
         let run = generation
         let settings = self.settings
-        let action = testAction
+        let model = launch()
+        let action: TestAction = testAction ?? { try await SetupCheck.test($0, launch: model) }
         test = .testing
         testTask = Task { [weak self] in
             let outcome: SetupTestState

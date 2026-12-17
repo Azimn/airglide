@@ -162,6 +162,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         NSApp.setActivationPolicy(.accessory)
         guard let screen = NSScreen.main else { return }
         session = Session(desktop: Desktop(screen: screen))
+        SetupCheck.launch = { [weak self] in self?.session?.launchModel }
         Timings.announce()
         if CommandLine.arguments.contains("--local") {
             session.launchSettings = .localLaunch
@@ -216,6 +217,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         menu()
         shortcuts()
         if windowReport {
+            NotificationCenter.default.addObserver(self, selector: #selector(anyWindowBecameKey(_:)),
+                                                   name: NSWindow.didBecomeKeyNotification, object: nil)
             NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
                 let point = event.window.map { $0.convertPoint(toScreen: event.locationInWindow) } ?? NSEvent.mouseLocation
                 var target = "no view"
@@ -289,13 +292,30 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         }
         guard canvas.isVisible else { return }
         // Launching an app can resize the Dock without changing the captured display.
-        let current = session.desktop
-        guard let screen = NSScreen.screens.first(where: { Desktop(screen: $0).id == current.id }),
-              CGDisplayBounds(current.id) == current.bounds, screen.frame == current.frame else {
-            hide()
+        guard screenIsUnchanged() else {
+            // A screen can briefly lack its number or its frame while displays are being reconfigured, as when an app
+            // launches. Hiding stops the task in hand and drops what waits behind it, so look once more first.
+            RequestReport.line("screen change: the display did not match; looking again in half a second")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, canvas.isVisible else { return }
+                if screenIsUnchanged() {
+                    RequestReport.line("screen change: the display matches again; nothing stopped")
+                    layoutPanels()
+                } else {
+                    RequestReport.line("screen change: the display is gone or changed; hiding")
+                    hide()
+                }
+            }
             return
         }
         layoutPanels()
+    }
+
+    /// True while the display the bar is on is still there with the same bounds and frame.
+    private func screenIsUnchanged() -> Bool {
+        let current = session.desktop
+        guard let screen = NSScreen.screens.first(where: { Desktop(screen: $0).id == current.id }) else { return false }
+        return CGDisplayBounds(current.id) == current.bounds && screen.frame == current.frame
     }
 
     @objc private func show() {
@@ -353,6 +373,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         let view = RulesView(session: session, memory: session.ruleStore.memory, markers: session.ruleStore.markers)
         let window = TitledWindow.make(title: "Airglide Rules", on: airglideScreen) { _ in view }
         window.delegate = self
+        if windowReport {
+            window.clickReport = { [weak self, weak window] text in self?.report(window, text) }
+        }
         rulesWindow = window
         window.present()
     }
@@ -412,7 +435,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         }
         window.delegate = self
         if windowReport {
-            window.firstClickReport = { [weak self, weak window] text in self?.report(window, text) }
+            window.clickReport = { [weak self, weak window] text in self?.report(window, text) }
         }
         preferences = window
         window.present()
@@ -443,7 +466,26 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        report(notification.object as? NSWindow, "resigned key")
+        let window = notification.object as? NSWindow
+        report(window, "resigned key")
+        guard windowReport else { return }
+        // Once AppKit has given the keyboard to its next owner.
+        DispatchQueue.main.async { [weak self, weak window] in
+            self?.report(window, "the keyboard went to " + Self.keyboardOwner())
+        }
+    }
+
+    /// The window or app that has the keyboard now, for `--window-report`.
+    private static func keyboardOwner() -> String {
+        if let key = NSApp.keyWindow { return "Airglide's \(type(of: key)) \"\(key.title)\"" }
+        if NSApp.isActive { return "no window: Airglide is in front without a key window" }
+        return "another app: " + (NSWorkspace.shared.frontmostApplication?.localizedName ?? "unknown")
+    }
+
+    /// Any of Airglide's windows taking the keyboard, panels included, for `--window-report`.
+    @objc private func anyWindowBecameKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window !== preferences, window !== rulesWindow else { return }
+        report(window, "Airglide's \(type(of: window)) became key")
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -460,6 +502,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
 
     func applicationDidResignActive(_ notification: Notification) {
         report(preferences, "app resigned active")
+        guard windowReport else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.report(self?.preferences, "the front app is now " + Self.keyboardOwner())
+        }
     }
 
     /// One line for `--window-report`. Without the option it does nothing.

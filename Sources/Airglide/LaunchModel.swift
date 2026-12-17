@@ -13,7 +13,7 @@ struct LaunchModel {
     }
 
     /// The key for requests made with the launch model's settings, empty without a key file,
-    /// and nil for any other model. The key belongs to the provider, endpoint and model,
+    /// and nil for any other model. Like a saved key it belongs to the provider and endpoint,
     /// so a request that turns actions off for one step still uses it.
     func key(for config: Settings) -> String? {
         guard let account = try? settings.account(), (try? config.account()) == account else { return nil }

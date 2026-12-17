@@ -72,9 +72,9 @@ final class LaunchModelTests: XCTestCase {
     }
 
     func testEndpointDefaultsAndOverrides() throws {
-        let gemini = try XCTUnwrap(parse(["--provider", "gemini", "--model", "gemini-test"]).model?.settings)
+        let gemini = try XCTUnwrap(parse(["--provider", "gemini", "--model", "geminitest"]).model?.settings)
         XCTAssertEqual(try gemini.url().absoluteString,
-                       "https://generativelanguage.googleapis.com/v1beta/models/gemini-test:generateContent")
+                       "https://generativelanguage.googleapis.com/v1beta/models/geminitest:generateContent")
         for endpoint in ["https://example.invalid/v1/chat/completions", "http://localhost:1234/v1/chat/completions",
                          "http://127.0.0.1:8080/v1/chat/completions"] {
             let settings = try XCTUnwrap(parse(["--provider", "openai", "--model", "gpt-test", "--endpoint", endpoint])
@@ -261,7 +261,7 @@ final class LaunchModelTests: XCTestCase {
         saved.keyScope = nil
         XCTAssertNil(launch.key(for: saved))
         var other = launch.settings
-        other.model = "gpt-other"
+        other.endpoint = "https://example.invalid/v1/chat/completions"
         XCTAssertNil(launch.key(for: other))
         XCTAssertNil(launch.key(for: Settings()))
         // Without a key file the launch model sends no key and never reads the Keychain.

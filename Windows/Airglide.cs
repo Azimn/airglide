@@ -36,8 +36,12 @@ class Program
             app.Exit += (_,_) => bar.Dispose();
             bar.Launch(Args.Contains("--demo"));
             StartupTimer.Mark("first window opened");
-            bar.StartWatchers();
-            StartupTimer.Mark("watchers started");
+            // What only the running app watches starts once the first window is drawn, so it never delays it.
+            app.Dispatcher.BeginInvoke(DispatcherPriority.Background,() =>
+            {
+                bar.StartWatchers();
+                StartupTimer.Mark("watchers started");
+            });
             StartupTimer.Watch(app,bar);
             return app.Run();
         }

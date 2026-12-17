@@ -522,12 +522,13 @@ static class VisualChecks
             planned.Ingest("speech", "voice control");
             var places = planned.Nodes.Select(node => node.Frame).ToList();
             var (blank, at) = await Look(view!, new(960, 560), bar.Display, "drawing-diagram-started.png");
-            CGRect Mapped(CGRect frame)
+            // The window holds a new picture after each change, so each look brings its own way to place points.
+            static CGRect Mapped(Func<CGPoint, CGPoint> at, CGRect frame)
             {
                 var (from, to) = (at(new(frame.MinX + 4, frame.MinY + 4)), at(new(frame.MaxX - 4, frame.MaxY - 4)));
                 return new(from.X, from.Y, to.X - from.X, to.Y - from.Y);
             }
-            Checks.Check(places.All(frame => Count(blank, Mapped(frame), Marked) == 0), "The new diagram window is empty where its nodes will go");
+            Checks.Check(places.All(frame => Count(blank, Mapped(at, frame), Marked) == 0), "The new diagram window is empty where its nodes will go");
 
             await Spoken(session, "Add to diagram: speech under voice control.");
             reply = session.Reply?.Text ?? session.Status;
@@ -538,8 +539,8 @@ static class VisualChecks
             Checks.Check((held.Width, held.Height) == (1440, 840) && nodes.All(node =>
                 Near(held, node.Frame.MinX * 1.5, node.Frame.MidY * 1.5, node.ColorHex, 70) && Near(held, node.Frame.MaxX * 1.5 - 1, node.Frame.MidY * 1.5, node.ColorHex, 70)),
                 "The diagram window's picture draws both nodes in their colours");
-            var (grown, _) = await Look(view!, new(960, 560), bar.Display, "drawing-diagram-node.png");
-            var marks = places.Select(frame => Count(grown, Mapped(frame), Marked)).ToList();
+            var (grown, now) = await Look(view!, new(960, 560), bar.Display, "drawing-diagram-node.png");
+            var marks = places.Select(frame => Count(grown, Mapped(now, frame), Marked)).ToList();
             Note($"Diagram window: {string.Join(" and ", marks)} marked pixels inside the two nodes on the display");
             Checks.Check(marks.All(count => count > 20), "On the display the window now shows the parent node and the node under it");
 

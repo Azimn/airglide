@@ -135,4 +135,86 @@ public class ReviewTextTests
         Assert.Equal("Opened Overview in Airglide", tools.Shown(tools.Chart(bars with { Values = new[] { 3d, 4d } })));
         Assert.Equal("Opened Overview in Airglide", tools.Shown(tools.Chart(new Step("bar"))));
     }
+
+    // A local tool acts in no app but Calculator: its review never names the app in front, and none is a file action
+    // unless it writes a file.
+    [Fact]
+    public void ALocalToolReviewNamesWhatItDoesAndWhere()
+    {
+        var context = new ReviewContext("Open Calculator and add 2 and 2", Profile.Chat, "Microsoft Edge", "msedge.exe", "New Tab - Microsoft Edge")
+            { Chooser = Chooser.Person, ActionsOff = true };
+        var sum = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("calculate", Text: "2+2"), context)).Request;
+        Assert.Equal(("Review action", "Enter 2+2 in Calculator", "Enter 2+2 in Calculator", "Calculator"), (sum.Title, sum.ActionLabel, sum.Summary, sum.AppName));
+        Assert.Equal("Asks because desktop actions are off for this model.", sum.Scope);
+        Assert.Equal(DataBoundaryNotice.NothingSent, sum.DataBoundary.LocalRetentionNote);
+        Assert.DoesNotContain(new ReviewOption.AllowForApp(), sum.Options);
+        foreach (string tool in new[] { "bar", "pie", "donut", "document", "summary", "reveal", "answer" })
+            Assert.IsType<ReviewDecision.Allow>(ReviewPolicy.EvaluateCommand(new Step(tool, Text: "x"), context));
+        var unknown = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("format-disk"), context)).Request;
+        Assert.Equal(("Review action", null), (unknown.Title, unknown.AppName));
+        Assert.DoesNotContain("Edge", unknown.Summary + unknown.ActionLabel);
+        Assert.Equal("Asks every time: Airglide doesn't know this action.", unknown.Scope);
+        // The sum a model chose names its provider.
+        var chosen = Assert.IsType<ReviewDecision.RequireReview>(ReviewPolicy.EvaluateCommand(new Step("calculate", Text: "2+2"),
+            context with { Chooser = Chooser.Model })).Request;
+        Assert.Contains("requests sent to OpenAI compatible", chosen.DataBoundary.LocalRetentionNote);
+    }
+
+    [Fact]
+    public void ASumForCalculatorInATextOnlyProfileIsReviewedAsASum() => MainActor.Run(async () =>
+    {
+        var (session, desktop, model) = EverydayRequests.Make(new Profile { Kind = Profile.Chat, Model = "qwen2.5:3b" }, "Microsoft Edge");
+        ReviewRequest? asked = null;
+        await EverydayRequests.Drive(session, desktop, "Open Calculator and add 2 and 2.", beforeAllowing: _ => asked = session.ReviewGate.ActiveRequest);
+        Assert.Equal(("Review action", "Enter 2+2 in Calculator", "Calculator"), (asked?.Title, asked?.ActionLabel, asked?.AppName));
+        Assert.Equal("Asks because desktop actions are off for this model.", asked?.Scope);
+        Assert.Equal(DataBoundaryNotice.NothingSent, asked?.DataBoundary.LocalRetentionNote);
+        Assert.Equal(new[] { "tool calculate 2+2" }, desktop.Effects);
+        Assert.Empty(model.Asked);
+    });
+
+    static readonly Profile TextOnly = new() { Kind = Profile.Chat, Model = "qwen2.5:3b" };
+    static readonly Profile Vision = new() { Kind = Profile.Chat, Model = "gpt-4o", ScreenContext = true, Control = true };
+    const string Follows = "Choose a model that follows JSON instructions in Manage Models (grid button or tray).";
+    const string FollowsVision = "For clicks and typing, choose a vision model that follows JSON instructions in Manage Models (grid button or tray).";
+
+    // A step a model chose that names something not there says it was the model's choice and that nothing was done.
+    [Theory]
+    [InlineData("text", """{"action":"click","text":"Google"}""",
+        "Airglide did nothing on your PC. The model chose to click “Google”, which isn’t in Calculator. " + Follows)]
+    [InlineData("text", """{"action":"click","text":"Twin"}""",
+        "Airglide did nothing on your PC. The model chose to click “Twin”, which Calculator shows more than once. " + Follows)]
+    [InlineData("text", """{"action":"type","text":"Paris"}""",
+        "Airglide did nothing on your PC. The model chose to type “Paris”, but Calculator has no text field ready for typing. " + Follows)]
+    [InlineData("text", """{"action":"open","text":"Frobnicator"}""",
+        "Airglide did nothing on your PC. The model chose to open “Frobnicator”, which isn’t an installed app. " + Follows)]
+    [InlineData("vision", """{"action":"click","text":"Google"}""",
+        "Airglide did nothing on your PC. The model chose to click “Google”, which isn’t in Calculator. " + FollowsVision)]
+    [InlineData("vision", """{"action":"open","text":"Frobnicator"}""",
+        "Airglide did nothing on your PC. The model chose to open “Frobnicator”, which isn’t an installed app. " + FollowsVision)]
+    public void AModelsStepWhoseTargetIsNotThereSaysSo(string contract, string reply, string said) => MainActor.Run(async () =>
+    {
+        var (session, desktop, model) = EverydayRequests.Make(contract == "vision" ? Vision : TextOnly, "Calculator");
+        desktop.Controls.Add(new FakeControl { Name = "Twin", Frame = new(10, 10, 40, 20) });
+        desktop.Controls.Add(new FakeControl { Name = "Twin", Frame = new(300, 10, 40, 20) });
+        desktop.NoField = true;
+        model.Replies.Enqueue(reply);
+        var reviews = await EverydayRequests.Drive(session, desktop, "What is the capital of France?");
+        Assert.Empty(reviews);
+        Assert.Empty(desktop.Changes);
+        Assert.Equal(said, session.Current.Error);
+    });
+
+    [Fact]
+    public void ThePersonsOwnCommandsKeepTheirWords() => MainActor.Run(async () =>
+    {
+        var (session, desktop, _) = EverydayRequests.Make(null, "Calculator");
+        await EverydayRequests.Drive(session, desktop, "click Google");
+        Assert.Equal("Couldn’t identify one visible “Google” control in Calculator.", session.Current.Error);
+        desktop.NoField = true;
+        await EverydayRequests.Drive(session, desktop, "type Paris");
+        Assert.Equal(FocusedEdit.NoField, session.Current.Error);
+        session.Submit("open Frobnicator");
+        Assert.Equal("Couldn’t find an installed app named “Frobnicator”.", session.Status);
+    });
 }

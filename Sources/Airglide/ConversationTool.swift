@@ -33,7 +33,8 @@ enum ConversationTool {
         } else if let selection = SelectionImport(phrase: trimmed) {
             self = .selection(selection)
         } else if let prefix = trimmed.range(of: #"(?i)^draft (?:the )?chart (?:for|to) +"#, options: .regularExpression) {
-            self = .chartDraft(String(trimmed[prefix.upperBound...]))
+            let words = String(trimmed[prefix.upperBound...])
+            self = .chartDraft(EmailAddress.parse(words, spoken: spoken) ?? words)
         } else if let command = TranslationCommand.parse(input) {
             self = .translation(command)
         } else if spoken && current.translation.active {
@@ -102,7 +103,7 @@ enum ConversationTool {
             message = "Local · " + (try await worker.productivity.perform(prompt, display: display))
         case .visual:
             let earlier = worker.visual.lastArtifactURL
-            message = try await worker.visual.perform(prompt, display: display)
+            message = try await worker.visual.perform(prompt, display: display, drawings: worker.editor.drawings)
             if let saved = worker.visual.lastArtifactURL, saved != earlier { worker.tools.recordSaved(saved) }
         case .editing:
             message = try await worker.editor.perform(prompt, display: display)

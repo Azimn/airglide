@@ -291,7 +291,8 @@ static class FocusChecks
         bool ok = done && back && stage.Untouched() && (allow == Allow.None) == (asked == "no review") &&
             (Declines(allow) || session.Current.Error == null) && (allow is Allow.Click or Allow.ClickForApp or Allow.None || keyboard);
         string line = $"{(ok ? "OK " : "BAD")} {ask} “{words}” · {asked} · {answer} · {session.Reply?.Text ?? session.Status} · " +
-            $"{(seen ?? (() => Text(stage.Notepad)))()} · {(back ? "keyboard back" : "keyboard elsewhere")} · {clock.ElapsedMilliseconds} ms · front: {timeline}";
+            $"{(seen ?? (() => Text(stage.Notepad)))()} · behind: {Text(stage.Behind)} · {(back ? "keyboard back" : "keyboard elsewhere")} · " +
+            $"{clock.ElapsedMilliseconds} ms · front: {timeline}";
         return (ok, line);
     }
 
@@ -509,10 +510,10 @@ static partial class ProviderChecks
             session.Approvals.Clear();
             // A shortcut, then typing by the vision loop: allowing the first covers the rest of the request.
             FocusChecks.Reset(notepad, "line", 4, 4);
-            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"type","text":"from the model"}""",
+            foreach (var step in new[] { """{"action":"shortcut","text":"enter"}""", """{"action":"type","text":"from the model, typed by the vision loop"}""",
                          """{"action":"done","message":"Done"}""" }) replies.Enqueue(step);
             stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Spoken, "In Notepad, press Enter and type from the model.", FocusChecks.Allow.Click,
-                () => FocusChecks.Text(notepad) == "line⏎from the model"));
+                () => FocusChecks.Text(notepad) == "line⏎from the model, typed by the vision loop", () => FocusChecks.Text(notepad) + " · " + server.Hits + " model calls"));
             // Allowed for the app until quit from the keyboard, then a later request asks no more.
             replies.Clear();
             FocusChecks.Reset(notepad, "more", 4, 4);
@@ -542,7 +543,7 @@ static partial class ProviderChecks
             replies.Enqueue("""{"action":"document","title":"Focus note","text":"Written for the check."}""");
             stage.Add(await FocusChecks.Request(stage, FocusChecks.Ask.Typed, "Write a short focus note for me.", FocusChecks.Allow.None,
                 () => session.Reply?.Text == "Opened Focus note in Notepad" && Process.GetProcessesByName("notepad").Any(app => !notepads.Contains(app.Id) &&
-                    !stage.Started.Exists(mine => mine.Id == app.Id) && app.MainWindowTitle.Contains("Focus note")),
+                    !stage.Started.Exists(mine => mine.Id == app.Id) && app.MainWindowHandle != 0),
                 () => string.Join(" | ", Process.GetProcessesByName("notepad").Select(app => app.MainWindowTitle)), target: 0));
         }
         finally

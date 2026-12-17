@@ -1102,6 +1102,7 @@ sealed class Session
             worker.ClearCursor();
         }
         ulong generation = worker.BeginTask(prompt);
+        takeover.BeginRequest();
         if (spoken && !fromQueue && heard != null) heard = heard with { Worker = worker.Id };
         Timing?.Begin(worker.Id);
         if (kept != null)

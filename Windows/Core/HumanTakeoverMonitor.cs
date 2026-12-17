@@ -81,7 +81,21 @@ sealed class HumanTakeoverMonitor
         ExplicitHumanControl = false;
         yieldUntil = null;
         LastTakeover = null;
-        expectedPointer = probe.CurrentPointerLocation();
+        // No click, drag or scroll runs now, so there is no place the pointer has to stay.
+        expectedPointer = null;
+    }
+
+    /// A click, drag, move or wheel scroll at a point ended, however it ended. The pointer is the person's again, and only
+    /// the next such input gives it a place to stay. Keys never do.
+    public void EndPointerAction() => expectedPointer = null;
+
+    /// A new request starts. A pause that a moved pointer or a key caused between actions does not carry into it. One the
+    /// person asked for, and one while a click, drag or scroll is still running, stay.
+    public void BeginRequest()
+    {
+        if (ExplicitHumanControl || expectedPointer != null) return;
+        yieldUntil = null;
+        LastTakeover = null;
     }
 
     public void RecordSyntheticPointer(CGPoint at)

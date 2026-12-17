@@ -8,8 +8,9 @@ namespace Airglide;
 sealed partial class Provider
 {
     /// Redirects are never followed, so a key only ever reaches the endpoint that was entered.
+    /// Each request sets its own limit: see ModelWait.
     public static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false })
-        { Timeout=TimeSpan.FromSeconds(90), MaxResponseContentBufferSize=16*1024*1024 };
+        { Timeout=Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize=16*1024*1024 };
     public static HttpClient Network => Http;
     /// Reads a saved key for an account. Windows points this at Credential Manager.
     public static Func<string,string> ReadKey = _ => "";
@@ -23,6 +24,11 @@ sealed partial class Provider
     public Profile Settings { get; }
     /// Called with the limits a provider reports for every response, before the reply is read.
     public Func<ProviderLimitMetadata,Task>? OnUsage { get; set; }
+    /// How long one request may take: longer for a model on this PC than for a cloud service. Checks shorten it.
+    public TimeSpan Limit { get; set; }
+    /// Called about once a second with the time a request has been out, until it returns.
+    public Action<TimeSpan>? Waiting { get; set; }
+    public TimeSpan Tick { get; set; } = TimeSpan.FromSeconds(1);
     readonly string key;
     readonly HttpClient session;
 
@@ -32,6 +38,7 @@ sealed partial class Provider
         // A key never carries surrounding space, and a stray line break must not reach a header.
         this.key = (key ?? ReadKey(settings.Account)).Trim();
         this.session = session ?? Network;
+        Limit = ModelWait.Limit(settings);
     }
 
     // Credential Manager reads can block. Keep them off the interface thread.
@@ -48,7 +55,7 @@ sealed partial class Provider
     {
         string instruction = Instruction(prompt, previous, history, Settings.Control, reply, workspace, jpeg.Length > 0, act);
         using var request = Request(instruction, jpeg);
-        return Decode(await Send(request, token));
+        return Decode(await Send(request, token, jpeg.Length > 0));
     }
 
     /// One local tool command for a request, from the tools' contract and their last output.
@@ -58,24 +65,24 @@ sealed partial class Provider
         return Decode(await Send(message, token), true);
     }
 
-    async Task<byte[]> Send(HttpRequestMessage request, CancellationToken token)
+    async Task<byte[]> Send(HttpRequestMessage request, CancellationToken token, bool picture = false)
     {
         token.ThrowIfCancellationRequested();
         HttpResponseMessage response;
         byte[] data;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromSeconds(60));
+        limit.CancelAfter(Limit);
         var started = Timings.Started();
-        try
-        {
-            response = await session.SendAsync(request, limit.Token);
-            data = await response.Content.ReadAsByteArrayAsync(limit.Token);
-        }
+        try { (response, data) = await Waited(Exchange(request, limit.Token), token); }
         catch (Exception error)
         {
             token.ThrowIfCancellationRequested();
-            if (error is OperationCanceledException) error = new TimeoutException("The request timed out.", error);
-            var failed = ProviderLimitParser.Classify(error, Settings.Kind);
+            if (error is OperationCanceledException or TimeoutException)
+            {
+                Timings.Failed(Settings, request, "timeout", started);
+                throw new UserIssue(ModelWait.TimedOut(Settings, Limit, picture), error);
+            }
+            var failed = ProviderLimitParser.Classify(error, Settings.Kind, endpoint: request.RequestUri);
             if (ProviderLimitParser.UserIssue(failed) is { } issue) throw issue;
             throw;
         }
@@ -98,6 +105,27 @@ sealed partial class Provider
             }
             return data;
         }
+    }
+
+    async Task<(HttpResponseMessage, byte[])> Exchange(HttpRequestMessage request, CancellationToken token)
+    {
+        var response = await session.SendAsync(request, token);
+        try { return (response, await response.Content.ReadAsByteArrayAsync(token)); }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+    }
+
+    // While a request is out the person sees its seconds go by. Stopping ends the wait at once.
+    async Task<T> Waited<T>(Task<T> work, CancellationToken token)
+    {
+        if (Waiting is not { } report) return await work;
+        var clock = Stopwatch.StartNew();
+        while (!work.IsCompleted && !token.IsCancellationRequested)
+            if (await Task.WhenAny(work, Task.Delay(Tick, token)) != work && !token.IsCancellationRequested) report(clock.Elapsed);
+        return await work;
     }
 
     static void CheckAuthHeader(string auth)

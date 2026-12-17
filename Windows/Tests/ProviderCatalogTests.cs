@@ -301,9 +301,9 @@ public class ProviderCatalogTests
         fixture.Handler = _ => (503, "");
         Assert.Equal("Anthropic Messages server error (HTTP 503). Try again shortly.", await Message());
         fixture.Handler = _ => (418, """{"message":"teapot"}""");
-        Assert.Equal("Anthropic Messages returned HTTP 418: teapot", await Message());
+        Assert.Equal("Anthropic Messages returned HTTP 418: teapot. Check the endpoint, model and key in Manage Models.", await Message());
         fixture.Handler = _ => throw new HttpRequestException(HttpRequestError.ResponseEnded, "ended");
-        Assert.Equal("No network connection while contacting Anthropic Messages.", await Message());
+        Assert.Equal("No network connection while contacting Anthropic Messages. Check your connection and try again.", await Message());
     }
 
     [Fact]

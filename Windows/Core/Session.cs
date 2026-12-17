@@ -1421,6 +1421,11 @@ sealed class Session
             if (!worker.IsCurrent(generation)) throw new OperationCanceledException();
             return HandleUsage(metadata, worker, token);
         };
+        bool local = ModelWait.IsLocal(config);
+        client.Waiting = elapsed =>
+        {
+            if (worker.IsCurrent(generation)) worker.Progress = ModelWait.Waiting(local, elapsed);
+        };
         return client;
     }
 

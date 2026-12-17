@@ -36,9 +36,16 @@ final class Session: ObservableObject {
     var synthesizing: Bool { narration.synthesizing }
     var openVoice: () -> Void = {}
     @Published private(set) var models = ModelLibrary.load()
-    @Published var launchSettings: Settings?
+    @Published var launchSettings: Settings? {
+        // Choosing any other model drops the launch key from memory.
+        didSet { if launchSettings != launchModel?.settings { launchModel = nil } }
+    }
+    /// The model and key file chosen with launch options. The key stays in memory for this run only.
+    private(set) var launchModel: LaunchModel?
     var settings: Settings { launchSettings ?? models.active?.settings ?? Settings() }
-    var modelTitle: String { launchSettings?.model ?? models.active?.title ?? Provider.demo.rawValue }
+    var modelTitle: String {
+        launchSettings.map { $0.model.isEmpty ? $0.provider.rawValue : $0.model } ?? models.active?.title ?? Provider.demo.rawValue
+    }
     @Published var demoVoice = false
     var openSettings: () -> Void = {}
     var focusBar: () -> Void = {}
@@ -233,6 +240,11 @@ final class Session: ObservableObject {
         draft = input
         launchSettings = nil
         models = updated
+    }
+
+    func useLaunchModel(_ model: LaunchModel) {
+        launchModel = model
+        launchSettings = model.settings
     }
 
     var active: Bool { running || listening || speaking || synthesizing }
@@ -893,7 +905,8 @@ final class Session: ObservableObject {
                 } else if let tool {
                     switch tool {
                     case .translation, .setupCheck:
-                        step = try await tool.perform(prompt, worker: worker, display: display, config: config)
+                        step = try await tool.perform(prompt, worker: worker, display: display, config: config,
+                                                      launch: launchModel)
                     default:
                         step = try await performTool(tool, worker: worker, display: display, config: config)
                     }
@@ -1311,7 +1324,9 @@ final class Session: ObservableObject {
 
     private func client(for worker: Worker, config: Settings) async throws -> Client {
         let generation = worker.generation
-        var client = try await Client.load(config)
+        let launchKey = launchModel?.key(for: config)
+        var client = try await launchKey == nil ? Client.load(config) : Client(config, key: launchKey)
+        client.effort = launchModel?.effort(for: config)
         client.onUsage = { [weak self, weak worker] metadata in
             guard let self, let worker, worker.isCurrent(generation: generation) else { throw CancellationError() }
             try await self.handleUsage(metadata, worker: worker)

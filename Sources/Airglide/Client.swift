@@ -75,6 +75,8 @@ final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
 struct Client {
     let settings: Settings
     var onUsage: (@MainActor @Sendable (ProviderLimitMetadata) async throws -> Void)?
+    /// The reasoning effort chosen with `--effort` for this run. Requests carry it only when it is set.
+    var effort: String?
     private let key: String
     private let session: URLSession
     private static let network = URLSession(configuration: .ephemeral, delegate: RedirectPolicy(), delegateQueue: nil)
@@ -112,7 +114,8 @@ struct Client {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request, delegate: call?.metrics)
+            (data, response) = try await ChatCompletionFields.exchange(request, provider: settings.provider, session: session,
+                                                                        delegate: call?.metrics)
         } catch {
             try Task.checkCancellation()
             let outcome = ProviderLimitParser.classify(error: error, provider: settings.provider)
@@ -182,7 +185,8 @@ struct Client {
         probeRequest.timeoutInterval = max(1, timeout)
         let started = ContinuousClock.now
         do {
-            let (data, response) = try await session.data(for: probeRequest)
+            let (data, response) = try await ChatCompletionFields.exchange(probeRequest, provider: settings.provider,
+                                                                           session: session, requireComplete: false)
             try Task.checkCancellation()
             let elapsed = started.duration(to: .now)
             let latencyMs = Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000)
@@ -364,17 +368,19 @@ struct Client {
         switch settings.provider {
         case .demo: throw UserIssue("Select a provider.")
         case .tools:
-            body = [
+            body = ChatCompletionFields.adjusted([
                 "model": model, "temperature": 0, "max_tokens": 640,
                 "messages": [["role": "user", "content": prompt]],
                 "response_format": ["type": "json_object"]
-            ] as [String: Any]
+            ], request.url.map { ChatCompletionFields.adjustment(for: $0, model: model) } ?? [])
         case .chat:
             var parts: [[String: Any]] = [["type": "text", "text": prompt]]
             if !jpeg.isEmpty {
                 parts.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + image]])
             }
-            body = ["model": model, "messages": [["role": "user", "content": parts]]] as [String: Any]
+            var chat: [String: Any] = ["model": model, "messages": [["role": "user", "content": parts]]]
+            if let effort { chat["reasoning_effort"] = effort }
+            body = chat
         case .anthropic:
             auth = "x-api-key"
             bearer = false
@@ -384,7 +390,9 @@ struct Client {
                 parts.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": image]])
             }
             parts.append(["type": "text", "text": prompt])
-            body = ["model": model, "max_tokens": 1024, "messages": [["role": "user", "content": parts]]] as [String: Any]
+            var messages: [String: Any] = ["model": model, "max_tokens": 1024, "messages": [["role": "user", "content": parts]]]
+            if let effort { messages["output_config"] = ["effort": effort] }
+            body = messages
         case .gemini:
             auth = "x-goog-api-key"
             bearer = false

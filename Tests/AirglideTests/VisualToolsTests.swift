@@ -584,6 +584,27 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertEqual(other.diagram.title, "Live Discussion")
     }
 
+    func testALiveDiagramStartsWithOrWithoutAnArticle() async throws {
+        for request in ["Start a live diagram.", "start the live diagram", "Open a live diagram", "Start  live  diagram"] {
+            guard case .startLiveDiagram(let title)? = VisualIntent.parse(request) else {
+                XCTFail("Expected \(request) to start a live diagram")
+                continue
+            }
+            XCTAssertNil(title, request)
+        }
+        guard case .startLiveDiagram(let title)? = VisualIntent.parse("Start a live diagram, Roadmap") else {
+            return XCTFail("Expected a titled live diagram")
+        }
+        XCTAssertEqual(title, "Roadmap")
+        // A diagram that is not live is something else to make, for the model.
+        XCTAssertNil(VisualIntent.parse("Start a diagram of the release flow"))
+
+        let tools = makeTools()
+        _ = try await tools.perform("Start a live diagram.", display: try testDesktop())
+        XCTAssertTrue(tools.diagram.isDrawing)
+        XCTAssertEqual(tools.diagram.title, "Live Discussion")
+    }
+
     func testWhisperDiagramRequestsAddTopicsAndExportAPicture() async throws {
         let display = try testDesktop()
         let tools = makeTools()
@@ -601,9 +622,128 @@ final class VisualToolsTests: XCTestCase {
         XCTAssertGreaterThan(try Data(contentsOf: picture).count, 1000)
     }
 
+    func testDiagramRepliesSayWhatChangedInPlainWords() async throws {
+        let display = try testDesktop()
+        let tools = makeTools()
+
+        var reply = try await tools.perform("Start live diagram", display: display)
+        XCTAssertEqual(reply, "Started the live diagram Live Discussion. Add topics with “add to diagram”.")
+        // A parent that was not there yet is named as added too.
+        reply = try await tools.perform("Add to the diagram, speech under voice control.", display: display)
+        XCTAssertEqual(reply, "Added voice control, with speech under it.")
+        reply = try await tools.perform("Add to the diagram, actions under voice control.", display: display)
+        XCTAssertEqual(reply, "Added actions under voice control.")
+        reply = try await tools.perform("Diagram topics, Latency.", display: display)
+        XCTAssertEqual(reply, "Added Latency.")
+        reply = try await tools.perform("Add to the diagram, Latency under speech.", display: display)
+        XCTAssertEqual(reply, "Put Latency under speech.")
+        reply = try await tools.perform("Add to the diagram, latency.", display: display)
+        XCTAssertEqual(reply, "Already in the diagram: latency.")
+        reply = try await tools.perform("Add summary to the diagram, Ship it.", display: display)
+        XCTAssertEqual(reply, "Added the summary Ship it.")
+        reply = try await tools.perform("Revise diagram node actions to clicks", display: display)
+        XCTAssertEqual(reply, "Renamed actions to clicks.")
+        reply = try await tools.perform("Export the diagram as a PNG.", display: display)
+        XCTAssertEqual(reply, "Saved the diagram with 5 topics as \(try XCTUnwrap(tools.lastArtifactURL).lastPathComponent).")
+
+        // One topic reads as one topic, and no reply shows a revision or an edge count.
+        let single = makeTools()
+        _ = try await single.perform("Start live diagram", display: display)
+        reply = try await single.perform("Diagram topics, Latency.", display: display)
+        XCTAssertFalse(reply.contains("rev"), reply)
+        reply = try await single.perform("Export the diagram as a PNG.", display: display)
+        XCTAssertEqual(reply, "Saved the diagram with 1 topic as \(try XCTUnwrap(single.lastArtifactURL).lastPathComponent).")
+        reply = try await single.perform("Stop live diagram", display: display)
+        XCTAssertEqual(reply, "Stopped the live diagram with 1 topic.")
+
+        XCTAssertEqual(CountPhrase.of(0, "topic"), "0 topics")
+        XCTAssertEqual(CountPhrase.of(1, "connection"), "1 connection")
+        XCTAssertEqual(CountPhrase.of(2, "person", plural: "people"), "2 people")
+    }
+
+    // MARK: - Diagram layout
+
+    func testDiagramTopicsSitUnderTheirParentAndKeepTheirOrder() throws {
+        var diagram = LiveDiagram()
+        diagram.start()
+        func frame(_ label: String) throws -> CGRect {
+            try XCTUnwrap(diagram.nodes.first { $0.label == label }, label).frame
+        }
+
+        // The topics of the diagram clip, in the order they were spoken.
+        try diagram.ingest(label: "speech", parentLabel: "voice control")
+        XCTAssertEqual(try frame("speech").midX, try frame("voice control").midX, accuracy: 0.001)
+        try diagram.ingest(label: "actions", parentLabel: "voice control")
+        XCTAssertLessThan(try frame("speech").midX, try frame("actions").midX)
+        XCTAssertEqual(try frame("voice control").midX, try (frame("speech").midX + frame("actions").midX) / 2, accuracy: 0.001)
+        // A lone child sits straight under its parent, not in the middle of its row.
+        try diagram.ingest(label: "audio", parentLabel: "speech")
+        XCTAssertEqual(try frame("audio").midX, try frame("speech").midX, accuracy: 0.001)
+        XCTAssertNotEqual(try frame("audio").midX, try frame("voice control").midX, accuracy: 1)
+        try diagram.ingest(label: "review", parentLabel: "actions")
+        XCTAssertEqual(try frame("review").midX, try frame("actions").midX, accuracy: 0.001)
+        XCTAssertEqual(try frame("audio").minY, try frame("review").minY)
+
+        // Another child widens its row without reordering it, and every child stays under its own parent.
+        let rootCentre = try frame("voice control").midX
+        try diagram.ingest(label: "replies", parentLabel: "voice control")
+        let centres = try ["speech", "actions", "replies"].map { try frame($0).midX }
+        XCTAssertEqual(centres, centres.sorted())
+        XCTAssertEqual(try frame("voice control").midX, rootCentre, accuracy: 0.001)
+        XCTAssertEqual(rootCentre, (centres[0] + centres[2]) / 2, accuracy: 0.001)
+        XCTAssertEqual(try frame("audio").midX, try frame("speech").midX, accuracy: 0.001)
+        XCTAssertEqual(try frame("review").midX, try frame("actions").midX, accuracy: 0.001)
+
+        // Summaries take a row of their own below the deepest topic.
+        try diagram.ingest(label: "Latency budget", isSummary: true)
+        XCTAssertGreaterThan(try frame("Latency budget").minY, try frame("audio").maxY)
+        XCTAssertEqual(diagram.viewport.height, try frame("Latency budget").maxY + 64, accuracy: 0.001)
+
+        // Every edge runs down from its parent, no two topics overlap and all stay inside the canvas margins.
+        let byID = Dictionary(uniqueKeysWithValues: diagram.nodes.map { ($0.id, $0) })
+        for edge in diagram.edges {
+            let parent = try XCTUnwrap(byID[edge.fromID]), child = try XCTUnwrap(byID[edge.toID])
+            XCTAssertGreaterThan(child.frame.minY, parent.frame.maxY, edge.id)
+            XCTAssertEqual(child.tier, parent.tier + 1, edge.id)
+        }
+        for (position, node) in diagram.nodes.enumerated() {
+            XCTAssertGreaterThanOrEqual(node.frame.minX, 48, node.label)
+            XCTAssertLessThanOrEqual(node.frame.maxX, diagram.viewport.width - 48, node.label)
+            for other in diagram.nodes[(position + 1)...] {
+                XCTAssertFalse(node.frame.intersects(other.frame), "\(node.label) overlaps \(other.label)")
+            }
+        }
+    }
+
+    func testWideDiagramsGrowTheCanvasAndMovedTopicsBringTheirChildren() throws {
+        var wide = LiveDiagram()
+        wide.start()
+        for step in 1...6 { try wide.ingest(label: "Step \(step)", parentLabel: "Plan") }
+        // Six cards of 196 points, five gaps of 32 and two margins of 48.
+        XCTAssertEqual(wide.viewport.width, 1432, accuracy: 0.001)
+        let steps = wide.nodes.filter { $0.parentID != nil }
+        XCTAssertEqual(steps.map(\.label), (1...6).map { "Step \($0)" })
+        XCTAssertEqual(steps.map(\.frame.minX), steps.map(\.frame.minX).sorted())
+        XCTAssertEqual(steps.first?.frame.minX ?? 0, 48, accuracy: 0.001)
+
+        // A topic that gets a parent later moves under it, and the topics under it come along.
+        var moved = LiveDiagram()
+        moved.start()
+        try moved.ingest(label: "audio", parentLabel: "speech")
+        try moved.ingest(label: "speech", parentLabel: "voice")
+        let node = Dictionary(uniqueKeysWithValues: moved.nodes.map { ($0.label, $0) })
+        XCTAssertEqual(node["voice"]?.tier, 0)
+        XCTAssertEqual(node["speech"]?.tier, 1)
+        XCTAssertEqual(node["audio"]?.tier, 2)
+        XCTAssertEqual(node["audio"]?.frame.midX, node["speech"]?.frame.midX)
+        XCTAssertEqual(node["speech"]?.frame.midX, node["voice"]?.frame.midX)
+        XCTAssertGreaterThan(node["audio"]?.frame.minY ?? 0, node["speech"]?.frame.maxY ?? .infinity)
+    }
+
     func testShowMyFilesOpensTheFolderOfTheNewestDiagramOrClock() async throws {
         let display = try testDesktop()
         let worker = Worker()
+        worker.editor.drawings = .offScreen()
         worker.visual = makeTools()
         let clocks = tempDir.appendingPathComponent("Clocks", isDirectory: true)
         worker.editor.outputDirectory = clocks
@@ -642,6 +782,7 @@ final class VisualToolsTests: XCTestCase {
     func testDiagramRequestsWithoutToStayRequestsForTheModel() async throws {
         let display = try testDesktop()
         let worker = Worker()
+        worker.editor.drawings = .offScreen()
         worker.visual = makeTools()
         let requests = ["Add a diagram, in Keynote", "Add a diagram, then email it to the team", "Add the diagram, then export it",
                         "Add a diagram of the release flow", "Add a summary to the diagram, then export it", "Add a diagram, Model"]

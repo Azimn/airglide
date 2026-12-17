@@ -123,13 +123,14 @@ final class CommandRouting: XCTestCase {
     func testConversationToolsRespectWorkerAndReviewBoundaries() async throws {
         let session = Session(desktop: Desktop(screen: try XCTUnwrap(NSScreen.main)))
         session.launchSettings = Settings()
+        session.current.editor.drawings = .offScreen()
         session.submit("draw what we talk about in a graphical way, live")
         await session.current.task?.value
         XCTAssertNil(session.current.error)
         let first = session.current
         session.submit("add to diagram: Network under Speed", spoken: true)
         await first.task?.value
-        XCTAssertTrue(session.reply?.text.contains("Updated live diagram") == true, session.status)
+        XCTAssertEqual(session.reply?.text, "Added Speed, with Network under it.", session.status)
         session.submit("Meanwhile, can you hear me?")
         XCTAssertFalse(session.current === first)
         XCTAssertTrue(session.current.visual.diagram.nodes.isEmpty)

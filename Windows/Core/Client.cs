@@ -12,6 +12,11 @@ sealed partial class Provider
     public static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false })
         { Timeout=Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize=16*1024*1024 };
     public static HttpClient Network => Http;
+    // The opt-in local custom adapters must not send prompts or local keys through a system proxy.
+    static readonly HttpClient LocalCustomHttp = new(new HttpClientHandler
+        { AllowAutoRedirect=false, UseCookies=false, UseProxy=false })
+        { Timeout=Timeout.InfiniteTimeSpan, MaxResponseContentBufferSize=16*1024*1024 };
+
     /// Reads a saved key for an account. Windows points this at Credential Manager.
     public static Func<string,string> ReadKey = _ => "";
 
@@ -37,7 +42,9 @@ sealed partial class Provider
         Settings = settings;
         // A key never carries surrounding space, and a stray line break must not reach a header.
         this.key = (key ?? ReadKey(settings.Account)).Trim();
-        this.session = session ?? Network;
+        this.session = session ?? (settings.Kind == Profile.Custom &&
+            Uri.TryCreate(settings.Endpoint.Trim(), UriKind.Absolute, out var endpoint) && endpoint.IsLoopback
+                ? LocalCustomHttp : Network);
         Limit = ModelWait.Limit(settings);
     }
 

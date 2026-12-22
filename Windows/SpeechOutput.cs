@@ -8,12 +8,18 @@ sealed partial class SpeechOutput
     static partial void Platform(ref SynthesizerLoader? synthesizerLoader,ref AudioPlaying? audioPlayer,
         ref LocalSpeechPlaying? localSpeech)
     {
-        synthesizerLoader ??= async () => await Voice.Load();
+        synthesizerLoader ??= async () =>
+        {
+            string? endpoint = Environment.GetEnvironmentVariable(KokoroSpeech.EndpointVariable);
+            if (!string.IsNullOrWhiteSpace(endpoint)) return new KokoroSpeech(endpoint);
+            return await Voice.Load();
+        };
         audioPlayer ??= new SystemAudioPlayer();
         localSpeech ??= new SystemLocalSpeech();
     }
 
-    static partial void StoredKey(ref bool stored) => stored = Vault.Read(SpeechSettings.Account).Length > 0;
+    static partial void StoredKey(ref bool stored) => stored = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(KokoroSpeech.EndpointVariable)) ||
+        Vault.Read(SpeechSettings.Account).Length > 0;
 }
 
 #if DEBUG

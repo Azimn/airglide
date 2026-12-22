@@ -308,7 +308,7 @@ sealed partial class SpeechOutput
 
         cancel.ThrowIfCancellationRequested();
         if (generation != token) throw new OperationCanceledException();
-        if (!settings.HasValidVoiceID)
+        if (client is not KokoroSpeech && !settings.HasValidVoiceID)
         {
             if (!settings.FallbackToLocalSpeech) throw new UserIssue("Enter an ElevenLabs voice ID.");
             BeginSpeaking(item);
